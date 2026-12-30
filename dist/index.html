@@ -1,9 +1,8 @@
-<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ocean Drive — Miami Open-World Slice</title>
+    <title>Ocean Drive — Miami Open-World Slice</title>
     <style id="minimalist-hud-theme">
       :root {
         --hud-bg: rgba(10, 12, 16, 0.56);
@@ -131,7 +130,6 @@
         cursor: pointer;
       }
 
-      /* Ultra-Minimalist Zero-Overlap Responsive HUD */
       .hud {
         position: fixed;
         inset: 0;
@@ -140,7 +138,6 @@
         font-family: var(--hud-font);
       }
 
-      /* Top-Left: Dynamic Region + 24h Clock + Weather */
       .hud-topleft {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
@@ -182,7 +179,6 @@
         text-overflow: ellipsis;
       }
 
-      /* Top-Center: Compact single-line Mission Objective Bar */
       .hud-topcenter {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
@@ -224,7 +220,6 @@
         text-overflow: ellipsis;
       }
 
-      /* Top-Right Vertical Stack */
       .hud-topright {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
@@ -279,7 +274,6 @@
         flex-shrink: 0;
       }
 
-      /* Sleek Hairline Credits, HP, AP & Stamina Row */
       .status-row {
         display: inline-flex;
         align-items: center;
@@ -371,6 +365,11 @@
         white-space: nowrap;
       }
 
+      .ammo-pill {
+        color: var(--hud-gold);
+        font-variant-numeric: tabular-nums;
+      }
+
       .perf-row {
         display: inline-flex;
         align-items: center;
@@ -443,7 +442,6 @@
         color: var(--hud-gold);
       }
 
-      /* Bottom-Left Minimap */
       .minimap-wrap {
         position: fixed;
         left: clamp(8px, 1.8vw, 20px);
@@ -476,7 +474,6 @@
         pointer-events: none;
       }
 
-      /* Interaction Prompt */
       .prompt-pill {
         position: fixed;
         left: 50%;
@@ -498,7 +495,6 @@
         white-space: nowrap;
       }
 
-      /* Bottom-Right Speedometer */
       .speedo-card {
         position: fixed;
         right: clamp(8px, 1.8vw, 20px);
@@ -561,13 +557,12 @@
       }
 
       .paint-label {
-        max-width: 105px;
+        max-width: 120px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
-      /* Lifted Dialogue Slot */
       #dialogue-hud-anchor {
         position: fixed;
         left: 50%;
@@ -578,7 +573,6 @@
         z-index: 30;
       }
 
-      /* Bottom Control Legend */
       .controls-bar {
         position: fixed;
         left: 50%;
@@ -614,7 +608,7 @@
         color: rgba(255, 255, 255, 0.18);
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-BBjhcc71.js"></script>
+    <script type="module" crossorigin src="/assets/index-BLBN-671.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-DZC2yCD-.css">
   </head>
   <body>
@@ -629,7 +623,7 @@
         <div class="progress-track">
           <div id="loading-bar" class="progress-bar"></div>
         </div>
-        <div class="loading-hint">Stage 8 Integrated · Phone [P] · 50 Missions [M] · Dynamic Sky &amp; Combat</div>
+        <div class="loading-hint">Stage 9 · Properties &amp; Customs [E] · Phone [P] · 50 Missions [M]</div>
       </div>
     </div>
 
@@ -645,7 +639,6 @@
 
     <!-- Ultra-Minimalist Next-Gen HUD -->
     <div id="hud" class="hud hidden">
-      <!-- Top-Left: Dynamic Region + 24h Clock + Weather -->
       <div class="hud-topleft">
         <div class="location-pill">
           <span class="dot"></span>
@@ -653,7 +646,6 @@
         </div>
       </div>
 
-      <!-- Top-Center: Compact Single-Line Mission Objective Bar -->
       <div class="hud-topcenter">
         <div id="mission-objective-bar" class="mission-objective-bar hidden">
           <span id="mission-objective-tag" class="mission-tag">M01</span>
@@ -661,7 +653,6 @@
         </div>
       </div>
 
-      <!-- Top-Right Vertical Stack -->
       <div class="hud-topright">
         <div id="char-badge" class="char-badge">
           <span id="char-dot" class="char-dot"></span>
@@ -690,6 +681,8 @@
 
         <div class="weapon-row" aria-label="Equipped Weapon">
           <span id="hud-weapon">FISTS</span>
+          <span class="perf-sep">·</span>
+          <span id="hud-ammo" class="ammo-pill">MELEE</span>
           <span class="key-cap">Q</span>
         </div>
 
@@ -715,19 +708,16 @@
         </div>
       </div>
 
-      <!-- Bottom-Left Live Radar Minimap -->
       <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="168" height="168"></canvas>
         <div class="minimap-compass">N</div>
       </div>
 
-      <!-- Dynamic Interaction Prompt -->
       <div id="prompt-pill" class="prompt-pill hidden">
         <span id="prompt-key" class="key-cap">F</span>
         <span id="prompt-text">ENTER SUPERCAR</span>
       </div>
 
-      <!-- Bottom-Right Speedometer (visible when driving) -->
       <div id="speedo-card" class="speedo-card hidden">
         <div class="speedo-main">
           <span id="speed-val" class="speed-val">0</span>
@@ -740,24 +730,24 @@
         </div>
       </div>
 
-      <!-- Anchor slot above legend for DialogueSystem -->
       <div id="dialogue-hud-anchor"></div>
 
-      <!-- Whisper-Quiet Bottom Control Legend -->
       <div class="controls-bar">
         <span><kbd>P</kbd> Phone</span>
         <span class="controls-sep">·</span>
-        <span><kbd>M</kbd> 50 Missions</span>
+        <span><kbd>M</kbd> Missions</span>
         <span class="controls-sep">·</span>
         <span><kbd>E</kbd> Interact</span>
         <span class="controls-sep">·</span>
-        <span><kbd>H/T</kbd> NPC</span>
+        <span><kbd>T</kbd> Task</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>Y</kbd> +3H</span>
         <span class="controls-sep">·</span>
         <span><kbd>F</kbd> Car</span>
         <span class="controls-sep">·</span>
         <span><kbd>Q</kbd> Weapon</span>
         <span class="controls-sep">·</span>
-        <span><kbd>WASD</kbd> Move</span>
+        <span><kbd>R</kbd> Reload</span>
         <span class="controls-sep">·</span>
         <span><kbd>TAB</kbd> Switch</span>
       </div>
@@ -765,7 +755,6 @@
 
     <script>
       (function () {
-        // 1. Custom non-focusable Quality Pill API
         var qEl = document.getElementById('quality-select');
         var levels = [
           { value: 'high', label: 'HIGH' },
@@ -803,57 +792,7 @@
             qEl.dispatchEvent(new Event('change', { bubbles: true }));
           });
         }
-
-        // 2. Focus-Trap Prevention & Modal Escape Safety Net
-        function findMissionModal() {
-          return document.querySelector(
-            '#mission-menu, #mission-menu-overlay, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
-          );
-        }
-
-        function isElementVisible(el) {
-          if (!el) return false;
-          if (el.classList.contains('hidden')) return false;
-          var style = window.getComputedStyle(el);
-          return style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
-        }
-
-        window.__isMissionMenuOpen = function () {
-          return isElementVisible(findMissionModal());
-        };
-
-        window.addEventListener(
-          'keydown',
-          function (e) {
-            var active = document.activeElement;
-            if (active && active !== document.body && active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA') {
-              active.blur();
-            }
-
-            if (e.code === 'KeyM' && !e.repeat) {
-              var modal = findMissionModal();
-              var wasOpen = isElementVisible(modal);
-              if (wasOpen) {
-                setTimeout(function () {
-                  var mNow = findMissionModal();
-                  if (isElementVisible(mNow)) {
-                    var closeBtn = mNow.querySelector(
-                      '#close-mission-menu, #mission-close-btn, .mission-close, .close-btn, [data-close-mission], button[aria-label*="Close" i]'
-                    );
-                    if (closeBtn) {
-                      closeBtn.click();
-                    } else {
-                      mNow.classList.add('hidden');
-                      mNow.style.display = 'none';
-                    }
-                  }
-                }, 0);
-              }
-            }
-          },
-          true
-        );
       })();
-    </script>
+    </script>
   </body>
 </html>

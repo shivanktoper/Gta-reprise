@@ -18,6 +18,35 @@ function getLoader() {
 
 const cache = new Map();
 
+// Shared clearcoat glass material & fallback lamp geometry to minimize shader compilations & VRAM
+let sharedGlassMaterial = null;
+let sharedFallbackBulbGeo = null;
+
+function getSharedGlassMaterial() {
+  if (!sharedGlassMaterial) {
+    sharedGlassMaterial = new THREE.MeshPhysicalMaterial({
+      name: 'SharedVehicleClearcoatGlass',
+      color: '#0c141c',
+      metalness: 0.15,
+      roughness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      transparent: true,
+      opacity: 0.66,
+      depthWrite: false,
+      envMapIntensity: 1.85,
+    });
+  }
+  return sharedGlassMaterial;
+}
+
+function getSharedFallbackBulbGeo() {
+  if (!sharedFallbackBulbGeo) {
+    sharedFallbackBulbGeo = new THREE.BoxGeometry(0.22, 0.08, 0.06);
+  }
+  return sharedFallbackBulbGeo;
+}
+
 export function loadCarAsset(url) {
   if (!cache.has(url)) {
     cache.set(
@@ -32,9 +61,10 @@ export function loadCarAsset(url) {
 }
 
 /**
- * Instantiates any real CC0 / Ferrari .glb vehicle model normalized to targetLength,
- * configures PBR paint/glass/headlight/taillight materials, centers wheel pivots
- * so wheel spin never wobbles, and returns { root, model, wheels, headlightMats, taillightMats, url, bounds }.
+ * Instantiates any real CC0 / Ferrari .glb vehicle model normalized to targetLength (+Z forward),
+ * configures shared clearcoat PBR glass & paint materials, attaches wheel pivots directly to
+ * bodyBounceGroup so wheel rotation.x always aligns with the lateral axle regardless of GLB Y-rotation,
+ * and returns { root, bodyBounceGroup, model, wheels, headlightMats, taillightMats, url, bounds }.
  */
 export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   paintColor = null,
@@ -49,6 +79,7 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
 
   const bodyBounceGroup = new THREE.Group();
   bodyBounceGroup.name = 'ChassisBounceGroup';
+  root.add(bodyBounceGroup);
 
   const model = asset.clone(true);
   model.updateMatrixWorld(true);
@@ -72,12 +103,14 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   model.position.x -= center.x;
   model.position.y -= bounds.min.y;
   model.position.z -= center.z;
-  model.updateMatrixWorld(true);
+  bodyBounceGroup.add(model);
+  bodyBounceGroup.updateMatrixWorld(true);
 
   const wheels = [];
   const headlightMats = [];
   const taillightMats = [];
   const disposableMats = [];
+  const sharedGlass = getSharedGlassMaterial();
 
   const candidateWheels = [];
   model.traverse((object) => {
@@ -111,18 +144,7 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
         }
 
         if (/glass|window|windshield/i.test(tag)) {
-          const mat = new THREE.MeshPhysicalMaterial({
-            name: mName,
-            color: '#0c141c',
-            metalness: 0.15,
-            roughness: 0.04,
-            clearcoat: 1.0,
-            transparent: true,
-            opacity: 0.66,
-            depthWrite: false,
-          });
-          disposableMats.push(mat);
-          return mat;
+          return sharedGlass;
         }
 
         if (paintColor && (/body_?color|paint|carpaint|chassis/i.test(tag) || /^body$/i.test(oName))) {
@@ -144,31 +166,27 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
     }
   });
 
-  // Wrap each wheel in a centered pivot so spinning works cleanly regardless of origin offset
+  // Attach wheel pivots directly to bodyBounceGroup (normalized +Z forward, +X lateral axle)
+  // so pivot.rotation.x ALWAYS spins around the car's true axle even on Y-rotated GLBs!
   const wBox = new THREE.Box3();
   const wCenter = new THREE.Vector3();
   for (const w of candidateWheels) {
     wBox.setFromObject(w);
     wBox.getCenter(wCenter);
+    const localCenter = bodyBounceGroup.worldToLocal(wCenter.clone());
 
     const pivot = new THREE.Group();
     pivot.name = `WheelPivot_${w.name}`;
-    const parent = w.parent;
-    const localCenter = parent ? parent.worldToLocal(wCenter.clone()) : wCenter.clone();
     pivot.position.copy(localCenter);
-
-    if (parent) {
-      parent.add(pivot);
-      pivot.attach(w);
-    }
+    bodyBounceGroup.add(pivot);
+    pivot.attach(w);
     wheels.push(pivot);
   }
 
-  // Add subtle glowing brake/headlight bulbs if GLB lacked named lamp meshes
   if (headlightMats.length === 0) {
     const hlMat = new THREE.MeshBasicMaterial({ color: '#eef6ff' });
     const tlMat = new THREE.MeshBasicMaterial({ color: '#ff1a2c' });
-    const bulbGeo = new THREE.BoxGeometry(0.22, 0.08, 0.06);
+    const bulbGeo = getSharedFallbackBulbGeo();
     for (const sx of [-0.62, 0.62]) {
       const hl = new THREE.Mesh(bulbGeo, hlMat);
       hl.position.set(sx, 0.54, targetLength * 0.47);
@@ -178,11 +196,8 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
     }
     headlightMats.push(hlMat);
     taillightMats.push(tlMat);
-    disposableMats.push(hlMat, tlMat, bulbGeo);
+    disposableMats.push(hlMat, tlMat);
   }
-
-  bodyBounceGroup.add(model);
-  root.add(bodyBounceGroup);
 
   const finalBounds = new THREE.Box3().setFromObject(root);
 

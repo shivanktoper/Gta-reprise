@@ -1,12 +1,22 @@
 import * as THREE from 'three';
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * 50-Mission "Neon Tide" Story Campaign Manager:
  * - 5 Acts x 10 Missions across all 5 regions
  * - Supports Waypoint Navigation, Timed Street Races, Armed Gunfight Elimination,
  *   Vehicle Hijack/Delivery, 5-Star Wanted Helicopter Escape & Live Phone Triggers
- * - Clamps/samples coordinates safely to active playable world bounds & terrain height
+ * - Integrates CinematicCutsceneSystem (2.39:1 letterbox) & 3 Interconnected Endings
+ * - Retry failed mission on [BACKSPACE] or [F5] (leaving [R] free for weapon reload)
  */
 export class MissionManager {
   constructor(scene, options = {}) {
@@ -14,6 +24,7 @@ export class MissionManager {
     this.player = options.player || null;
     this.vehicle = options.vehicle || null;
     this.dialogue = options.dialogue || null;
+    this.cutscene = options.cutscene || null;
     this.wanted = options.wanted || null;
     this.districts = options.districts || null;
     this.combat = options.combat || null;
@@ -27,8 +38,8 @@ export class MissionManager {
     this.selectedAct = 1;
     this.beaconPulse = 0;
     this._lastObjectiveKey = '';
+    this._pendingTransition = false;
 
-    // Dynamic 3D mission entities (combat targets & hijack target car)
     this.targetGroup = new THREE.Group();
     this.scene.add(this.targetGroup);
     this.combatTargets = [];
@@ -173,6 +184,7 @@ export class MissionManager {
 
     this.menu = document.createElement('div');
     this.menu.id = 'mission-menu-overlay';
+    this.menu.dataset.missionModal = 'true';
     Object.assign(this.menu.style, {
       position: 'fixed',
       inset: '0',
@@ -207,7 +219,7 @@ export class MissionManager {
           <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">NEON TIDE · 50-MISSION STORY CAMPAIGN</div>
           <div style="font-size:18px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin-top:3px;">Vice City Operations (<span id="mission-done-count">0</span>/50)</div>
         </div>
-        <button id="close-mission-menu" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#eef0f4;padding:6px 12px;border-radius:4px;cursor:pointer;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">[M] Close</button>
+        <button id="close-mission-menu" type="button" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#eef0f4;padding:6px 12px;border-radius:4px;cursor:pointer;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">[M / ESC] Close</button>
       </div>
     `;
     card.appendChild(header);
@@ -234,6 +246,13 @@ export class MissionManager {
     document.body.appendChild(this.menu);
 
     card.querySelector('#close-mission-menu').addEventListener('click', () => this.setMenuOpen(false));
+    this._onEscKey = (e) => {
+      if (this.menuOpen && e.code === 'Escape') {
+        e.preventDefault();
+        this.setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', this._onEscKey);
     this._refreshUI();
   }
 
@@ -246,6 +265,7 @@ export class MissionManager {
     this.menuOpen = Boolean(open);
     this.menu.style.display = this.menuOpen ? 'flex' : 'none';
     if (this.menuOpen) {
+      if (document.pointerLockElement) document.exitPointerLock?.();
       if (this.activeMission) this.selectedAct = this.activeMission.act;
       this._renderMenuList();
     }
@@ -305,11 +325,11 @@ export class MissionManager {
       });
       row.innerHTML = `
         <div>
-          <div style="font-size:12.5px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${m.code} · ${m.title}</div>
+          <div style="font-size:12.5px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
           <div style="font-size:10px;letter-spacing:0.12em;color:rgba(238,240,244,0.55);margin-top:2px;">
-            ${m.region} · ${m.type.toUpperCase()} · +$${m.reward.toLocaleString('en-US')}${m.weaponUnlock ? ` · UNLOCKS ${m.weaponUnlock.toUpperCase()}` : ''}${isDone ? ' · COMPLETED' : ''}
+            ${escapeHtml(m.region)} · ${escapeHtml(m.type.toUpperCase())} · +$${m.reward.toLocaleString('en-US')}${m.weaponUnlock ? ` · UNLOCKS ${escapeHtml(m.weaponUnlock.toUpperCase())}` : ''}${isDone ? ' · COMPLETED' : ''}
           </div>
-          <div style="font-size:11.5px;color:rgba(238,240,244,0.78);margin-top:4px;">${m.summary}</div>
+          <div style="font-size:11.5px;color:rgba(238,240,244,0.78);margin-top:4px;">${escapeHtml(m.summary)}</div>
         </div>
         <button type="button" style="flex-shrink:0;padding:8px 13px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);font-weight:600;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;cursor:pointer;background:${isActive ? 'rgba(212,178,106,0.22)' : 'rgba(255,255,255,0.06)'};color:#eef0f4;">
           ${isActive ? 'RESTART' : isDone ? 'REPLAY' : 'START'}
@@ -325,8 +345,7 @@ export class MissionManager {
 
   _clearDynamicEntities() {
     while (this.targetGroup.children.length > 0) {
-      const child = this.targetGroup.children[0];
-      this.targetGroup.remove(child);
+      this.targetGroup.remove(this.targetGroup.children[0]);
     }
     this.combatTargets = [];
     this.hijackTarget = null;
@@ -345,7 +364,7 @@ export class MissionManager {
 
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2;
-      const dist = 4.5 + (i % 3) * 3.2;
+      const dist = 3.2 + (i % 3) * 1.8;
       const tx = center.x + Math.cos(angle) * dist;
       const tz = center.z + Math.sin(angle) * dist;
       const p = this._resolveWorldPos(tx, tz);
@@ -400,10 +419,10 @@ export class MissionManager {
   _showBanner(title, subtitle, accent = '#d4b26a', { persistent = false, showRetry = false } = {}) {
     this.banner.style.borderColor = `${accent}88`;
     this.banner.innerHTML = `
-      <div style="font-size:10px;letter-spacing:0.2em;color:${accent};font-weight:600;text-transform:uppercase;">NEON TIDE CAMPAIGN</div>
-      <div style="font-size:22px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;margin:6px 0;">${title}</div>
-      <div style="font-size:12px;letter-spacing:0.04em;color:rgba(238,240,244,0.78);">${subtitle}</div>
-      ${showRetry ? '<button id="retry-mission-btn" type="button" style="margin-top:12px;padding:7px 16px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#eef0f4;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;">[R] Retry Mission</button>' : ''}
+      <div style="font-size:10px;letter-spacing:0.2em;color:${escapeHtml(accent)};font-weight:600;text-transform:uppercase;">NEON TIDE CAMPAIGN</div>
+      <div style="font-size:22px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;margin:6px 0;">${escapeHtml(title)}</div>
+      <div style="font-size:12px;letter-spacing:0.04em;color:rgba(238,240,244,0.78);">${escapeHtml(subtitle)}</div>
+      ${showRetry ? '<button id="retry-mission-btn" type="button" style="margin-top:12px;padding:7px 16px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#eef0f4;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;">[BACKSPACE / F5] Retry Mission</button>' : ''}
     `;
     this.banner.style.display = 'block';
     clearTimeout(this._bannerTimeout);
@@ -438,6 +457,7 @@ export class MissionManager {
   startMission(id, { silentIntro = false } = {}) {
     const def = MISSIONS_50.find((m) => m.id === id) || MISSIONS_50[0];
     this.failedMissionId = null;
+    this._pendingTransition = false;
     clearTimeout(this._bannerTimeout);
     this.banner.style.display = 'none';
     this._clearDynamicEntities();
@@ -457,6 +477,9 @@ export class MissionManager {
       weaponUnlock: def.weaponUnlock || null,
       objectives: def.objectives,
       outroDialogue: def.outroDialogue || [],
+      moralChoice: def.moralChoice || null,
+      cutscene: def.cutscene || null,
+      isEndingFinale: Boolean(def.isEndingFinale),
       stepIndex: 0,
       timer: def.timeLimit ?? null,
       waypoint: null,
@@ -477,7 +500,7 @@ export class MissionManager {
     if (!m) return;
     const step = m.objectives[m.stepIndex];
     if (!step) {
-      this._completeMission(m.id);
+      this._finishMissionFlow(m.id);
       return;
     }
 
@@ -503,18 +526,60 @@ export class MissionManager {
 
   _advanceStep() {
     const m = this.activeMission;
-    if (!m) return;
+    if (!m || this._pendingTransition) return;
     m.stepIndex += 1;
     if (m.stepIndex >= m.objectives.length) {
-      this._completeMission(m.id);
+      this._finishMissionFlow(m.id);
     } else {
       this._activateCurrentStep();
     }
   }
 
+  _finishMissionFlow(id) {
+    const m = this.activeMission;
+    if (!m || this._pendingTransition) return;
+    this._pendingTransition = true;
+
+    const finalize = () => {
+      if (m.cutscene && this.cutscene) {
+        const anchor = this.player?.getActive?.()?.pivot?.position || null;
+        this.cutscene.playCutscene(m.cutscene, {
+          anchorPos: anchor,
+          onComplete: () => {
+            if (m.isEndingFinale) {
+              const endingId = this.cutscene.resolveEnding();
+              this.cutscene.playCutscene(endingId, {
+                anchorPos: anchor,
+                onComplete: () => this._completeMission(id),
+              });
+            } else {
+              this._completeMission(id);
+            }
+          },
+        });
+      } else {
+        this._completeMission(id);
+      }
+    };
+
+    if (m.moralChoice && this.cutscene) {
+      this.cutscene.presentChoice({
+        ...m.moralChoice,
+        onChoose: (_pick, opt) => {
+          if (opt?.bonusCredits) {
+            this.onCreditsAwarded?.(opt.bonusCredits, id);
+          }
+          finalize();
+        },
+      });
+    } else {
+      finalize();
+    }
+  }
+
   onCharacterSwitch(nextChar) {
     const m = this.activeMission;
-    if (!m) return;
+    if (!m || this._pendingTransition) return;
     const step = m.objectives[m.stepIndex];
     if (step?.type === 'switch') {
       if (step.targetChar === 'any' || nextChar?.key === step.targetChar) {
@@ -525,7 +590,7 @@ export class MissionManager {
 
   onPhoneCall(contactId) {
     const m = this.activeMission;
-    if (!m) return;
+    if (!m || this._pendingTransition) return;
     const step = m.objectives[m.stepIndex];
     if (step?.type === 'phone') {
       if (!step.contactId || step.contactId === contactId) {
@@ -552,6 +617,32 @@ export class MissionManager {
     return hits;
   }
 
+  damageTargetAtRay(origin, dir, maxDist, damage) {
+    let best = null;
+    let bestDist = maxDist;
+    for (const t of this.combatTargets) {
+      if (!t.alive) continue;
+      const center = new THREE.Vector3(t.group.position.x, t.group.position.y + 1.0, t.group.position.z);
+      const toT = center.clone().sub(origin);
+      const proj = toT.dot(dir);
+      if (proj < 0.5 || proj > bestDist) continue;
+      const closest = origin.clone().addScaledVector(dir, proj);
+      if (closest.distanceToSquared(center) < 0.65 * 0.65) {
+        best = { target: t, dist: proj, point: closest };
+        bestDist = proj;
+      }
+    }
+    if (best) {
+      best.target.hp -= damage;
+      if (best.target.hp <= 0) {
+        best.target.alive = false;
+        best.target.group.visible = false;
+      }
+      return best;
+    }
+    return null;
+  }
+
   _completeMission(id) {
     const m = this.activeMission;
     const firstClear = !this.completed.has(id);
@@ -573,6 +664,7 @@ export class MissionManager {
     const outro = def?.outroDialogue || [];
     this._clearDynamicEntities();
     this.activeMission = null;
+    this._pendingTransition = false;
     this._syncBeacon();
     this._refreshUI();
 
@@ -590,7 +682,7 @@ export class MissionManager {
 
     if (nextId) {
       setTimeout(() => {
-        if (!this.activeMission && !this.failedMissionId) {
+        if (!this.activeMission && !this.failedMissionId && !this.cutscene?.isActive?.()) {
           this.startMission(nextId, { silentIntro: false });
         }
       }, 3200);
@@ -601,12 +693,13 @@ export class MissionManager {
     const failedId = this.activeMission?.id || 1;
     this._clearDynamicEntities();
     this.activeMission = null;
+    this._pendingTransition = false;
     this.failedMissionId = failedId;
     this._syncBeacon();
     this._refreshUI();
     this._showBanner(
       'MISSION FAILED',
-      `${reason} · Press [R] to Retry`,
+      `${reason} · Press [BACKSPACE] or [F5] to Retry`,
       '#d96c75',
       { persistent: true, showRetry: true }
     );
@@ -627,7 +720,7 @@ export class MissionManager {
 
     if (this.failedMissionId) {
       tag = 'FAILED';
-      text = 'PRESS [R] TO RETRY';
+      text = 'PRESS [BACKSPACE] OR [F5] TO RETRY';
     } else if (this.activeMission) {
       const m = this.activeMission;
       const timerStr = m.timer !== null ? ` · ${Math.ceil(Math.max(0, m.timer))}S` : '';
@@ -674,16 +767,16 @@ export class MissionManager {
     }
 
     if (this.failedMissionId) {
-      if (input && input.consumePress('KeyR')) {
+      if (input && (input.consumePress('Backspace') || input.consumePress('F5'))) {
         this.retryFailed();
       }
       return;
     }
 
     const m = this.activeMission;
-    if (!m) return;
+    if (!m || this._pendingTransition) return;
 
-    if (m.timer !== null && !this.dialogue?.isCutsceneLocked()) {
+    if (m.timer !== null && !this.dialogue?.isCutsceneLocked?.() && !this.cutscene?.isActive?.()) {
       m.timer -= dt;
       this._refreshUI();
       if (m.timer <= 0) {
@@ -709,28 +802,20 @@ export class MissionManager {
         }
       }
     } else if (step.type === 'combat') {
-      // Animate targets & allow proximity/ramming or player attack hits
       let aliveCount = 0;
       for (const t of this.combatTargets) {
         if (!t.alive) continue;
         aliveCount++;
         t.phase += dt * 2.2;
-        t.group.position.x = t.baseX + Math.sin(t.phase) * 1.4;
-        t.group.position.z = t.baseZ + Math.cos(t.phase * 0.85) * 1.4;
+        t.group.position.x = t.baseX + Math.sin(t.phase) * 1.2;
+        t.group.position.z = t.baseZ + Math.cos(t.phase * 0.85) * 1.2;
         t.marker.rotation.y += dt * 2.6;
 
         const d = Math.hypot(t.group.position.x - playerPos.x, t.group.position.z - playerPos.z);
-        // Vehicle ramming knockdown
         if (driving && d < 3.2 && (this.vehicle?.speedKmh || 0) > 16) {
           t.hp = 0;
           t.alive = false;
           t.group.visible = false;
-        } else if (input?.isDown?.('Mouse0') && d < 8.5) {
-          t.hp -= 120 * dt;
-          if (t.hp <= 0) {
-            t.alive = false;
-            t.group.visible = false;
-          }
         }
       }
       this._refreshUI();
@@ -756,6 +841,7 @@ export class MissionManager {
 
   dispose() {
     clearTimeout(this._bannerTimeout);
+    window.removeEventListener('keydown', this._onEscKey);
     this._clearDynamicEntities();
     this.scene.remove(this.targetGroup);
     this.scene.remove(this.beacon);

@@ -31,13 +31,14 @@ const BONE_ALIASES = {
   rightToe: /(?:^|[:_.\s])(right|r)[_.\s]?(toe_?base|toe0?|ball)$/i,
 };
 
+// Matches underscore-delimited clip names such as idle_breathe, turn_left_90, walk_loop, etc.
 const CLIP_ALIASES = {
-  idle: /\b(idle|stand|breath|relax|wait)\b/i,
-  walk: /\b(walk|stroll|strut|pace)\b/i,
-  run: /\b(run|sprint|jog|dash)\b/i,
-  turn: /\b(turn|pivot)\b/i,
-  dance: /\b(dance|samba|groove)\b/i,
-  agree: /\b(agree|nod|wave|greet)\b/i,
+  idle: /(?:^|[^a-z])(idle|stand(?:ing)?|breath(?:e)?|relax|wait)(?:[^a-z]|$)/i,
+  walk: /(?:^|[^a-z])(walk(?:ing)?|stroll|strut|pace)(?:[^a-z]|$)/i,
+  run: /(?:^|[^a-z])(run(?:ning)?|sprint(?:ing)?|jog(?:ging)?|dash)(?:[^a-z]|$)/i,
+  turn: /(?:^|[^a-z])(turn(?:ing)?|pivot)(?:[^a-z]|$)/i,
+  dance: /(?:^|[^a-z])(dance|samba|groove)(?:[^a-z]|$)/i,
+  agree: /(?:^|[^a-z])(agree|nod|wave|greet)(?:[^a-z]|$)/i,
 };
 
 const NPC_WARDROBE_PALETTES = [
@@ -65,16 +66,37 @@ let sharedDraco = null;
 let sharedFabricNormalMap = null;
 let cachedCrowdDonorRig = null;
 
+// Shared accessory cache (glasses, cap mats/geos, beard mats) to reduce draw/material overhead
+const SHARED_ACCESSORY_MATS = {
+  frameMat: null,
+  lensMat: null,
+  capMats: new Map(),
+  beardMats: new Map(),
+  watchMats: new Map(),
+};
+const SHARED_ACCESSORY_GEOS = new Map();
+
+function getSharedAccessoryGeo(key, factory) {
+  if (!SHARED_ACCESSORY_GEOS.has(key)) {
+    SHARED_ACCESSORY_GEOS.set(key, factory());
+  }
+  return SHARED_ACCESSORY_GEOS.get(key);
+}
+
 export function getSharedGLTFLoader() {
   if (!sharedLoader) {
     sharedLoader = new GLTFLoader();
     sharedDraco = new DRACOLoader();
     sharedDraco.setDecoderPath('/draco/gltf/');
     sharedDraco.preload();
-    sharedLoader.setDRACOLoader(sharedDraco);
+    sharedLoader.setDRACOLoader(dracoFix(sharedDraco));
     sharedLoader.setMeshoptDecoder(MeshoptDecoder);
   }
   return sharedLoader;
+}
+
+function dracoFix(d) {
+  return d;
 }
 
 function getSharedFabricNormalMap() {
@@ -198,12 +220,6 @@ export const RIM_UNIFORMS = {
   uRimCoolIntensity: { value: 0.42 },
 };
 
-/**
- * Applies two-tone golden-hour Fresnel rim lighting, warm SSS skin pore shading
- * resistant to headlight whiteout, anisotropic hair highlights, glossy eye catchlights,
- * and layered Vice City streetwear PBR shaders (works on both Rocketbox textured humans
- * and untextured donor meshes).
- */
 function applyCharacterShaders(material) {
   const rim = material.userData.viceRim || { strength: 0.85, power: 3.3 };
   const surfaceMode = material.userData.viceSurfaceType ?? 0.0;
@@ -387,8 +403,6 @@ function applyCharacterShaders(material) {
           }`
         );
     } else if (rocketboxEnhance) {
-      // Preserve real Microsoft Rocketbox textures while adding subsurface skin pores,
-      // beard/stubble on jaw, and layered streetwear micro-weave shading
       frag = frag
         .replace(
           '#include <color_fragment>',
@@ -643,8 +657,8 @@ function attachHeadAccessories(headBone, rigScale, {
   hairColor = '#16110f',
 } = {}) {
   if (!headBone) return [];
-  const created = [];
   const scaleInv = 1 / Math.max(0.01, rigScale || 1);
+  const scaleKey = scaleInv.toFixed(3);
 
   headBone.updateWorldMatrix(true, false);
   const headWorldQ = new THREE.Quaternion();
@@ -656,91 +670,100 @@ function attachHeadAccessories(headBone, rigScale, {
   wrap.quaternion.copy(invHeadWorldQ);
 
   if (sunglasses) {
+    if (!SHARED_ACCESSORY_MATS.frameMat) {
+      SHARED_ACCESSORY_MATS.frameMat = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.28, metalness: 0.62 });
+    }
+    if (!SHARED_ACCESSORY_MATS.lensMat) {
+      SHARED_ACCESSORY_MATS.lensMat = new THREE.MeshPhysicalMaterial({
+        color: '#0d0f18',
+        roughness: 0.05,
+        metalness: 0.35,
+        clearcoat: 1.0,
+        envMapIntensity: 2.0,
+      });
+    }
+    const lensGeo = getSharedAccessoryGeo(`lens_${scaleKey}`, () => new THREE.BoxGeometry(0.056 * scaleInv, 0.03 * scaleInv, 0.012 * scaleInv));
+    const bridgeGeo = getSharedAccessoryGeo(`bridge_${scaleKey}`, () => new THREE.BoxGeometry(0.14 * scaleInv, 0.01 * scaleInv, 0.014 * scaleInv));
+
     const shades = new THREE.Group();
     shades.name = 'MarcusSunglasses';
-    const frameMat = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.28, metalness: 0.62 });
-    const lensMat = new THREE.MeshPhysicalMaterial({
-      color: '#0d0f18',
-      roughness: 0.05,
-      metalness: 0.35,
-      clearcoat: 1.0,
-      envMapIntensity: 2.0,
-    });
-    const lensGeo = new THREE.BoxGeometry(0.056 * scaleInv, 0.03 * scaleInv, 0.012 * scaleInv);
-    const leftLens = new THREE.Mesh(lensGeo, lensMat);
+    const leftLens = new THREE.Mesh(lensGeo, SHARED_ACCESSORY_MATS.lensMat);
     leftLens.position.set(0.034 * scaleInv, 0.032 * scaleInv, 0.098 * scaleInv);
-    const rightLens = new THREE.Mesh(lensGeo, lensMat);
+    const rightLens = new THREE.Mesh(lensGeo, SHARED_ACCESSORY_MATS.lensMat);
     rightLens.position.set(-0.034 * scaleInv, 0.032 * scaleInv, 0.098 * scaleInv);
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.14 * scaleInv, 0.01 * scaleInv, 0.014 * scaleInv), frameMat);
+    const bridge = new THREE.Mesh(bridgeGeo, SHARED_ACCESSORY_MATS.frameMat);
     bridge.position.set(0, 0.041 * scaleInv, 0.097 * scaleInv);
     shades.add(leftLens, rightLens, bridge);
     wrap.add(shades);
-    created.push(lensGeo, bridge.geometry, frameMat, lensMat);
   }
 
   if (baseballCap) {
+    let capMat = SHARED_ACCESSORY_MATS.capMats.get(capColor);
+    if (!capMat) {
+      capMat = new THREE.MeshPhysicalMaterial({
+        color: capColor,
+        roughness: 0.84,
+        metalness: 0.0,
+        sheen: 0.45,
+        sheenRoughness: 0.65,
+        normalMap: getSharedFabricNormalMap(),
+        normalScale: new THREE.Vector2(0.35, 0.35),
+      });
+      SHARED_ACCESSORY_MATS.capMats.set(capColor, capMat);
+    }
+    const crownGeo = getSharedAccessoryGeo(`crown_${scaleKey}`, () => new THREE.SphereGeometry(0.106 * scaleInv, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56));
+    const brimGeo = getSharedAccessoryGeo(`brim_${scaleKey}`, () => new THREE.CylinderGeometry(0.102 * scaleInv, 0.106 * scaleInv, 0.012 * scaleInv, 14, 1, false, -Math.PI * 0.38, Math.PI * 0.76));
+    const buttonGeo = getSharedAccessoryGeo(`btn_${scaleKey}`, () => new THREE.SphereGeometry(0.011 * scaleInv, 8, 6));
+
     const capGroup = new THREE.Group();
     capGroup.name = 'BaseballCap';
-    const capMat = new THREE.MeshPhysicalMaterial({
-      color: capColor,
-      roughness: 0.84,
-      metalness: 0.0,
-      sheen: 0.45,
-      sheenRoughness: 0.65,
-      normalMap: getSharedFabricNormalMap(),
-      normalScale: new THREE.Vector2(0.35, 0.35),
-    });
-    const crownGeo = new THREE.SphereGeometry(0.106 * scaleInv, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
     const crown = new THREE.Mesh(crownGeo, capMat);
     crown.position.set(0, 0.088 * scaleInv, -0.006 * scaleInv);
     crown.scale.set(0.95, 0.82, 1.06);
     crown.castShadow = true;
 
-    const brimGeo = new THREE.CylinderGeometry(0.102 * scaleInv, 0.106 * scaleInv, 0.012 * scaleInv, 14, 1, false, -Math.PI * 0.38, Math.PI * 0.76);
     const brim = new THREE.Mesh(brimGeo, capMat);
     brim.position.set(0, 0.084 * scaleInv, 0.072 * scaleInv);
     brim.rotation.x = 0.14;
     brim.scale.set(0.96, 1.0, 1.18);
     brim.castShadow = true;
 
-    const buttonGeo = new THREE.SphereGeometry(0.011 * scaleInv, 8, 6);
     const button = new THREE.Mesh(buttonGeo, capMat);
     button.position.set(0, 0.172 * scaleInv, -0.006 * scaleInv);
 
     capGroup.add(crown, brim, button);
     wrap.add(capGroup);
-    created.push(crownGeo, brimGeo, buttonGeo, capMat);
   }
 
   if (beardStubble) {
+    let beardMat = SHARED_ACCESSORY_MATS.beardMats.get(hairColor);
+    if (!beardMat) {
+      beardMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.92, metalness: 0.0 });
+      SHARED_ACCESSORY_MATS.beardMats.set(hairColor, beardMat);
+    }
+    const jawGeo = getSharedAccessoryGeo(`jaw_${scaleKey}`, () => new THREE.SphereGeometry(0.076 * scaleInv, 12, 8, -Math.PI * 0.42, Math.PI * 0.84, Math.PI * 0.56, Math.PI * 0.38));
+    const chinGeo = getSharedAccessoryGeo(`chin_${scaleKey}`, () => new THREE.BoxGeometry(0.052 * scaleInv, 0.028 * scaleInv, 0.036 * scaleInv));
+    const stacheGeo = getSharedAccessoryGeo(`stache_${scaleKey}`, () => new THREE.BoxGeometry(0.044 * scaleInv, 0.011 * scaleInv, 0.016 * scaleInv));
+
     const beardGroup = new THREE.Group();
     beardGroup.name = 'FacialStubble3D';
-    const beardMat = new THREE.MeshStandardMaterial({
-      color: hairColor,
-      roughness: 0.92,
-      metalness: 0.0,
-    });
-    const jawGeo = new THREE.SphereGeometry(0.076 * scaleInv, 12, 8, -Math.PI * 0.42, Math.PI * 0.84, Math.PI * 0.56, Math.PI * 0.38);
     const jaw = new THREE.Mesh(jawGeo, beardMat);
     jaw.position.set(0, -0.018 * scaleInv, 0.028 * scaleInv);
     jaw.scale.set(0.88, 0.95, 0.98);
 
-    const chinGeo = new THREE.BoxGeometry(0.052 * scaleInv, 0.028 * scaleInv, 0.036 * scaleInv);
     const chin = new THREE.Mesh(chinGeo, beardMat);
     chin.position.set(0, -0.068 * scaleInv, 0.068 * scaleInv);
     chin.rotation.x = -0.22;
 
-    const stacheGeo = new THREE.BoxGeometry(0.044 * scaleInv, 0.011 * scaleInv, 0.016 * scaleInv);
     const stache = new THREE.Mesh(stacheGeo, beardMat);
     stache.position.set(0, -0.031 * scaleInv, 0.091 * scaleInv);
 
     beardGroup.add(jaw, chin, stache);
     wrap.add(beardGroup);
-    created.push(jawGeo, chinGeo, stacheGeo, beardMat);
   }
 
   headBone.add(wrap);
-  return created;
+  return []; // Shared geometries & materials are cached across all clones and not disposed per-NPC
 }
 
 function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
@@ -800,7 +823,6 @@ function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
       mat.userData.viceSurfaceType = 0.0;
 
       if (hasAlbedoMap && mat.map) {
-        // Real Microsoft Rocketbox human texture: preserve photo-scanned albedo while enhancing pores, stubble, and streetwear weave
         mat.userData.rocketboxEnhance = {
           bindToPivot,
           hairColor: palette.hairColor.clone(),
@@ -1145,12 +1167,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
   return retargeted;
 }
 
-/**
- * Loads a character GLB (Microsoft Rocketbox human avatar or Mixamo character),
- * normalizes height to 1.78m, hides mechanical ball-joint spheres, preserves real
- * photo-scanned textures while applying subsurface skin pores & streetwear PBR shading,
- * and builds semantic bone & clip maps.
- */
 export async function loadCharacterRig(url, {
   name = url,
   targetHeight = TARGET_HEIGHT,
@@ -1176,6 +1192,8 @@ export async function loadCharacterRig(url, {
     return upgraded.get(key);
   };
 
+  const isHero = /marcus|protagonist|lucia|hero/i.test(`${name} ${url}`);
+
   model.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
       if (isMechanicalJointMesh(obj)) {
@@ -1187,7 +1205,7 @@ export async function loadCharacterRig(url, {
       obj.castShadow = true;
       obj.receiveShadow = true;
       if (obj.isSkinnedMesh) {
-        obj.frustumCulled = false;
+        obj.frustumCulled = !isHero;
         skinnedMeshes.push(obj);
       }
       if (Array.isArray(obj.material)) {
@@ -1251,7 +1269,6 @@ export async function loadCharacterRig(url, {
   if (resolvedStyle === 'marcus_vice' || resolvedStyle === 'pedestrian_vice') {
     applyViceStreetwear(rig, resolvedStyle, { hasAlbedoMap: hasAlbedoMap && !isPlaceholderMaterial });
   } else if (hasAlbedoMap && !isPlaceholderMaterial) {
-    // Rocketbox pedestrian/story NPC: apply skin pore + streetwear micro-weave enhancement preserving real textures
     rig.pivot.updateMatrixWorld(true);
     const invPivot = new THREE.Matrix4().copy(rig.pivot.matrixWorld).invert();
     rig.model.traverse((obj) => {
@@ -1314,9 +1331,8 @@ export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'r
 }
 
 /**
- * Clones a character rig for the sidewalk crowd with strictly zero duplicate clones,
- * zero white Xbot mannequins, unique randomized outfit palettes, skin tones, hair colors,
- * and casual accessories.
+ * Clones a character rig for the sidewalk crowd with frustumCulled = true,
+ * shared cap/glasses materials & geometries, and unique wardrobe palettes.
  */
 export function cloneCharacterRig(baseRig, {
   colorTint = null,
@@ -1331,7 +1347,6 @@ export function cloneCharacterRig(baseRig, {
 
   const clonedModel = SkeletonUtils.clone(sourceRig.model);
   const clonedMaterials = [];
-  const disposableAssets = [];
   const paletteIndex = npcCloneCounter++;
   const basePalette = customPalette || NPC_WARDROBE_PALETTES[paletteIndex % NPC_WARDROBE_PALETTES.length];
 
@@ -1354,7 +1369,7 @@ export function cloneCharacterRig(baseRig, {
       obj.castShadow = true;
       obj.receiveShadow = true;
       if (obj.isSkinnedMesh) {
-        obj.frustumCulled = false;
+        obj.frustumCulled = true;
       }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       const nextMats = mats.map((srcMat) => {
@@ -1428,30 +1443,32 @@ export function cloneCharacterRig(baseRig, {
       const hasShades = paletteIndex % 2 === 0;
       const hasStubble = paletteIndex % 4 === 0;
       if (hasCap || hasShades || hasStubble) {
-        const created = attachHeadAccessories(boneMap.head, sourceRig.scale, {
+        attachHeadAccessories(boneMap.head, sourceRig.scale, {
           sunglasses: hasShades,
           baseballCap: hasCap,
           beardStubble: hasStubble,
           capColor: basePalette.cap,
           hairColor: basePalette.hair,
         });
-        disposableAssets.push(...created);
       }
     }
   }
 
   if (paletteIndex % 3 === 2 && boneMap.leftHand) {
     const scaleInv = 1 / Math.max(0.01, sourceRig.scale || 1);
-    const watchGeo = new THREE.CylinderGeometry(0.036 * scaleInv, 0.036 * scaleInv, 0.018 * scaleInv, 12);
-    const watchMat = new THREE.MeshStandardMaterial({
-      color: paletteIndex % 2 === 0 ? '#c8a96e' : '#2a303c',
-      metalness: 0.78,
-      roughness: 0.25,
-    });
+    const scaleKey = scaleInv.toFixed(3);
+    const watchColor = paletteIndex % 2 === 0 ? '#c8a96e' : '#2a303c';
+    let watchMat = SHARED_ACCESSORY_MATS.watchMats.get(watchColor);
+    if (!watchMat) {
+      watchMat = new THREE.MeshStandardMaterial({ color: watchColor, metalness: 0.78, roughness: 0.25 });
+      SHARED_ACCESSORY_MATS.watchMats.set(watchColor, watchMat);
+    }
+    const watchGeo = getSharedAccessoryGeo(`watch_${scaleKey}`, () =>
+      new THREE.CylinderGeometry(0.036 * scaleInv, 0.036 * scaleInv, 0.018 * scaleInv, 12)
+    );
     const watch = new THREE.Mesh(watchGeo, watchMat);
     watch.position.set(0, -0.02 * scaleInv, 0);
     boneMap.leftHand.add(watch);
-    disposableAssets.push(watchGeo, watchMat);
   }
 
   const pivot = new THREE.Group();
@@ -1476,9 +1493,26 @@ export function cloneCharacterRig(baseRig, {
     clonedMaterials,
     dispose() {
       for (const m of clonedMaterials) m.dispose();
-      for (const a of disposableAssets) a?.dispose?.();
     },
   };
+}
+
+/**
+ * Swaps active control cleanly between Marcus and Lucia (Tab character switcher).
+ */
+export function switchProtagonistRig(currentController, targetRigOrCompanion) {
+  if (!currentController || !targetRigOrCompanion) return false;
+  const curPivot = currentController.pivot;
+  const nxtPivot = targetRigOrCompanion.pivot;
+  if (!curPivot || !nxtPivot) return false;
+
+  const tmpPos = curPivot.position.clone();
+  const tmpRot = curPivot.rotation.y;
+  curPivot.position.copy(nxtPivot.position);
+  curPivot.rotation.y = nxtPivot.rotation.y;
+  nxtPivot.position.copy(tmpPos);
+  nxtPivot.rotation.y = tmpRot;
+  return true;
 }
 
 /**

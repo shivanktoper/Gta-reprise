@@ -16,23 +16,27 @@ const DEFAULT_FLEET_PAINTS = [
 ];
 
 const REGION_PARKING_SPOTS = [
-  { x: -16.5, z: -38.0, yaw: 0.0 },        // Oceanfront Strip
+  { x: -16.5, z: -38.0, yaw: 0.0 },         // Oceanfront Strip
   { x: -62.0, z: -14.0, yaw: Math.PI / 2 }, // City Center
-  { x: -96.0, z: 98.0, yaw: 0.0 },         // Highway Plaza
-  { x: -168.0, z: -148.0, yaw: 0.8 },      // Mountain Trailhead
-  { x: -188.0, z: 72.0, yaw: -0.4 },       // Desert Outskirts
-  { x: -12.0, z: 62.0, yaw: Math.PI },     // South Boardwalk
+  { x: -96.0, z: 98.0, yaw: 0.0 },          // Highway Plaza
+  { x: -168.0, z: -148.0, yaw: 0.8 },       // Mountain Trailhead
+  { x: -188.0, z: 72.0, yaw: -0.4 },        // Desert Outskirts
+  { x: -12.0, z: 62.0, yaw: Math.PI },      // South Boardwalk
 ];
 
 /**
  * Spawns and updates all 6 real .glb car models across city streets, highways,
- * mountain trails, and desert roads with spinning wheels, working headlights/brake lights,
- * suspension bounce, and [F] hijack/enter support for both traffic & parked vehicles.
+ * mountain trails, and desert roads with ground height sampling, building & car-car
+ * collision resolution, spinning wheels, brake lights, and [F] hijack/enter support.
  */
 export class TrafficManager {
-  constructor(scene, loops = []) {
+  constructor(scene, loops = [], { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
     this.scene = scene;
     this.loops = loops && loops.length > 0 ? loops : this._buildDefaultMultiRegionLoops();
+    this.obstacles = obstacles;
+    this.boxObstacles = boxObstacles;
+    this.groundSampler = groundSampler;
+
     this.group = new THREE.Group();
     this.group.name = 'ViceTrafficCars';
     this.scene.add(this.group);
@@ -69,6 +73,77 @@ export class TrafficManager {
         { x: -215, z: 160 },
       ],
     ];
+  }
+
+  _sampleGround(x, z) {
+    if (this.groundSampler) {
+      const y = this.groundSampler(x, z);
+      if (Number.isFinite(y)) return Math.max(0, y);
+    }
+    if (x >= -205 && x <= -159 && z >= -24 && z <= 24) return 0.16;
+    if (x >= -125 && x <= -99 && z >= -116 && z <= -92) return 0.44;
+    if (x >= 12 && x <= 56 && z >= -264 && z <= -132) return 0.28;
+    return 0.0;
+  }
+
+  _resolveBuildingAndCarCollisions(car, idx) {
+    const pos = car.root.position;
+    let nx = pos.x;
+    let nz = pos.z;
+    const pad = 1.65;
+
+    for (let i = 0; i < this.boxObstacles.length; i++) {
+      const b = this.boxObstacles[i];
+      const minX = b.minX - pad;
+      const maxX = b.maxX + pad;
+      const minZ = b.minZ - pad;
+      const maxZ = b.maxZ + pad;
+      if (nx > minX && nx < maxX && nz > minZ && nz < maxZ) {
+        const dLeft = nx - minX;
+        const dRight = maxX - nx;
+        const dTop = nz - minZ;
+        const dBot = maxZ - nz;
+        const minPen = Math.min(dLeft, dRight, dTop, dBot);
+        if (minPen === dLeft) nx = minX;
+        else if (minPen === dRight) nx = maxX;
+        else if (minPen === dTop) nz = minZ;
+        else nz = maxZ;
+        car.speed *= 0.65;
+      }
+    }
+
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const o = this.obstacles[i];
+      const minR = (o.radius || 0.7) + 1.3;
+      const dx = nx - o.x;
+      const dz = nz - o.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minR * minR && d2 > 0.0001) {
+        const d = Math.sqrt(d2);
+        const push = (minR - d) / d;
+        nx += dx * push;
+        nz += dz * push;
+      }
+    }
+
+    // Soft car-to-car separation
+    for (let j = idx + 1; j < this.vehicles.length; j++) {
+      const other = this.vehicles[j];
+      const ox = nx - other.root.position.x;
+      const oz = nz - other.root.position.z;
+      const d2 = ox * ox + oz * oz;
+      if (d2 < 14.5 && d2 > 0.001) {
+        const d = Math.sqrt(d2);
+        const push = (3.8 - d) * 0.5;
+        nx += (ox / d) * push;
+        nz += (oz / d) * push;
+        other.root.position.x -= (ox / d) * push;
+        other.root.position.z -= (oz / d) * push;
+      }
+    }
+
+    pos.x = nx;
+    pos.z = nz;
   }
 
   async loadModels(urls) {
@@ -118,7 +193,7 @@ export class TrafficManager {
       const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
 
       const built = this._buildCarMesh(i);
-      built.root.position.set(x, 0, z);
+      built.root.position.set(x, this._sampleGround(x, z), z);
       built.root.rotation.y = yaw;
       this.group.add(built.root);
 
@@ -143,7 +218,7 @@ export class TrafficManager {
     for (let i = 0; i < REGION_PARKING_SPOTS.length; i++) {
       const spot = REGION_PARKING_SPOTS[i];
       const built = this._buildCarMesh(i + 1);
-      built.root.position.set(spot.x, 0, spot.z);
+      built.root.position.set(spot.x, this._sampleGround(spot.x, spot.z), spot.z);
       built.root.rotation.y = spot.yaw;
       for (const hm of built.headlightMats) hm.emissiveIntensity = 0.25;
       for (const tm of built.taillightMats) tm.emissiveIntensity = 0.4;
@@ -174,8 +249,9 @@ export class TrafficManager {
         const cp = car.root.position;
         const dx = cp.x - pos.x;
         const dz = cp.z - pos.z;
+        const dy = Math.abs(cp.y - pos.y);
         const d2 = dx * dx + dz * dz;
-        if (d2 < bestD2) {
+        if (dy < 3.2 && d2 < bestD2) {
           bestD2 = d2;
           best = car;
         }
@@ -200,7 +276,21 @@ export class TrafficManager {
     return info;
   }
 
-  update(dt, { crosswalkGreen = false, playerCarPos = null, playerPos = null } = {}) {
+  update(
+    dt,
+    {
+      crosswalkGreen = false,
+      playerCarPos = null,
+      playerPos = null,
+      obstacles = null,
+      boxObstacles = null,
+      groundSampler = null,
+    } = {}
+  ) {
+    if (obstacles) this.obstacles = obstacles;
+    if (boxObstacles) this.boxObstacles = boxObstacles;
+    if (groundSampler) this.groundSampler = groundSampler;
+
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this._elapsed += safeDt;
 
@@ -317,9 +407,12 @@ export class TrafficManager {
 
       car.root.position.x += fwdX * car.speed * safeDt;
       car.root.position.z += fwdZ * car.speed * safeDt;
+      this._resolveBuildingAndCarCollisions(car, i);
+
+      const targetY = this._sampleGround(car.root.position.x, car.root.position.z);
+      car.root.position.y = THREE.MathUtils.lerp(car.root.position.y, targetY, Math.min(1, safeDt * 18));
       car.root.rotation.y = car.yaw;
 
-      // Suspension bounce & braking pitch
       const isBraking = car.speed < car.prevSpeed - 0.04 || targetSpeed < 1.0;
       if (car.bodyBounceGroup) {
         const bounce = Math.sin(this._elapsed * 7.5 + car.bouncePhase) * Math.min(0.025, car.speed * 0.0018);
@@ -331,7 +424,6 @@ export class TrafficManager {
         );
       }
 
-      // Brake lights & headlights
       if (car.taillightMats) {
         for (const tm of car.taillightMats) {
           tm.emissiveIntensity = isBraking ? 6.5 : 1.4;
@@ -343,7 +435,6 @@ export class TrafficManager {
         }
       }
 
-      // Spinning wheels
       const spin = (car.speed * safeDt) / 0.34;
       for (const w of car.wheels) {
         w.rotation.x += spin;

@@ -1,0 +1,495 @@
+import * as THREE from 'three';
+
+const CUTSCENES = {
+  crew_toast: {
+    id: 'crew_toast',
+    title: 'THE CREW TOAST',
+    subtitle: 'Ocean Drive Penthouse · Victory Over Vice City',
+    shots: [
+      {
+        speaker: 'MARCUS',
+        text: 'From hustling ledgers on Pier 2 to owning the whole neon skyline. Here is to the crew.',
+        offset: [4.2, 2.2, 5.2],
+        lookOffset: [0, 1.4, 0],
+        duration: 4.5,
+      },
+      {
+        speaker: 'LUCIA',
+        text: 'To Elena’s engines, Dex’s ghost wires, and Rafael’s vision. Nobody touches Vice City without us.',
+        offset: [-3.8, 1.85, 4.4],
+        lookOffset: [0, 1.45, 0],
+        duration: 4.5,
+      },
+      {
+        speaker: 'RAFAEL',
+        text: 'Drink it in, partners. Tonight, every beacon on Ocean Drive burns for you.',
+        offset: [0.6, 3.2, -6.2],
+        lookOffset: [0, 1.3, 0],
+        duration: 4.2,
+      },
+    ],
+  },
+  movie_premiere: {
+    id: 'movie_premiere',
+    title: 'MOVIE PREMIERE RED-CARPET',
+    subtitle: 'Downtown Plaza Theater · Neon Lights & Paparazzi',
+    shots: [
+      {
+        speaker: 'ELENA',
+        text: 'Half the city’s elites are lined up on the crimson carpet tonight—and your car just stole every flashbulb.',
+        offset: [5.5, 2.1, 6.0],
+        lookOffset: [0, 1.3, 0],
+        duration: 4.4,
+      },
+      {
+        speaker: 'LUCIA',
+        text: 'Smile for the lenses, Marcus. Tomorrow they write headlines about the Grand Union.',
+        offset: [-4.0, 1.75, 4.0],
+        lookOffset: [0, 1.4, 0],
+        duration: 4.4,
+      },
+    ],
+  },
+  friends_farewell: {
+    id: 'friends_farewell',
+    title: 'A FRIEND’S FAREWELL',
+    subtitle: 'Mount Leonida Overlook · Before the Final Heist',
+    shots: [
+      {
+        speaker: 'RAFAEL',
+        text: 'My flight out of Redrock leaves before dawn. Once you breach the National Bank, there is no going back.',
+        offset: [3.6, 2.0, 4.8],
+        lookOffset: [0, 1.45, 0],
+        duration: 4.8,
+      },
+      {
+        speaker: 'MARCUS',
+        text: 'You built the ladder that got us out of the gutter, Raf. Safe skies—we will finish what we started.',
+        offset: [-3.4, 1.8, 3.8],
+        lookOffset: [0, 1.4, 0],
+        duration: 4.6,
+      },
+    ],
+  },
+  ending_a: {
+    id: 'ending_a',
+    title: 'ENDING A · KINGS OF LEONIDA',
+    subtitle: 'Honor & Loyalty · The Syndicate Crowns You',
+    shots: [
+      {
+        speaker: 'MARCUS',
+        text: 'We kept our word to the crew and spared the innocent. Every district from Redrock to Starlight answers to us.',
+        offset: [5.0, 2.6, 6.2],
+        lookOffset: [0, 1.4, 0],
+        duration: 5.0,
+      },
+      {
+        speaker: 'LUCIA',
+        text: 'Fifty contracts, zero betrayal. Welcome to the throne of Leonida, partner.',
+        offset: [-4.2, 2.1, 4.5],
+        lookOffset: [0, 1.45, 0],
+        duration: 4.8,
+      },
+    ],
+  },
+  ending_b: {
+    id: 'ending_b',
+    title: 'ENDING B · BLOOD ON THE NEON',
+    subtitle: 'Ruthless Dominance · Fear Rules Vice City',
+    shots: [
+      {
+        speaker: 'MARCUS',
+        text: 'We burned every rival bridge and took the vault by force. Nobody left standing dares whisper our names.',
+        offset: [3.4, 1.6, 4.2],
+        lookOffset: [0, 1.4, 0],
+        duration: 5.0,
+      },
+      {
+        speaker: 'DEX',
+        text: 'VCPD scanners are dark, the cash is stacked sky-high—and the crown sits heavy in the neon rain.',
+        offset: [-4.6, 2.8, -5.0],
+        lookOffset: [0, 1.3, 0],
+        duration: 4.8,
+      },
+    ],
+  },
+  ending_c: {
+    id: 'ending_c',
+    title: 'ENDING C · SUNSET DEPARTURE',
+    subtitle: 'Clean Break · Beyond the Horizon',
+    shots: [
+      {
+        speaker: 'LUCIA',
+        text: 'Fifty million in gold bullion in the trunk and two clean passports on the dash. Let Vice City fight over the ashes.',
+        offset: [4.8, 1.9, 5.4],
+        lookOffset: [0, 1.35, 0],
+        duration: 5.0,
+      },
+      {
+        speaker: 'MARCUS',
+        text: 'Drop the top and hit the causeway. Sunset is ours forever.',
+        offset: [-5.4, 2.4, 5.8],
+        lookOffset: [0, 1.35, 0],
+        duration: 4.8,
+      },
+    ],
+  },
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export class CinematicCutsceneSystem {
+  constructor(camera, { player = null } = {}) {
+    this.camera = camera;
+    this.player = player;
+
+    this.activeScene = null;
+    this.shotIndex = 0;
+    this.shotTimer = 0;
+    this.anchorPos = new THREE.Vector3();
+    this.camCurrentLook = new THREE.Vector3();
+    this.onComplete = null;
+
+    this.activeChoice = null;
+    this.choices = {}; // id -> 'A' | 'B'
+
+    this._audioCtx = null;
+    this._scoreNodes = [];
+    this._buildUI();
+  }
+
+  _buildUI() {
+    // 2.39:1 Letterbox Bars
+    this.topBar = document.createElement('div');
+    this.bottomBar = document.createElement('div');
+    const barStyle = {
+      position: 'fixed',
+      left: '0',
+      right: '0',
+      height: '0px',
+      background: '#040508',
+      zIndex: '62',
+      pointerEvents: 'none',
+      transition: 'height 0.55s cubic-bezier(0.22, 1, 0.36, 1)',
+    };
+    Object.assign(this.topBar.style, { ...barStyle, top: '0' });
+    Object.assign(this.bottomBar.style, { ...barStyle, bottom: '0' });
+
+    this.captionBox = document.createElement('div');
+    Object.assign(this.captionBox.style, {
+      position: 'fixed',
+      left: '50%',
+      bottom: '18px',
+      transform: 'translateX(-50%)',
+      width: 'min(680px, calc(100vw - 48px))',
+      zIndex: '63',
+      display: 'none',
+      flexDirection: 'column',
+      alignItems: 'center',
+      textAlign: 'center',
+      fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+      pointerEvents: 'auto',
+      cursor: 'pointer',
+    });
+
+    this.titleCard = document.createElement('div');
+    Object.assign(this.titleCard.style, {
+      position: 'fixed',
+      top: '22px',
+      left: '28px',
+      zIndex: '63',
+      display: 'none',
+      fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+      pointerEvents: 'none',
+    });
+
+    this.skipBtn = document.createElement('button');
+    this.skipBtn.type = 'button';
+    this.skipBtn.textContent = '[SPACE] NEXT · [ESC] SKIP';
+    Object.assign(this.skipBtn.style, {
+      position: 'fixed',
+      top: '20px',
+      right: '24px',
+      zIndex: '64',
+      display: 'none',
+      padding: '5px 10px',
+      borderRadius: '4px',
+      border: '1px solid rgba(255,255,255,0.18)',
+      background: 'rgba(10,12,16,0.72)',
+      color: 'rgba(238,240,244,0.8)',
+      fontSize: '9.5px',
+      letterSpacing: '0.12em',
+      cursor: 'pointer',
+    });
+    this.skipBtn.addEventListener('click', () => this.skip());
+    this.captionBox.addEventListener('click', () => this._advanceShot());
+
+    // Moral Choice Overlay ([1] vs [2])
+    this.choiceOverlay = document.createElement('div');
+    this.choiceOverlay.id = 'cinematic-choice-overlay';
+    Object.assign(this.choiceOverlay.style, {
+      position: 'fixed',
+      inset: '0',
+      display: 'none',
+      alignItems: 'center',
+      justifyContent: 'center',
+      background: 'rgba(6, 8, 12, 0.72)',
+      backdropFilter: 'blur(10px)',
+      WebkitBackdropFilter: 'blur(10px)',
+      zIndex: '76',
+      fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+      pointerEvents: 'auto',
+    });
+
+    this.choiceCard = document.createElement('div');
+    Object.assign(this.choiceCard.style, {
+      width: 'min(540px, calc(100vw - 32px))',
+      padding: '24px',
+      borderRadius: '10px',
+      background: 'rgba(11, 14, 20, 0.96)',
+      border: '1px solid rgba(212, 178, 106, 0.45)',
+      boxShadow: '0 20px 56px rgba(0,0,0,0.78)',
+      color: '#eef0f4',
+    });
+    this.choiceOverlay.appendChild(this.choiceCard);
+
+    document.body.append(this.topBar, this.bottomBar, this.titleCard, this.captionBox, this.skipBtn, this.choiceOverlay);
+  }
+
+  _startDramaticScore() {
+    this._stopDramaticScore();
+    try {
+      if (!this._audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        this._audioCtx = new Ctx();
+      }
+      if (this._audioCtx.state === 'suspended') {
+        this._audioCtx.resume().catch(() => {});
+      }
+      const now = this._audioCtx.currentTime;
+      const master = this._audioCtx.createGain();
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.linearRampToValueAtTime(0.045, now + 1.1);
+      master.connect(this._audioCtx.destination);
+
+      const freqs = [110, 164.81, 220, 261.63]; // A minor cinematic pad
+      for (const f of freqs) {
+        const osc = this._audioCtx.createOscillator();
+        osc.type = f < 140 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(f, now);
+        osc.connect(master);
+        osc.start(now);
+        this._scoreNodes.push(osc);
+      }
+      this._scoreMaster = master;
+    } catch {
+      // Safe no-op
+    }
+  }
+
+  _stopDramaticScore() {
+    if (this._scoreMaster && this._audioCtx) {
+      try {
+        const now = this._audioCtx.currentTime;
+        this._scoreMaster.gain.cancelScheduledValues(now);
+        this._scoreMaster.gain.linearRampToValueAtTime(0.0001, now + 0.35);
+      } catch {
+        // Ignore
+      }
+    }
+    const nodes = this._scoreNodes.splice(0);
+    setTimeout(() => {
+      for (const n of nodes) {
+        try { n.stop(); } catch {}
+      }
+    }, 380);
+  }
+
+  playCutscene(cutsceneId, { anchorPos = null, onComplete = null } = {}) {
+    const def = CUTSCENES[cutsceneId];
+    if (!def) {
+      onComplete?.();
+      return;
+    }
+    this.activeScene = def;
+    this.shotIndex = 0;
+    this.shotTimer = 0;
+    this.onComplete = onComplete;
+
+    if (anchorPos) {
+      this.anchorPos.copy(anchorPos);
+    } else {
+      const ch = this.player?.getActive?.();
+      if (ch?.pivot?.position) {
+        this.anchorPos.copy(ch.pivot.position);
+      } else {
+        this.anchorPos.set(0, 0, 0);
+      }
+    }
+    this.camCurrentLook.copy(this.anchorPos).add(new THREE.Vector3(0, 1.4, 0));
+
+    // 2.39:1 letterbox height calculation
+    this.topBar.style.height = 'max(48px, calc((100vh - (100vw / 2.39)) / 2))';
+    this.bottomBar.style.height = 'max(72px, calc((100vh - (100vw / 2.39)) / 2))';
+
+    this.titleCard.innerHTML = `
+      <div style="font-size:9.5px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;">${escapeHtml(def.subtitle)}</div>
+      <div style="font-size:17px;font-weight:600;letter-spacing:0.12em;color:#eef0f4;margin-top:2px;">${escapeHtml(def.title)}</div>
+    `;
+    this.titleCard.style.display = 'block';
+    this.captionBox.style.display = 'flex';
+    this.skipBtn.style.display = 'block';
+
+    this._startDramaticScore();
+    this._renderShot();
+  }
+
+  _renderShot() {
+    if (!this.activeScene) return;
+    const shot = this.activeScene.shots[this.shotIndex];
+    if (!shot) {
+      this.skip();
+      return;
+    }
+    this.shotTimer = 0;
+    this.captionBox.innerHTML = `
+      <div style="font-size:10px;font-weight:700;letter-spacing:0.18em;color:#d4b26a;margin-bottom:4px;">${escapeHtml(shot.speaker)}</div>
+      <div style="font-size:14.5px;line-height:1.45;color:#eef0f4;text-shadow:0 2px 10px rgba(0,0,0,0.9);">${escapeHtml(shot.text)}</div>
+    `;
+  }
+
+  _advanceShot() {
+    if (!this.activeScene) return;
+    this.shotIndex += 1;
+    if (this.shotIndex >= this.activeScene.shots.length) {
+      this.skip();
+    } else {
+      this._renderShot();
+    }
+  }
+
+  skip() {
+    if (!this.activeScene) return;
+    this.activeScene = null;
+    this.topBar.style.height = '0px';
+    this.bottomBar.style.height = '0px';
+    this.titleCard.style.display = 'none';
+    this.captionBox.style.display = 'none';
+    this.skipBtn.style.display = 'none';
+    this._stopDramaticScore();
+    const cb = this.onComplete;
+    this.onComplete = null;
+    cb?.();
+  }
+
+  presentChoice({ id, title, prompt, optionA, optionB, onChoose }) {
+    this.activeChoice = { id, optionA, optionB, onChoose };
+    if (document.pointerLockElement) document.exitPointerLock?.();
+
+    this.choiceCard.innerHTML = `
+      <div style="font-size:10px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;text-transform:uppercase;">CRITICAL DECISION</div>
+      <div style="font-size:20px;font-weight:600;margin:6px 0 8px;">${escapeHtml(title)}</div>
+      <div style="font-size:13px;line-height:1.5;color:rgba(238,240,244,0.82);margin-bottom:16px;">${escapeHtml(prompt)}</div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <button id="choice-btn-1" type="button" style="padding:12px 14px;border-radius:7px;border:1px solid rgba(104,211,145,0.55);background:rgba(104,211,145,0.14);color:#eef0f4;text-align:left;cursor:pointer;">
+          <div style="font-size:11px;font-weight:700;color:#68d391;letter-spacing:0.12em;">[1] ${escapeHtml(optionA.label)}</div>
+          <div style="font-size:11.5px;color:rgba(238,240,244,0.75);margin-top:3px;">${escapeHtml(optionA.desc)}</div>
+        </button>
+        <button id="choice-btn-2" type="button" style="padding:12px 14px;border-radius:7px;border:1px solid rgba(224,90,104,0.55);background:rgba(224,90,104,0.14);color:#eef0f4;text-align:left;cursor:pointer;">
+          <div style="font-size:11px;font-weight:700;color:#e05a68;letter-spacing:0.12em;">[2] ${escapeHtml(optionB.label)}</div>
+          <div style="font-size:11.5px;color:rgba(238,240,244,0.75);margin-top:3px;">${escapeHtml(optionB.desc)}</div>
+        </button>
+      </div>
+    `;
+    this.choiceOverlay.style.display = 'flex';
+
+    this.choiceCard.querySelector('#choice-btn-1')?.addEventListener('click', () => this._selectChoice('A'));
+    this.choiceCard.querySelector('#choice-btn-2')?.addEventListener('click', () => this._selectChoice('B'));
+  }
+
+  _selectChoice(pick) {
+    if (!this.activeChoice) return;
+    const { id, optionA, optionB, onChoose } = this.activeChoice;
+    this.choices[id] = pick;
+    this.activeChoice = null;
+    this.choiceOverlay.style.display = 'none';
+    onChoose?.(pick, pick === 'A' ? optionA : optionB);
+  }
+
+  resolveEnding() {
+    const c1 = this.choices.m20_datacore || 'A';
+    const c2 = this.choices.m40_reckoning || 'A';
+    const c3 = this.choices.m48_vault_escape || 'A';
+    if (c3 === 'B') return 'ending_c'; // Sunset Departure
+    if (c1 === 'B' || c2 === 'B') return 'ending_b'; // Blood on the Neon
+    return 'ending_a'; // Kings of Leonida
+  }
+
+  isActive() {
+    return Boolean(this.activeScene || this.activeChoice);
+  }
+
+  update(dt, input) {
+    if (this.activeChoice) {
+      if (input?.consumePress('Digit1')) this._selectChoice('A');
+      else if (input?.consumePress('Digit2')) this._selectChoice('B');
+      return;
+    }
+
+    if (!this.activeScene) return;
+
+    if (input?.consumePress('Escape')) {
+      this.skip();
+      return;
+    }
+    if (input?.consumePress('Space') || input?.consumePress('Enter')) {
+      this._advanceShot();
+      return;
+    }
+
+    const shot = this.activeScene.shots[this.shotIndex];
+    if (!shot) return;
+
+    this.shotTimer += dt;
+    if (this.shotTimer >= shot.duration) {
+      this._advanceShot();
+      return;
+    }
+
+    // Smooth dolly camera framing
+    const drift = this.shotTimer * 0.18;
+    const goalPos = new THREE.Vector3(
+      this.anchorPos.x + shot.offset[0] + drift,
+      this.anchorPos.y + shot.offset[1],
+      this.anchorPos.z + shot.offset[2]
+    );
+    const goalLook = new THREE.Vector3(
+      this.anchorPos.x + shot.lookOffset[0],
+      this.anchorPos.y + shot.lookOffset[1],
+      this.anchorPos.z + shot.lookOffset[2]
+    );
+
+    this.camera.position.lerp(goalPos, Math.min(1, dt * 3.2));
+    this.camCurrentLook.lerp(goalLook, Math.min(1, dt * 4.0));
+    this.camera.lookAt(this.camCurrentLook);
+  }
+
+  dispose() {
+    this._stopDramaticScore();
+    this.topBar?.remove();
+    this.bottomBar?.remove();
+    this.titleCard?.remove();
+    this.captionBox?.remove();
+    this.skipBtn?.remove();
+    this.choiceOverlay?.remove();
+    if (this._audioCtx) this._audioCtx.close().catch(() => {});
+  }
+}

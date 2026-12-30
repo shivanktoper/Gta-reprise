@@ -50,14 +50,21 @@ const AMMU_NATION_CATALOG = [
   { id: 'fullammo', name: 'Full Ammo', type: 'ammo', price: 300, desc: 'Tops up reserve ammunition across every owned firearm.' },
 ];
 
+// Globally shared ATM & Vault Heist cooldown timestamps across all terminals
+const GLOBAL_BANK_COOLDOWNS = {
+  atmLastUsedAt: -999999,
+  heistLastAt: -999999,
+};
+
 /**
- * Builds 5 richly furnished, multi-room walk-in ground-floor interiors with open double glass doors,
- * solid interior wall colliders, animated NPC staff/customers, procedural textures, particles, and audio:
- * 1. Vice Ocean Diner & Grill (Ocean Drive z=44) — checkerboard tile, red leather booths, jukebox, Live Kitchen + 20-Dish Menu UI
- * 2. Sunburst Laundromat & Washing Center (Ocean Drive z=-62) — 12 spinning front-load washers, 4 animated customer NPCs, [E] $25 Wash
- * 3. Ammu-Nation Gun Store & Shooting Range (Downtown Plaza z=42) — showroom racks, glass cases, 3-lane range, clerk & 7-item Shop UI
- * 4. Vice City National Bank (Downtown Plaza z=0) — marble hall, 2 security guards, vault door, [E] ATM Banking & Heist Terminal
- * 5. Starlight Safehouse Mansion (Ocean Drive z=-16) — multi-room Living Room w/ Live 3D TV, Walk-in Wardrobe, Master Bedroom & Garage
+ * Builds 5 richly furnished, multi-room walk-in ground-floor interiors (plus Club Vice)
+ * relocated cleanly outside hotel footprints and road lanes so every doorway is 100% unobstructed:
+ * 1. Vice Ocean Diner & Grill (Boardwalk East x=24..44, z=36, door at x=24 facing West)
+ * 2. Sunburst Laundromat (Midtown Clear Lot x=-96..-76, z=34, door at x=-76 facing East)
+ * 3. Starlight Safehouse Mansion (Midtown Clear Lot x=-98..-74, z=-36, door at x=-74 facing East)
+ * 4. Vice City National Bank (Downtown Plaza North x=-193..-171, z=-40, door at z=-30 facing South onto Plaza)
+ * 5. Ammu-Nation Gun Store & Range (Downtown Plaza South x=-193..-171, z=40, door at z=30 facing North onto Plaza)
+ * 6. Club Vice (Boardwalk East x=24..44, z=-40, door at x=24 facing West)
  */
 export class InteriorBuilder {
   constructor(
@@ -70,6 +77,12 @@ export class InteriorBuilder {
     this.maxAnisotropy = maxAnisotropy;
     this.obstacles = obstacles || [];
     this.boxObstacles = boxObstacles || [];
+
+    // Guard against duplicate instantiation on the same scene
+    if (this.scene.userData.__interiorBuilderInstance && this.scene.userData.__interiorBuilderInstance !== this) {
+      this.scene.userData.__interiorBuilderInstance.dispose();
+    }
+    this.scene.userData.__interiorBuilderInstance = this;
 
     this.group = new THREE.Group();
     this.group.name = 'EnterableInteriors';
@@ -87,6 +100,7 @@ export class InteriorBuilder {
       safehouse: false,
       club: false,
     };
+    this._isDisposed = false;
 
     // Animated registries
     this._staffNpcs = [];
@@ -96,19 +110,21 @@ export class InteriorBuilder {
     this._clubSpots = [];
     this._vaultRing = null;
 
-    // Diner live kitchen & serving state
+    // Diner live kitchen & serving state (reused Object3D for steam)
     this._dinerSteamMesh = null;
     this._dinerSteamData = [];
+    this._steamDummy = new THREE.Object3D();
     this._dinerMealGroup = null;
     this._dinerMealVisuals = [];
     this._dinerActiveOrder = null;
     this._dinerCookIntensity = 0;
     this._dinerOrigin = null;
+    this._dinerFloorY = WORLD.curbHeight;
 
     // Laundromat origin for spatial wash audio
     this._laundryOrigin = null;
 
-    // Safehouse Live 3D TV state
+    // Safehouse Live 3D TV state (throttled 12 FPS)
     this._tvCanvas = null;
     this._tvCtx = null;
     this._tvTex = null;
@@ -134,7 +150,6 @@ export class InteriorBuilder {
     this._laundryGain = null;
     this._tvGain = null;
     this._tvOsc = null;
-    this._audioReady = false;
 
     this._onKeyDown = (e) => {
       this._ensureAudioUnlocked();
@@ -178,14 +193,12 @@ export class InteriorBuilder {
     if (this._audioCtx.state === 'suspended') {
       this._audioCtx.resume().catch(() => {});
     }
-    this._audioReady = this._audioCtx.state === 'running';
   }
 
   _setupSpatialLoops() {
     const ctx = this._audioCtx;
     if (!ctx) return;
 
-    // Shared 2-second noise buffer for sizzling grill and washing swish
     const sampleRate = ctx.sampleRate;
     const len = sampleRate * 2;
     const noiseBuf = ctx.createBuffer(1, len, sampleRate);
@@ -194,7 +207,7 @@ export class InteriorBuilder {
       data[i] = Math.random() * 2 - 1;
     }
 
-    // 1. Diner Grill Sizzle loop (high-bandpass filtered noise)
+    // 1. Diner Grill Sizzle
     const sizzleSrc = ctx.createBufferSource();
     sizzleSrc.buffer = noiseBuf;
     sizzleSrc.loop = true;
@@ -209,7 +222,7 @@ export class InteriorBuilder {
     this._sizzleGain.connect(ctx.destination);
     sizzleSrc.start();
 
-    // 2. Laundromat Mechanical Wash loop (lowpass filtered swish + rhythmic thrum)
+    // 2. Laundromat Mechanical Wash
     const washSrc = ctx.createBufferSource();
     washSrc.buffer = noiseBuf;
     washSrc.loop = true;
@@ -223,7 +236,7 @@ export class InteriorBuilder {
     this._laundryGain.connect(ctx.destination);
     washSrc.start();
 
-    // 3. Safehouse TV Soft Synth Broadcast loop
+    // 3. Safehouse TV Synth
     const tvOsc = ctx.createOscillator();
     tvOsc.type = 'triangle';
     tvOsc.frequency.value = 180;
@@ -315,8 +328,12 @@ export class InteriorBuilder {
       this._toastEl.style.opacity = '1';
       this._toastTimer = 3.6;
     }
+    this._emitEvent('vice:hud-toast', { message: msg });
+  }
+
+  _emitEvent(name, detail) {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: msg } }));
+      window.dispatchEvent(new CustomEvent(name, { detail }));
     }
   }
 
@@ -375,7 +392,7 @@ export class InteriorBuilder {
     const balEl = document.createElement('div');
     balEl.style.cssText = 'font-size:14px;font-weight:700;color:#74ffba;background:rgba(71,255,170,0.12);padding:6px 12px;border-radius:8px;border:1px solid rgba(71,255,170,0.35);';
     const refreshBal = () => {
-      const cur = typeof window !== 'undefined' && typeof window.__viceCredits === 'number' ? window.__viceCredits : 1000;
+      const cur = this._getCredits();
       balEl.textContent = `$ ${cur.toLocaleString()}`;
     };
     refreshBal();
@@ -409,6 +426,7 @@ export class InteriorBuilder {
     document.body.appendChild(overlay);
     this._modalOverlay = overlay;
     this._modalOpen = true;
+    if (typeof window !== 'undefined') window.__viceModalOpen = true;
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
@@ -420,6 +438,7 @@ export class InteriorBuilder {
       this._modalOverlay = null;
     }
     this._modalOpen = false;
+    if (typeof window !== 'undefined') window.__viceModalOpen = false;
   }
 
   _adjustCredits(delta, reason) {
@@ -430,11 +449,7 @@ export class InteriorBuilder {
     if (typeof this._lastContext?.onCreditsChange === 'function') {
       this._lastContext.onCreditsChange(delta, next);
     }
-    window.dispatchEvent(
-      new CustomEvent('vice:credits-changed', {
-        detail: { delta, total: next, reason },
-      })
-    );
+    this._emitEvent('vice:credits-changed', { delta, total: next, reason });
     return next;
   }
 
@@ -485,7 +500,10 @@ export class InteriorBuilder {
     return mesh;
   }
 
-  _buildOpenDoubleGlassDoor(doorX, floorY, doorZ, doorWidth, doorHeight, parentGroup, faceDir = 1) {
+  /**
+   * Builds open double glass doors oriented along any cardinal direction ('+x', '-x', '+z', '-z').
+   */
+  _buildOpenDoubleGlassDoor(doorX, floorY, doorZ, doorWidth, doorHeight, parentGroup, orientation = '+x') {
     const frameMat = new THREE.MeshStandardMaterial({ color: '#d8dee8', roughness: 0.25, metalness: 0.85 });
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: '#a8e8ff',
@@ -499,28 +517,57 @@ export class InteriorBuilder {
 
     const halfOpen = doorWidth * 0.5;
     const leafW = halfOpen * 0.92;
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, doorWidth + 0.3), frameMat);
-    lintel.position.set(doorX, floorY + doorHeight + 0.14, doorZ);
-    parentGroup.add(lintel);
+    const isX = orientation === '+x' || orientation === '-x';
+    const faceDir = (orientation === '-x' || orientation === '-z') ? -1 : 1;
 
-    for (const side of [-1, 1]) {
-      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.24, doorHeight, 0.14), frameMat);
-      jamb.position.set(doorX, floorY + doorHeight * 0.5, doorZ + side * halfOpen);
-      parentGroup.add(jamb);
+    if (isX) {
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, doorWidth + 0.3), frameMat);
+      lintel.position.set(doorX, floorY + doorHeight + 0.14, doorZ);
+      parentGroup.add(lintel);
 
-      const pivot = new THREE.Group();
-      pivot.position.set(doorX, floorY, doorZ + side * (halfOpen - 0.06));
-      pivot.rotation.y = side * faceDir * 1.32;
+      for (const side of [-1, 1]) {
+        const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.24, doorHeight, 0.14), frameMat);
+        jamb.position.set(doorX, floorY + doorHeight * 0.5, doorZ + side * halfOpen);
+        parentGroup.add(jamb);
 
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, doorHeight - 0.08, leafW), glassMat);
-      panel.position.set(0, (doorHeight - 0.08) * 0.5, -side * leafW * 0.5);
-      pivot.add(panel);
+        const pivot = new THREE.Group();
+        pivot.position.set(doorX, floorY, doorZ + side * (halfOpen - 0.06));
+        pivot.rotation.y = side * faceDir * 1.32;
 
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), frameMat);
-      handle.position.set(0.06, 1.12, -side * (leafW - 0.18));
-      pivot.add(handle);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, doorHeight - 0.08, leafW), glassMat);
+        panel.position.set(0, (doorHeight - 0.08) * 0.5, -side * leafW * 0.5);
+        pivot.add(panel);
 
-      parentGroup.add(pivot);
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), frameMat);
+        handle.position.set(0.06 * faceDir, 1.12, -side * (leafW - 0.18));
+        pivot.add(handle);
+
+        parentGroup.add(pivot);
+      }
+    } else {
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorWidth + 0.3, 0.28, 0.32), frameMat);
+      lintel.position.set(doorX, floorY + doorHeight + 0.14, doorZ);
+      parentGroup.add(lintel);
+
+      for (const side of [-1, 1]) {
+        const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.14, doorHeight, 0.24), frameMat);
+        jamb.position.set(doorX + side * halfOpen, floorY + doorHeight * 0.5, doorZ);
+        parentGroup.add(jamb);
+
+        const pivot = new THREE.Group();
+        pivot.position.set(doorX + side * (halfOpen - 0.06), floorY, doorZ);
+        pivot.rotation.y = -side * faceDir * 1.32;
+
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(leafW, doorHeight - 0.08, 0.05), glassMat);
+        panel.position.set(-side * leafW * 0.5, (doorHeight - 0.08) * 0.5, 0);
+        pivot.add(panel);
+
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), frameMat);
+        handle.position.set(-side * (leafW - 0.18), 1.12, 0.06 * faceDir);
+        pivot.add(handle);
+
+        parentGroup.add(pivot);
+      }
     }
   }
 
@@ -656,25 +703,25 @@ export class InteriorBuilder {
   }
 
   /**
-   * 1. Builds Vice Ocean Diner & Grill (Ocean Drive z = 44) with checkerboard marble/tile floor,
-   * red leather booths, jukebox, menu boards, Live Kitchen with animated Chef & Line-Cook,
-   * rising InstancedMesh steam particles, and [E] 20-Dish Interactive Menu UI.
+   * 1. Vice Ocean Diner & Grill (Boardwalk East x=24..44, z=36)
+   * Door opens cleanly West (-X) at x=24 directly onto the Oceanfront Boardwalk promenade.
    */
   buildViceOceanDiner() {
-    if (this._built.diner) return;
+    if (this._built.diner || this._isDisposed) return;
     this._built.diner = true;
 
-    const cz = 44;
-    const d = 22;
-    const w = 24;
-    const centerX = WORLD.hotelFrontX - d * 0.5;
+    const cz = 36;
+    const d = 20;
+    const w = 22;
+    const frontX = 24.35;
+    const centerX = frontX + d * 0.5; // 34.35
     const floorY = WORLD.curbHeight;
     const ceilY = 4.5;
     const wallH = ceilY - floorY;
     const doorWidth = 4.2;
-    const frontX = WORLD.hotelFrontX - 0.35;
 
-    this._dinerOrigin = new THREE.Vector3(centerX - 6.0, floorY + 1.0, cz);
+    this._dinerFloorY = floorY;
+    this._dinerOrigin = new THREE.Vector3(centerX + 5.0, floorY + 1.0, cz);
 
     const dinerGroup = new THREE.Group();
     dinerGroup.name = 'ViceOceanDinerInterior';
@@ -692,7 +739,6 @@ export class InteriorBuilder {
     const leatherMat = new THREE.MeshStandardMaterial({ color: '#c42138', roughness: 0.45 });
     const formicaMat = new THREE.MeshStandardMaterial({ color: '#f7f4ee', roughness: 0.22 });
 
-    // Checkerboard marble/tile floor
     const checkerTex = this._createCheckerFloorTexture('#f3ece1', '#1b2029', 10);
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(d - 0.4, 0.18, w - 0.4),
@@ -702,15 +748,23 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     dinerGroup.add(floor);
 
+    const entryApron = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.16, doorWidth + 2.6),
+      new THREE.MeshStandardMaterial({ color: '#ede3d7', roughness: 0.45 })
+    );
+    entryApron.position.set(frontX - 1.6, floorY * 0.5, cz);
+    entryApron.receiveShadow = true;
+    dinerGroup.add(entryApron);
+
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(d - 0.4, 0.24, w - 0.4), wallMat);
     ceil.position.set(centerX, ceilY - 0.12, cz);
     dinerGroup.add(ceil);
 
-    // Perimeter walls + open double glass doors on east front facade
+    // Perimeter walls: East back wall, North/South side walls, West front wall with open double doors
     const wallCy = floorY + wallH * 0.5;
-    this._registerWallBox(centerX - d * 0.5 + 0.35, wallCy, cz, 0.7, wallH, w, wallMat, dinerGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, wallMat, dinerGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.35, d, wallH, 0.7, wallMat, dinerGroup, { occluder: true });
+    this._registerWallBox(centerX + d * 0.5 - 0.35, wallCy, cz, 0.7, wallH, w, exteriorMat, dinerGroup, { occluder: true });
+    this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, exteriorMat, dinerGroup, { occluder: true });
+    this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.35, d, wallH, 0.7, exteriorMat, dinerGroup, { occluder: true });
 
     const sideSpan = (w - doorWidth) * 0.5;
     this._registerWallBox(frontX, wallCy, cz - doorWidth * 0.5 - sideSpan * 0.5, 0.7, wallH, sideSpan, exteriorMat, dinerGroup);
@@ -720,25 +774,24 @@ export class InteriorBuilder {
     transom.position.set(frontX, ceilY - 0.5, cz);
     dinerGroup.add(transom);
 
-    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, dinerGroup, 1);
+    this._buildOpenDoubleGlassDoor(frontX - 0.18, floorY, cz, doorWidth, wallH - 1.0, dinerGroup, '-x');
 
-    // Exterior & Interior Neon Signage
     const dinerSignTex = createNeonSignTexture('VICE OCEAN DINER', {
       subtext: 'OPEN 24H · LIVE GRILL',
       color: '#ff4eb8',
       accentColor: '#3cf2ff',
     });
     const extSign = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 2.1), new THREE.MeshBasicMaterial({ map: dinerSignTex }));
-    extSign.position.set(frontX + 0.42, ceilY + 0.4, cz);
-    extSign.rotation.y = Math.PI / 2;
+    extSign.position.set(frontX - 0.42, ceilY + 0.4, cz);
+    extSign.rotation.y = -Math.PI / 2;
     dinerGroup.add(extSign);
 
-    // Red Leather Booths (3 booths along South wall + 2 along North-East wall)
+    // Red Leather Booths
     const boothPositions = [
-      { x: centerX + 4.8, z: cz - 8.4 },
-      { x: centerX + 0.2, z: cz - 8.4 },
-      { x: centerX - 4.4, z: cz - 8.4 },
-      { x: centerX + 4.8, z: cz + 8.4 },
+      { x: centerX - 4.4, z: cz - 7.8 },
+      { x: centerX, z: cz - 7.8 },
+      { x: centerX + 4.4, z: cz - 7.8 },
+      { x: centerX - 4.4, z: cz + 7.8 },
     ];
     for (const bp of boothPositions) {
       this._registerWallBox(bp.x - 1.15, floorY + 0.52, bp.z, 0.72, 1.04, 2.3, leatherMat, dinerGroup, { castShadow: false });
@@ -749,42 +802,42 @@ export class InteriorBuilder {
       dinerGroup.add(tableTrim);
     }
 
-    // Glowing Wurlitzer-style Jukebox at North-East corner
-    const jbX = frontX - 2.4;
-    const jbZ = cz + 9.2;
+    // Wurlitzer Jukebox at NW interior corner
+    const jbX = frontX + 2.2;
+    const jbZ = cz + 8.4;
     this._registerWallBox(jbX, floorY + 0.95, jbZ, 1.1, 1.9, 1.2, new THREE.MeshStandardMaterial({ color: '#5c2618', roughness: 0.4 }), dinerGroup, { castShadow: false });
     const jbArch = new THREE.Mesh(
       new THREE.TorusGeometry(0.48, 0.07, 8, 20, Math.PI),
       new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff4eb8').multiplyScalar(1.3) })
     );
     jbArch.rotation.y = Math.PI / 2;
-    jbArch.position.set(jbX - 0.56, floorY + 1.35, jbZ);
+    jbArch.position.set(jbX + 0.56, floorY + 1.35, jbZ);
     const jbFace = new THREE.Mesh(
       new THREE.PlaneGeometry(0.85, 1.1),
       new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.15) })
     );
-    jbFace.rotation.y = -Math.PI / 2;
-    jbFace.position.set(jbX - 0.56, floorY + 1.0, jbZ);
+    jbFace.rotation.y = Math.PI / 2;
+    jbFace.position.set(jbX + 0.56, floorY + 1.0, jbZ);
     dinerGroup.add(jbArch, jbFace);
 
-    // Order Counter with chrome trim & barstools
-    const counterX = centerX - 2.6;
-    this._registerWallBox(counterX, floorY + 0.54, cz + 0.4, 1.2, 1.08, 10.6, leatherMat, dinerGroup, { castShadow: false });
-    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 10.8), formicaMat);
-    counterTop.position.set(counterX + 0.05, floorY + 1.1, cz + 0.4);
-    const counterChrome = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 10.82), chromeMat);
-    counterChrome.position.set(counterX + 0.77, floorY + 1.1, cz + 0.4);
+    // Order Counter facing West door
+    const counterX = centerX + 2.2;
+    this._registerWallBox(counterX, floorY + 0.54, cz + 0.4, 1.2, 1.08, 10.0, leatherMat, dinerGroup, { castShadow: false });
+    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 10.2), formicaMat);
+    counterTop.position.set(counterX - 0.05, floorY + 1.1, cz + 0.4);
+    const counterChrome = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 10.22), chromeMat);
+    counterChrome.position.set(counterX - 0.77, floorY + 1.1, cz + 0.4);
     dinerGroup.add(counterTop, counterChrome);
 
     for (let s = -4; s <= 4; s += 2) {
       const stoolLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.18, 0.68, 10), chromeMat);
-      stoolLeg.position.set(counterX + 1.35, floorY + 0.34, cz + 0.4 + s);
+      stoolLeg.position.set(counterX - 1.35, floorY + 0.34, cz + 0.4 + s);
       const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.1, 12), leatherMat);
-      cushion.position.set(counterX + 1.35, floorY + 0.72, cz + 0.4 + s);
+      cushion.position.set(counterX - 1.35, floorY + 0.72, cz + 0.4 + s);
       dinerGroup.add(stoolLeg, cushion);
     }
 
-    // Glowing Menu Boards behind the counter on the west kitchen wall
+    // Menu Boards on East kitchen wall
     const menuTexA = createNeonSignTexture('VICE OCEAN MENU', {
       subtext: 'SEAFOOD · STEAKS · CUBAN CLASSICS',
       color: '#ffd86b',
@@ -796,52 +849,48 @@ export class InteriorBuilder {
       accentColor: '#74ffba',
     });
     const boardA = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 1.4), new THREE.MeshBasicMaterial({ map: menuTexA }));
-    boardA.position.set(centerX - d * 0.5 + 0.78, floorY + 3.0, cz - 2.6);
-    boardA.rotation.y = Math.PI / 2;
+    boardA.position.set(centerX + d * 0.5 - 0.78, floorY + 3.0, cz - 2.6);
+    boardA.rotation.y = -Math.PI / 2;
     const boardB = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 1.4), new THREE.MeshBasicMaterial({ map: menuTexB }));
-    boardB.position.set(centerX - d * 0.5 + 0.78, floorY + 3.0, cz + 2.8);
-    boardB.rotation.y = Math.PI / 2;
+    boardB.position.set(centerX + d * 0.5 - 0.78, floorY + 3.0, cz + 2.8);
+    boardB.rotation.y = -Math.PI / 2;
     dinerGroup.add(boardA, boardB);
 
-    // Stainless-steel Live Kitchen (Prep table + Sizzling Flat-top Grill + Exhaust Hood)
-    const kitchenX = centerX - 6.8;
+    // Live Kitchen (East side)
+    const kitchenX = centerX + 5.8;
     this._registerWallBox(kitchenX, floorY + 0.5, cz - 2.5, 1.6, 1.0, 4.2, steelMat, dinerGroup, { castShadow: false });
-    // Cutting board & fresh ingredients
     const board = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.05, 0.9), new THREE.MeshStandardMaterial({ color: '#e6c89c', roughness: 0.7 }));
-    board.position.set(kitchenX + 0.25, floorY + 1.03, cz - 2.4);
+    board.position.set(kitchenX - 0.25, floorY + 1.03, cz - 2.4);
     const veggie = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.28), new THREE.MeshStandardMaterial({ color: '#47c962', roughness: 0.6 }));
-    veggie.position.set(kitchenX + 0.25, floorY + 1.08, cz - 2.4);
+    veggie.position.set(kitchenX - 0.25, floorY + 1.08, cz - 2.4);
     dinerGroup.add(board, veggie);
 
-    // Sizzling Flat-top Grill
     this._registerWallBox(kitchenX, floorY + 0.5, cz + 3.0, 1.7, 1.0, 4.4, steelMat, dinerGroup, { castShadow: false });
     const grillPlate = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 0.06, 3.6),
       new THREE.MeshStandardMaterial({ color: '#1b1e24', roughness: 0.35, metalness: 0.75 })
     );
-    grillPlate.position.set(kitchenX + 0.05, floorY + 1.03, cz + 3.0);
+    grillPlate.position.set(kitchenX - 0.05, floorY + 1.03, cz + 3.0);
     const grillEmber = new THREE.Mesh(
       new THREE.PlaneGeometry(3.4, 0.95),
       new THREE.MeshBasicMaterial({ color: '#ff5d2e', transparent: true, opacity: 0.45 })
     );
     grillEmber.rotation.x = -Math.PI / 2;
     grillEmber.rotation.z = Math.PI / 2;
-    grillEmber.position.set(kitchenX + 0.05, floorY + 1.07, cz + 3.0);
+    grillEmber.position.set(kitchenX - 0.05, floorY + 1.07, cz + 3.0);
     const hood = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.75, 5.0), chromeMat);
     hood.position.set(kitchenX, floorY + 3.1, cz + 3.0);
     dinerGroup.add(grillPlate, grillEmber, hood);
 
-    // Patties sizzling on the grill
     for (let p = -1; p <= 1; p++) {
       const patty = new THREE.Mesh(
         new THREE.CylinderGeometry(0.14, 0.14, 0.05, 10),
         new THREE.MeshStandardMaterial({ color: '#5c2d19', roughness: 0.6 })
       );
-      patty.position.set(kitchenX + 0.1, floorY + 1.09, cz + 3.0 + p * 0.65);
+      patty.position.set(kitchenX - 0.1, floorY + 1.09, cz + 3.0 + p * 0.65);
       dinerGroup.add(patty);
     }
 
-    // Animated Chef NPC (Chopping) & Line-Cook NPC (Flipping Grill)
     const chef = this._createAnimatedCharacter({
       shirtColor: '#ffffff',
       pantsColor: '#252932',
@@ -849,8 +898,8 @@ export class InteriorBuilder {
       hatColor: 'chef',
       propType: 'knife',
     });
-    chef.root.position.set(kitchenX - 1.15, floorY, cz - 2.4);
-    chef.root.rotation.y = Math.PI / 2;
+    chef.root.position.set(kitchenX + 1.15, floorY, cz - 2.4);
+    chef.root.rotation.y = -Math.PI / 2;
     dinerGroup.add(chef.root);
     this._staffNpcs.push({ role: 'chef', char: chef, phase: 0.3 });
 
@@ -861,12 +910,12 @@ export class InteriorBuilder {
       hatColor: 'chef',
       propType: 'spatula',
     });
-    cook.root.position.set(kitchenX - 1.15, floorY, cz + 3.0);
-    cook.root.rotation.y = Math.PI / 2;
+    cook.root.position.set(kitchenX + 1.15, floorY, cz + 3.0);
+    cook.root.rotation.y = -Math.PI / 2;
     dinerGroup.add(cook.root);
     this._staffNpcs.push({ role: 'cook', char: cook, phase: 1.7 });
 
-    // InstancedMesh rising steam particles above grill
+    // InstancedMesh rising steam particles (using reusable _steamDummy)
     const steamCount = 28;
     const steamGeo = new THREE.SphereGeometry(0.11, 7, 6);
     const steamMat = new THREE.MeshBasicMaterial({
@@ -879,6 +928,7 @@ export class InteriorBuilder {
     this._dinerSteamMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     dinerGroup.add(this._dinerSteamMesh);
 
+    this._dinerSteamData.length = 0;
     for (let i = 0; i < steamCount; i++) {
       this._dinerSteamData.push({
         baseX: kitchenX + (Math.random() - 0.5) * 0.7,
@@ -889,9 +939,8 @@ export class InteriorBuilder {
       });
     }
 
-    // Served 3D meal plate anchor on Booth 1 table
     this._dinerMealGroup = new THREE.Group();
-    this._dinerMealGroup.position.set(centerX + 4.8, floorY + 0.8, cz - 8.4);
+    this._dinerMealGroup.position.set(centerX - 4.4, floorY + 0.8, cz - 7.8);
     this._dinerMealGroup.visible = false;
     const plate = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24, 0.18, 0.04, 16),
@@ -911,17 +960,15 @@ export class InteriorBuilder {
     dinerGroup.add(this._dinerMealGroup);
     this._dinerMealVisuals = [entree, drinkGlass];
 
-    // Warm diner lighting
     const dinerLightA = new THREE.PointLight('#ffe0b8', 22, 24, 1.35);
-    dinerLightA.position.set(centerX + 2.5, floorY + 3.5, cz);
+    dinerLightA.position.set(centerX - 2.5, floorY + 3.5, cz);
     const dinerLightB = new THREE.PointLight('#ff9bd2', 16, 20, 1.4);
-    dinerLightB.position.set(centerX - 5.5, floorY + 3.5, cz + 1.0);
+    dinerLightB.position.set(centerX + 4.5, floorY + 3.5, cz + 1.0);
     dinerGroup.add(dinerLightA, dinerLightB);
 
-    // [E] Order at Counter
     this.interactables.push({
       id: 'diner_order_counter',
-      x: counterX + 1.6,
+      x: counterX - 1.6,
       y: floorY,
       z: cz + 0.4,
       radius: 3.1,
@@ -1014,18 +1061,15 @@ export class InteriorBuilder {
         for (const cat of categories) {
           const tab = document.createElement('button');
           tab.textContent = cat;
-          const styleTab = () => {
-            tab.style.cssText = [
-              'cursor:pointer',
-              'padding:6px 12px',
-              'border-radius:999px',
-              'font:700 12px/1 system-ui,sans-serif',
-              cat === activeCat
-                ? 'border:1px solid #ff4eb8;background:rgba(255,78,184,0.28);color:#fff;'
-                : 'border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.05);color:rgba(240,245,255,0.75);',
-            ].join(';');
-          };
-          styleTab();
+          tab.style.cssText = [
+            'cursor:pointer',
+            'padding:6px 12px',
+            'border-radius:999px',
+            'font:700 12px/1 system-ui,sans-serif',
+            cat === activeCat
+              ? 'border:1px solid #ff4eb8;background:rgba(255,78,184,0.28);color:#fff;'
+              : 'border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.05);color:rgba(240,245,255,0.75);',
+          ].join(';');
           tab.onclick = () => {
             activeCat = cat;
             Array.from(filterRow.children).forEach((el, idx) => {
@@ -1068,12 +1112,9 @@ export class InteriorBuilder {
 
     if (typeof window !== 'undefined') {
       window.__viceStats = stats;
-      window.dispatchEvent(
-        new CustomEvent('vice:meal-consumed', {
-          detail: { dish, stats },
-        })
-      );
     }
+    this._emitEvent('vice:meal-consumed', { dish, stats });
+
     if (typeof this._lastContext?.onHeal === 'function') {
       this._lastContext.onHeal(dish.hp, dish.armor, dish.stamina);
     }
@@ -1088,23 +1129,22 @@ export class InteriorBuilder {
   }
 
   /**
-   * 2. Builds Sunburst Laundromat & Washing Center (Ocean Drive z = -62)
-   * with 12 spinning front-load washing machines, folding tables, detergent vending machines,
-   * 4 animated Customer NPCs, and [E] $25 Outfit Wash.
+   * 2. Sunburst Laundromat & Washing Center (Midtown Open Lot x=-96..-76, z=34)
+   * Door opens cleanly East (+X) at x=-76 onto Midtown open walkway.
    */
   buildSunburstLaundromat() {
-    if (this._built.laundromat) return;
+    if (this._built.laundromat || this._isDisposed) return;
     this._built.laundromat = true;
 
-    const cz = -62;
+    const cz = 34;
     const d = 20;
     const w = 22;
-    const centerX = WORLD.hotelFrontX - d * 0.5;
-    const floorY = WORLD.curbHeight;
+    const frontX = -76.35;
+    const centerX = frontX - d * 0.5; // -86.35
+    const floorY = 0.08;
     const ceilY = 4.4;
     const wallH = ceilY - floorY;
     const doorWidth = 3.8;
-    const frontX = WORLD.hotelFrontX - 0.35;
 
     this._laundryOrigin = new THREE.Vector3(centerX, floorY + 1.0, cz);
 
@@ -1128,11 +1168,18 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     laundryGroup.add(floor);
 
+    const entryApron = new THREE.Mesh(
+      new THREE.BoxGeometry(3.0, 0.08, doorWidth + 2.4),
+      new THREE.MeshStandardMaterial({ color: '#e6eff2', roughness: 0.45 })
+    );
+    entryApron.position.set(frontX + 1.5, floorY * 0.5, cz);
+    entryApron.receiveShadow = true;
+    laundryGroup.add(entryApron);
+
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(d - 0.4, 0.24, w - 0.4), wallMat);
     ceil.position.set(centerX, ceilY - 0.12, cz);
     laundryGroup.add(ceil);
 
-    // Perimeter walls & open glass doors
     const wallCy = floorY + wallH * 0.5;
     this._registerWallBox(centerX - d * 0.5 + 0.35, wallCy, cz, 0.7, wallH, w, wallMat, laundryGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, wallMat, laundryGroup, { occluder: true });
@@ -1146,9 +1193,8 @@ export class InteriorBuilder {
     transom.position.set(frontX, ceilY - 0.5, cz);
     laundryGroup.add(transom);
 
-    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, laundryGroup, 1);
+    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, laundryGroup, '+x');
 
-    // Exterior Neon Sign
     const signTex = createNeonSignTexture('SUNBURST LAUNDRY', {
       subtext: 'WASH · DRY · FOLD · $25',
       color: '#ffcf48',
@@ -1159,7 +1205,6 @@ export class InteriorBuilder {
     sign.rotation.y = Math.PI / 2;
     laundryGroup.add(sign);
 
-    // Procedural spinning soapy drum texture
     const drumCanvas = document.createElement('canvas');
     drumCanvas.width = 256;
     drumCanvas.height = 256;
@@ -1180,7 +1225,6 @@ export class InteriorBuilder {
     dCtx.fill();
     const drumTex = this._trackTexture(new THREE.CanvasTexture(drumCanvas));
 
-    // 12 Spinning Front-Load Washing Machines (6 North wall, 6 South wall)
     const washerMat = new THREE.MeshStandardMaterial({ color: '#f5f7fa', roughness: 0.28, metalness: 0.2 });
     const bezelMat = new THREE.MeshStandardMaterial({ color: '#a8b5c4', roughness: 0.2, metalness: 0.85 });
     const drumMat = new THREE.MeshBasicMaterial({ map: drumTex });
@@ -1203,7 +1247,6 @@ export class InteriorBuilder {
       }
     }
 
-    // 2 Central Folding Tables (placed off center aisle so entrance is open)
     const tableMat = new THREE.MeshStandardMaterial({ color: '#e6eff2', roughness: 0.35 });
     for (const tz of [cz - 4.2, cz + 4.2]) {
       this._registerWallBox(centerX + 0.8, floorY + 0.48, tz, 4.4, 0.96, 1.35, tableMat, laundryGroup, { castShadow: false });
@@ -1215,7 +1258,6 @@ export class InteriorBuilder {
       laundryGroup.add(stack);
     }
 
-    // Detergent Vending Machines along West wall
     const vendMat = new THREE.MeshStandardMaterial({ color: '#2b5876', roughness: 0.4, metalness: 0.45 });
     for (const vz of [cz - 2.4, cz + 2.4]) {
       this._registerWallBox(centerX - 8.6, floorY + 1.1, vz, 1.1, 2.2, 1.6, vendMat, laundryGroup, { castShadow: false });
@@ -1228,7 +1270,6 @@ export class InteriorBuilder {
       laundryGroup.add(vendGlow);
     }
 
-    // 4 Animated Customer NPCs carrying laundry baskets & folding clothes
     const customerConfigs = [
       { role: 'laundry_walk', x: centerX + 3.2, z: cz - 1.5, shirt: '#ff6ca8', prop: 'basket', walkSpan: 3.4, axis: 'x' },
       { role: 'laundry_walk', x: centerX - 3.0, z: cz + 1.6, shirt: '#49d6c8', prop: 'basket', walkSpan: 2.8, axis: 'z' },
@@ -1259,7 +1300,6 @@ export class InteriorBuilder {
     laundryLight.position.set(centerX, floorY + 3.6, cz);
     laundryGroup.add(laundryLight);
 
-    // [E] Wash Marcus's Outfit ($25)
     this.interactables.push({
       id: 'laundromat_wash_outfit',
       x: centerX - 6.8,
@@ -1277,9 +1317,9 @@ export class InteriorBuilder {
         if (typeof window !== 'undefined') {
           window.__viceGrimeLevel = 0;
           window.__viceRespect = respect;
-          window.dispatchEvent(new CustomEvent('vice:outfit-cleaned', { detail: { grime: 0, respect } }));
-          window.dispatchEvent(new CustomEvent('vice:respect-changed', { detail: { delta: 15, total: respect } }));
         }
+        this._emitEvent('vice:outfit-cleaned', { grime: 0, respect });
+        this._emitEvent('vice:respect-changed', { delta: 15, total: respect });
         if (typeof this._lastContext?.onOutfitCleaned === 'function') {
           this._lastContext.onOutfitCleaned(respect);
         }
@@ -1290,19 +1330,18 @@ export class InteriorBuilder {
   }
 
   /**
-   * 3. Builds Ammu-Nation Gun Store & Shooting Range (Downtown Plaza z = 42)
-   * with glass display cases, wall weapon racks, 3-lane shooting range, armed clerk NPC,
-   * and [E] 7-item Weapon & Gear Shop UI.
+   * 3. Ammu-Nation Gun Store & Shooting Range (Downtown Plaza South x=-193..-171, z=40)
+   * Door opens cleanly North (-Z) at z=30 directly onto the Downtown Plaza.
    */
   buildAmmuNation() {
-    if (this._built.ammunation) return;
+    if (this._built.ammunation || this._isDisposed) return;
     this._built.ammunation = true;
 
-    const cz = 42;
-    const d = 24;
-    const w = 22;
-    const frontX = -207.0;
-    const centerX = frontX - d * 0.5; // -219.0
+    const frontZ = 30.35;
+    const w = 22; // X span (-193 to -171)
+    const d = 20; // Z depth (30.35 to 50.35)
+    const centerX = -182.0;
+    const cz = frontZ + d * 0.5; // 40.35
     const floorY = 0.16;
     const ceilY = 4.6;
     const wallH = ceilY - floorY;
@@ -1329,126 +1368,131 @@ export class InteriorBuilder {
     });
     const gunMetalMat = new THREE.MeshStandardMaterial({ color: '#1b1e24', roughness: 0.3, metalness: 0.85 });
 
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(d, 0.18, w), floorMat);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, d), floorMat);
     floor.position.set(centerX, floorY - 0.08, cz);
     floor.receiveShadow = true;
     ammuGroup.add(floor);
 
-    const ceil = new THREE.Mesh(new THREE.BoxGeometry(d, 0.24, w), wallMat);
+    const entryApron = new THREE.Mesh(
+      new THREE.BoxGeometry(doorWidth + 2.6, 0.16, 4.4),
+      new THREE.MeshStandardMaterial({ color: '#cfc4b2', roughness: 0.6 })
+    );
+    entryApron.position.set(centerX, floorY * 0.5, frontZ - 2.2);
+    entryApron.receiveShadow = true;
+    ammuGroup.add(entryApron);
+
+    const ceil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.24, d), wallMat);
     ceil.position.set(centerX, ceilY - 0.12, cz);
     ammuGroup.add(ceil);
 
-    // Perimeter walls & open front double glass doors facing +X onto Downtown Plaza
+    // Perimeter walls (South back wall, West/East side walls, North front wall facing Plaza)
     const wallCy = floorY + wallH * 0.5;
-    this._registerWallBox(centerX - d * 0.5 + 0.4, wallCy, cz, 0.8, wallH, w, wallMat, ammuGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.4, d, wallH, 0.8, wallMat, ammuGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.4, d, wallH, 0.8, wallMat, ammuGroup, { occluder: true });
+    this._registerWallBox(centerX, wallCy, cz + d * 0.5 - 0.4, w, wallH, 0.8, wallMat, ammuGroup, { occluder: true });
+    this._registerWallBox(centerX - w * 0.5 + 0.4, wallCy, cz, 0.8, wallH, d, wallMat, ammuGroup, { occluder: true });
+    this._registerWallBox(centerX + w * 0.5 - 0.4, wallCy, cz, 0.8, wallH, d, wallMat, ammuGroup, { occluder: true });
 
     const sideSpan = (w - doorWidth) * 0.5;
-    this._registerWallBox(frontX - 0.35, wallCy, cz - doorWidth * 0.5 - sideSpan * 0.5, 0.7, wallH, sideSpan, extMat, ammuGroup);
-    this._registerWallBox(frontX - 0.35, wallCy, cz + doorWidth * 0.5 + sideSpan * 0.5, 0.7, wallH, sideSpan, extMat, ammuGroup);
+    this._registerWallBox(centerX - doorWidth * 0.5 - sideSpan * 0.5, wallCy, frontZ, sideSpan, wallH, 0.7, extMat, ammuGroup);
+    this._registerWallBox(centerX + doorWidth * 0.5 + sideSpan * 0.5, wallCy, frontZ, sideSpan, wallH, 0.7, extMat, ammuGroup);
 
-    const transom = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, doorWidth), extMat);
-    transom.position.set(frontX - 0.35, ceilY - 0.5, cz);
+    const transom = new THREE.Mesh(new THREE.BoxGeometry(doorWidth, 1.0, 0.7), extMat);
+    transom.position.set(centerX, ceilY - 0.5, frontZ);
     ammuGroup.add(transom);
-    this._buildOpenDoubleGlassDoor(frontX - 0.05, floorY, cz, doorWidth, wallH - 1.0, ammuGroup, 1);
+    this._buildOpenDoubleGlassDoor(centerX, floorY, frontZ - 0.18, doorWidth, wallH - 1.0, ammuGroup, '-z');
 
-    // Exterior Neon Ammu-Nation Sign
     const ammuSignTex = createNeonSignTexture('AMMU-NATION', {
       subtext: 'FIREARMS · ARMOR · SHOOTING RANGE',
       color: '#ff4b4b',
       accentColor: '#ffd86b',
     });
     const ammuSign = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 2.1), new THREE.MeshBasicMaterial({ map: ammuSignTex }));
-    ammuSign.position.set(frontX + 0.15, ceilY + 0.4, cz);
-    ammuSign.rotation.y = Math.PI / 2;
+    ammuSign.position.set(centerX, ceilY + 0.4, frontZ - 0.42);
+    ammuSign.rotation.y = Math.PI;
     ammuGroup.add(ammuSign);
 
-    // Interior partition dividing Showroom (East) from Shooting Range (West) with 4m central archway
-    const partX = frontX - 10.5; // -217.5
+    // Interior partition dividing Showroom (North) from Shooting Range (South) with 4m central archway
+    const partZ = frontZ + 9.2;
     const partSpan = (w - 4.0) * 0.5;
-    this._registerWallBox(partX, wallCy, cz - 2.0 - partSpan * 0.5, 0.5, wallH, partSpan, wallMat, ammuGroup);
-    this._registerWallBox(partX, wallCy, cz + 2.0 + partSpan * 0.5, 0.5, wallH, partSpan, wallMat, ammuGroup);
+    this._registerWallBox(centerX - 2.0 - partSpan * 0.5, wallCy, partZ, partSpan, wallH, 0.5, wallMat, ammuGroup);
+    this._registerWallBox(centerX + 2.0 + partSpan * 0.5, wallCy, partZ, partSpan, wallH, 0.5, wallMat, ammuGroup);
 
-    // Glass Display Cases & Shop Counter in Showroom
-    const counterX = frontX - 6.8;
-    this._registerWallBox(counterX, floorY + 0.52, cz, 1.15, 1.04, 7.6, woodMat, ammuGroup, { castShadow: false });
-    const glassTop = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.34, 7.4), glassMat);
-    glassTop.position.set(counterX, floorY + 1.21, cz);
+    // Shop Counter & Glass Display Cases
+    const counterZ = frontZ + 5.6;
+    this._registerWallBox(centerX, floorY + 0.52, counterZ, 7.6, 1.04, 1.15, woodMat, ammuGroup, { castShadow: false });
+    const glassTop = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.34, 1.1), glassMat);
+    glassTop.position.set(centerX, floorY + 1.21, counterZ);
     ammuGroup.add(glassTop);
 
-    // Display pistols inside glass counter
     for (let g = -2; g <= 2; g += 2) {
-      const pistol = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.18), gunMetalMat);
-      pistol.position.set(counterX, floorY + 1.1, cz + g);
+      const pistol = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.32), gunMetalMat);
+      pistol.position.set(centerX + g, floorY + 1.1, counterZ);
       ammuGroup.add(pistol);
     }
 
-    // Wall-Mounted Weapon Racks along North & South showroom walls
+    // Wall weapon racks (West & East showroom walls)
     for (const side of [-1, 1]) {
-      const rz = cz + side * (w * 0.5 - 0.95);
+      const rx = centerX + side * (w * 0.5 - 0.95);
       const pegboard = new THREE.Mesh(
-        new THREE.BoxGeometry(6.8, 2.1, 0.12),
+        new THREE.BoxGeometry(0.12, 2.1, 6.4),
         new THREE.MeshStandardMaterial({ color: '#3b414d', roughness: 0.7 })
       );
-      pegboard.position.set(frontX - 5.2, floorY + 1.9, rz);
+      pegboard.position.set(rx, floorY + 1.9, frontZ + 4.8);
       ammuGroup.add(pegboard);
 
       for (let r = 0; r < 3; r++) {
-        const rifle = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.14, 0.1), gunMetalMat);
-        rifle.position.set(frontX - 7.4 + r * 2.1, floorY + 2.1 - (r % 2) * 0.55, rz - side * 0.12);
+        const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 1.4), gunMetalMat);
+        rifle.position.set(rx - side * 0.12, floorY + 2.1 - (r % 2) * 0.55, frontZ + 2.8 + r * 2.0);
         ammuGroup.add(rifle);
       }
     }
 
-    // Armed Clerk NPC behind counter
     const clerk = this._createAnimatedCharacter({
       shirtColor: '#4c573c',
       pantsColor: '#22262e',
       hatColor: '#b83232',
     });
-    clerk.root.position.set(counterX - 1.2, floorY, cz);
-    clerk.root.rotation.y = Math.PI / 2;
+    clerk.root.position.set(centerX, floorY, counterZ + 1.2);
+    clerk.root.rotation.y = Math.PI;
     ammuGroup.add(clerk.root);
     this._staffNpcs.push({ role: 'clerk', char: clerk, phase: 0.8 });
 
-    // Shooting Range (West room: x = partX - 0.5 down to centerX - d*0.5 + 1.0)
-    const benchX = partX - 2.2;
-    this._registerWallBox(benchX, floorY + 0.48, cz, 1.0, 0.96, 15.0, woodMat, ammuGroup, { castShadow: false });
-    const laneZs = [cz - 5.2, cz, cz + 5.2];
-    for (const lz of laneZs) {
-      const divider = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 0.14), wallMat);
-      divider.position.set(benchX - 1.0, floorY + 1.1, lz - 2.6);
+    // Shooting Range (South Room)
+    const benchZ = partZ + 2.2;
+    this._registerWallBox(centerX, floorY + 0.48, benchZ, 15.0, 0.96, 1.0, woodMat, ammuGroup, { castShadow: false });
+    const laneXs = [centerX - 5.2, centerX, centerX + 5.2];
+    for (const lx of laneXs) {
+      const divider = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 2.6), wallMat);
+      divider.position.set(lx - 2.6, floorY + 1.1, benchZ + 1.0);
       ammuGroup.add(divider);
 
       const target = new THREE.Mesh(
-        new THREE.BoxGeometry(0.06, 1.35, 0.85),
+        new THREE.BoxGeometry(0.85, 1.35, 0.06),
         new THREE.MeshStandardMaterial({ color: '#f2e8d5', roughness: 0.8 })
       );
       const bullseye = new THREE.Mesh(
         new THREE.CircleGeometry(0.22, 14),
         new THREE.MeshBasicMaterial({ color: '#ff3838' })
       );
-      bullseye.rotation.y = Math.PI / 2;
-      bullseye.position.set(0.04, 0.1, 0);
+      bullseye.rotation.y = Math.PI;
+      bullseye.position.set(0, 0.1, -0.04);
       target.add(bullseye);
 
-      target.position.set(centerX - d * 0.5 + 1.8, floorY + 1.65, lz);
+      target.position.set(lx, floorY + 1.65, cz + d * 0.5 - 1.8);
       ammuGroup.add(target);
-      this._rangeTargets.push({ mesh: target, baseX: target.position.x, phase: lz * 0.35 });
+      this._rangeTargets.push({ mesh: target, baseZ: target.position.z, phase: lx * 0.35 });
     }
 
     const showLight = new THREE.PointLight('#ffe8c8', 22, 22, 1.35);
-    showLight.position.set(frontX - 5.0, floorY + 3.6, cz);
+    showLight.position.set(centerX, floorY + 3.6, frontZ + 4.5);
     const rangeLight = new THREE.PointLight('#ff9a76', 18, 22, 1.4);
-    rangeLight.position.set(partX - 6.0, floorY + 3.6, cz);
+    rangeLight.position.set(centerX, floorY + 3.6, partZ + 5.0);
     ammuGroup.add(showLight, rangeLight);
 
     this.interactables.push({
       id: 'ammu_nation_shop',
-      x: counterX + 1.4,
+      x: centerX,
       y: floorY,
-      z: cz,
+      z: counterZ - 1.4,
       radius: 3.1,
       prompt: '[E] Ammu-Nation Counter · Open Weapons & Gear Shop',
       onUse: () => this._openAmmuNationModal(),
@@ -1522,14 +1566,10 @@ export class InteriorBuilder {
               window.__viceWeapons = owned;
               if (item.type === 'armor') {
                 window.__viceStats = { ...(window.__viceStats || { hp: 100, stamina: 100 }), armor: 100 };
-                window.dispatchEvent(new CustomEvent('vice:armor-changed', { detail: { armor: 100 } }));
+                this._emitEvent('vice:armor-changed', { armor: 100 });
               }
-              window.dispatchEvent(
-                new CustomEvent('vice:weapon-purchased', {
-                  detail: { item, ownedWeapons: [...owned], cost },
-                })
-              );
             }
+            this._emitEvent('vice:weapon-purchased', { item, ownedWeapons: [...owned], cost });
             if (typeof this._lastContext?.onWeaponPurchase === 'function') {
               this._lastContext.onWeaponPurchase(item);
             }
@@ -1551,22 +1591,22 @@ export class InteriorBuilder {
   }
 
   /**
-   * 4A. Builds Vice City National Bank on Downtown Vice Plaza (x = -214.5, z = 0)
-   * with grand marble teller hall, 2 Security Guard NPCs, vault door, and [E] Banking & Heist Terminal.
+   * 4A. Vice City National Bank (Downtown Plaza North x=-193..-171, z=-40)
+   * Door opens cleanly South (+Z) at z=-30 directly onto the Downtown Plaza.
    */
   buildNationalBank() {
-    if (this._built.bank) return;
+    if (this._built.bank || this._isDisposed) return;
     this._built.bank = true;
 
-    const frontX = -207.0;
-    const d = 18;
-    const w = 24;
-    const centerX = frontX - d * 0.5; // -216.0
-    const cz = 0;
+    const frontZ = -30.35;
+    const w = 22; // X span (-193 to -171)
+    const d = 18; // Z depth (-48.35 to -30.35)
+    const centerX = -182.0;
+    const cz = frontZ - d * 0.5; // -39.35
     const floorY = 0.16;
     const ceilY = 4.6;
     const wallH = ceilY - floorY;
-    const totalH = 12.5;
+    const totalH = 12.0;
     const doorWidth = 4.0;
 
     const bankGroup = new THREE.Group();
@@ -1583,26 +1623,26 @@ export class InteriorBuilder {
     const darkMarbleMat = new THREE.MeshStandardMaterial({ color: '#232834', roughness: 0.25, metalness: 0.25 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d8b464', roughness: 0.28, metalness: 0.85 });
 
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(d, 0.18, w), marbleWallMat);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, d), marbleWallMat);
     floor.position.set(centerX, floorY - 0.08, cz);
     floor.receiveShadow = true;
     bankGroup.add(floor);
 
-    const entryApron = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.16, doorWidth + 2.4), marbleWallMat);
-    entryApron.position.set(frontX + 1.1, floorY * 0.5, cz);
+    const entryApron = new THREE.Mesh(new THREE.BoxGeometry(doorWidth + 3.2, 0.16, 4.4), marbleWallMat);
+    entryApron.position.set(centerX, floorY * 0.5, frontZ + 2.2);
     entryApron.receiveShadow = true;
     bankGroup.add(entryApron);
 
-    const upperBlock = new THREE.Mesh(new THREE.BoxGeometry(d, totalH - ceilY, w), marbleWallMat);
+    const upperBlock = new THREE.Mesh(new THREE.BoxGeometry(w, totalH - ceilY, d), marbleWallMat);
     upperBlock.position.set(centerX, ceilY + (totalH - ceilY) * 0.5, cz);
     upperBlock.castShadow = true;
     upperBlock.receiveShadow = true;
     bankGroup.add(upperBlock);
     this.cameraOccluders.push(upperBlock);
 
-    for (const pz of [-9.5, -5.2, 5.2, 9.5]) {
-      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.9, totalH, 1.1), marbleWallMat);
-      pilaster.position.set(frontX + 0.25, totalH * 0.5, cz + pz);
+    for (const px of [-8.8, -4.8, 4.8, 8.8]) {
+      const pilaster = new THREE.Mesh(new THREE.BoxGeometry(1.0, totalH, 0.9), marbleWallMat);
+      pilaster.position.set(centerX + px, totalH * 0.5, frontZ + 0.25);
       pilaster.castShadow = true;
       bankGroup.add(pilaster);
     }
@@ -1612,133 +1652,126 @@ export class InteriorBuilder {
       color: '#ffd86b',
       accentColor: '#3cf2ff',
     });
-    const bankSignBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 2.8, 12.6), darkMarbleMat);
-    bankSignBack.position.set(frontX + 0.16, 7.6, cz);
+    const bankSignBack = new THREE.Mesh(new THREE.BoxGeometry(12.6, 2.8, 0.32), darkMarbleMat);
+    bankSignBack.position.set(centerX, 7.6, frontZ + 0.16);
     const bankSign = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 2.55), new THREE.MeshBasicMaterial({ map: bankSignTex }));
-    bankSign.position.set(frontX + 0.34, 7.6, cz);
-    bankSign.rotation.y = Math.PI / 2;
+    bankSign.position.set(centerX, 7.6, frontZ + 0.34);
     bankGroup.add(bankSignBack, bankSign);
 
+    // Perimeter walls (North back wall, West/East side walls, South front wall facing Plaza)
     const wallCy = floorY + wallH * 0.5;
-    this._registerWallBox(centerX - d * 0.5 + 0.4, wallCy, cz, 0.8, wallH, w, marbleWallMat, bankGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.4, d, wallH, 0.8, marbleWallMat, bankGroup, { occluder: true });
-    this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.4, d, wallH, 0.8, marbleWallMat, bankGroup, { occluder: true });
+    this._registerWallBox(centerX, wallCy, cz - d * 0.5 + 0.4, w, wallH, 0.8, marbleWallMat, bankGroup, { occluder: true });
+    this._registerWallBox(centerX - w * 0.5 + 0.4, wallCy, cz, 0.8, wallH, d, marbleWallMat, bankGroup, { occluder: true });
+    this._registerWallBox(centerX + w * 0.5 - 0.4, wallCy, cz, 0.8, wallH, d, marbleWallMat, bankGroup, { occluder: true });
 
     const sideSpan = (w - doorWidth) * 0.5;
-    this._registerWallBox(frontX - 0.35, wallCy, cz - doorWidth * 0.5 - sideSpan * 0.5, 0.7, wallH, sideSpan, marbleWallMat, bankGroup);
-    this._registerWallBox(frontX - 0.35, wallCy, cz + doorWidth * 0.5 + sideSpan * 0.5, 0.7, wallH, sideSpan, marbleWallMat, bankGroup);
+    this._registerWallBox(centerX - doorWidth * 0.5 - sideSpan * 0.5, wallCy, frontZ, sideSpan, wallH, 0.7, marbleWallMat, bankGroup);
+    this._registerWallBox(centerX + doorWidth * 0.5 + sideSpan * 0.5, wallCy, frontZ, sideSpan, wallH, 0.7, marbleWallMat, bankGroup);
 
-    const transom = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, doorWidth), marbleWallMat);
-    transom.position.set(frontX - 0.35, ceilY - 0.5, cz);
+    const transom = new THREE.Mesh(new THREE.BoxGeometry(doorWidth, 1.0, 0.7), marbleWallMat);
+    transom.position.set(centerX, ceilY - 0.5, frontZ);
     bankGroup.add(transom);
-    this._buildOpenDoubleGlassDoor(frontX - 0.05, floorY, cz, doorWidth, wallH - 1.0, bankGroup, 1);
+    this._buildOpenDoubleGlassDoor(centerX, floorY, frontZ + 0.18, doorWidth, wallH - 1.0, bankGroup, '+z');
 
-    // Grand Marble Teller Hall Counter
-    this._registerWallBox(centerX - 2.6, floorY + 0.58, cz + 5.2, 1.4, 1.16, 8.8, darkMarbleMat, bankGroup, { castShadow: false });
-    const brassRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 8.6), brassMat);
-    brassRail.position.set(centerX - 2.05, floorY + 1.44, cz + 5.2);
+    // Marble Teller Counter (East interior)
+    this._registerWallBox(centerX + 5.2, floorY + 0.58, cz - 1.6, 1.4, 1.16, 8.2, darkMarbleMat, bankGroup, { castShadow: false });
+    const brassRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 8.0), brassMat);
+    brassRail.position.set(centerX + 4.45, floorY + 1.44, cz - 1.6);
     bankGroup.add(brassRail);
 
-    // 2 Animated Security Guard NPCs
+    // 2 Security Guard NPCs
     const guard1 = this._createAnimatedCharacter({ shirtColor: '#25395c', pantsColor: '#171c26', hatColor: '#1b2840' });
-    guard1.root.position.set(frontX - 3.6, floorY, cz - 4.2);
-    guard1.root.rotation.y = Math.PI / 2;
+    guard1.root.position.set(centerX - 4.2, floorY, frontZ - 3.6);
     bankGroup.add(guard1.root);
-    this._staffNpcs.push({ role: 'guard_patrol', char: guard1, baseX: frontX - 3.6, baseZ: cz - 4.2, walkSpan: 3.0, phase: 0.4 });
+    this._staffNpcs.push({ role: 'guard_patrol', char: guard1, baseX: centerX - 4.2, baseZ: frontZ - 3.6, walkSpan: 2.6, phase: 0.4 });
 
     const guard2 = this._createAnimatedCharacter({ shirtColor: '#25395c', pantsColor: '#171c26', hatColor: '#1b2840' });
-    guard2.root.position.set(centerX - 5.2, floorY, cz + 3.2);
-    guard2.root.rotation.y = Math.PI / 2;
+    guard2.root.position.set(centerX + 3.2, floorY, cz - 3.4);
     bankGroup.add(guard2.root);
     this._staffNpcs.push({ role: 'guard_watch', char: guard2, phase: 2.1 });
 
-    // Glowing Circular Stainless Vault Door on rear west wall
+    // Glowing Circular Stainless Vault Door on rear North wall
     const vaultFrame = new THREE.Mesh(
       new THREE.CylinderGeometry(1.75, 1.75, 0.35, 24),
       new THREE.MeshStandardMaterial({ color: '#9ba6b4', roughness: 0.25, metalness: 0.88 })
     );
-    vaultFrame.rotation.z = Math.PI / 2;
-    vaultFrame.position.set(centerX - d * 0.5 + 0.92, floorY + 2.1, cz);
+    vaultFrame.rotation.x = Math.PI / 2;
+    vaultFrame.position.set(centerX, floorY + 2.1, cz - d * 0.5 + 0.92);
     bankGroup.add(vaultFrame);
 
     this._vaultRing = new THREE.Mesh(
       new THREE.TorusGeometry(1.48, 0.065, 8, 32),
       new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.25) })
     );
-    this._vaultRing.rotation.y = Math.PI / 2;
-    this._vaultRing.position.set(centerX - d * 0.5 + 1.12, floorY + 2.1, cz);
+    this._vaultRing.position.set(centerX, floorY + 2.1, cz - d * 0.5 + 1.12);
     bankGroup.add(this._vaultRing);
 
     const vaultWheel = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.05, 8, 16), brassMat);
-    vaultWheel.rotation.y = Math.PI / 2;
-    vaultWheel.position.set(centerX - d * 0.5 + 1.18, floorY + 2.1, cz);
+    vaultWheel.position.set(centerX, floorY + 2.1, cz - d * 0.5 + 1.18);
     bankGroup.add(vaultWheel);
 
-    // Interactive ATM Banking & Heist Terminals
+    // Interactive ATMs along West interior wall (sharing GLOBAL_BANK_COOLDOWNS)
     const atmBodyMat = new THREE.MeshStandardMaterial({ color: '#1b2230', roughness: 0.4, metalness: 0.6 });
     const atmScreenMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.25) });
 
-    for (const [idx, ax] of [centerX - 1.2, centerX + 1.6].entries()) {
-      const az = cz - 9.2;
-      this._registerWallBox(ax, floorY + 0.9, az, 0.95, 1.8, 0.72, atmBodyMat, bankGroup, { castShadow: false });
+    for (const [idx, az] of [cz - 1.5, cz + 2.2].entries()) {
+      const ax = centerX - 9.2;
+      this._registerWallBox(ax, floorY + 0.9, az, 0.72, 1.8, 0.95, atmBodyMat, bankGroup, { castShadow: false });
       const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.42), atmScreenMat);
-      screen.position.set(ax, floorY + 1.32, az + 0.37);
+      screen.rotation.y = Math.PI / 2;
+      screen.position.set(ax + 0.37, floorY + 1.32, az);
       bankGroup.add(screen);
 
       this.interactables.push({
         id: `bank_atm_${idx}`,
-        x: ax,
+        x: ax + 1.25,
         y: floorY,
-        z: az + 1.25,
+        z: az,
         radius: 2.5,
-        cooldownMs: 25000,
-        lastUsedAt: -99999,
-        heistLastAt: -99999,
         prompt: '[E] Vice City Bank Terminal · ATM & Vault Breach',
-        onUse: () => this._openBankTerminalModal(idx),
+        onUse: () => this._openBankTerminalModal(),
       });
     }
 
     const bankLight = new THREE.PointLight('#fff0d4', 24, 24, 1.35);
-    bankLight.position.set(centerX + 0.5, floorY + 3.6, cz);
+    bankLight.position.set(centerX, floorY + 3.6, cz);
     bankGroup.add(bankLight);
 
-    // Ensure all 5 interiors are populated if caller only invoked original builder methods
+    // Ensure remaining interiors are populated if caller only invoked buildNationalBank
     this.buildViceOceanDiner();
     this.buildSunburstLaundromat();
     this.buildAmmuNation();
   }
 
-  _openBankTerminalModal(idx) {
-    const item = this.interactables.find((it) => it.id === `bank_atm_${idx}`);
+  _openBankTerminalModal() {
     this._openModal(
       'VICE CITY NATIONAL BANK — TREASURY TERMINAL',
-      'Secure ATM Banking · Treasury Rewards · Vault Security Override',
+      'Secure ATM Banking · Global Cooldowns · Vault Security Override',
       (body, refreshBal) => {
         const container = document.createElement('div');
         container.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;';
 
         const now = performance.now();
-        const atmReadyIn = item ? Math.max(0, Math.ceil((25000 - (now - item.lastUsedAt)) / 1000)) : 0;
-        const heistReadyIn = item ? Math.max(0, Math.ceil((60000 - (now - item.heistLastAt)) / 1000)) : 0;
+        const atmReadyIn = Math.max(0, Math.ceil((25000 - (now - GLOBAL_BANK_COOLDOWNS.atmLastUsedAt)) / 1000));
+        const heistReadyIn = Math.max(0, Math.ceil((60000 - (now - GLOBAL_BANK_COOLDOWNS.heistLastAt)) / 1000));
 
         const atmCard = document.createElement('div');
         atmCard.style.cssText = 'padding:16px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(60,242,255,0.35);';
         atmCard.innerHTML = `
           <h3 style="margin:0 0 6px;color:#3cf2ff;font-size:15px;">ATM BONUS DEPOSIT</h3>
-          <p style="margin:0 0 14px;font-size:12px;color:rgba(230,240,255,0.78);line-height:1.4;">Claim a verified Vice City Treasury stipend (+$500 $ Credits). Cooldown: 25s.</p>
+          <p style="margin:0 0 14px;font-size:12px;color:rgba(230,240,255,0.78);line-height:1.4;">Claim a verified Vice City Treasury stipend (+$500 $ Credits). Shared Global Cooldown: 25s.</p>
         `;
         const atmBtn = document.createElement('button');
         atmBtn.textContent = atmReadyIn > 0 ? `COOLDOWN (${atmReadyIn}s)` : 'CLAIM +$500 CREDITS';
         atmBtn.style.cssText = 'cursor:pointer;width:100%;padding:10px;border-radius:8px;border:1px solid #3cf2ff;background:rgba(60,242,255,0.2);color:#fff;font:700 12px/1 system-ui,sans-serif;';
         atmBtn.onclick = () => {
           const curNow = performance.now();
-          if (item && curNow - item.lastUsedAt < 25000) {
-            const left = Math.ceil((25000 - (curNow - item.lastUsedAt)) / 1000);
-            this._showToast(`ATM PROCESSING · NEXT BONUS IN ${left}s`, 'rgba(255,216,107,0.75)');
+          if (curNow - GLOBAL_BANK_COOLDOWNS.atmLastUsedAt < 25000) {
+            const left = Math.ceil((25000 - (curNow - GLOBAL_BANK_COOLDOWNS.atmLastUsedAt)) / 1000);
+            this._showToast(`ATM NETWORK PROCESSING · NEXT BONUS IN ${left}s`, 'rgba(255,216,107,0.75)');
             return;
           }
-          if (item) item.lastUsedAt = curNow;
+          GLOBAL_BANK_COOLDOWNS.atmLastUsedAt = curNow;
           this._adjustCredits(500, 'Vice City National Bank ATM');
           refreshBal();
           atmBtn.textContent = 'CLAIMED (+$500)';
@@ -1751,24 +1784,22 @@ export class InteriorBuilder {
         heistCard.style.cssText = 'padding:16px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,190,65,0.4);';
         heistCard.innerHTML = `
           <h3 style="margin:0 0 6px;color:#ffd86b;font-size:15px;">VAULT SECURITY BREACH</h3>
-          <p style="margin:0 0 14px;font-size:12px;color:rgba(230,240,255,0.78);line-height:1.4;">Crack the stainless vault relay for +$1,800 $ Credits. Triggers +2 Wanted Stars! Cooldown: 60s.</p>
+          <p style="margin:0 0 14px;font-size:12px;color:rgba(230,240,255,0.78);line-height:1.4;">Crack the stainless vault relay for +$1,800 $ Credits. Triggers +2 Wanted Stars! Shared Cooldown: 60s.</p>
         `;
         const heistBtn = document.createElement('button');
         heistBtn.textContent = heistReadyIn > 0 ? `VAULT LOCKED (${heistReadyIn}s)` : 'BREACH VAULT (+$1,800)';
         heistBtn.style.cssText = 'cursor:pointer;width:100%;padding:10px;border-radius:8px;border:1px solid #ffd86b;background:rgba(255,216,107,0.2);color:#fff;font:700 12px/1 system-ui,sans-serif;';
         heistBtn.onclick = () => {
           const curNow = performance.now();
-          if (item && curNow - item.heistLastAt < 60000) {
-            const left = Math.ceil((60000 - (curNow - item.heistLastAt)) / 1000);
+          if (curNow - GLOBAL_BANK_COOLDOWNS.heistLastAt < 60000) {
+            const left = Math.ceil((60000 - (curNow - GLOBAL_BANK_COOLDOWNS.heistLastAt)) / 1000);
             this._showToast(`VAULT SECURITY LOCKED · RETRY IN ${left}s`, 'rgba(255,95,95,0.82)');
             return;
           }
-          if (item) item.heistLastAt = curNow;
+          GLOBAL_BANK_COOLDOWNS.heistLastAt = curNow;
           this._adjustCredits(1800, 'National Bank Vault Heist');
           refreshBal();
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('vice:wanted-increase', { detail: { stars: 2, reason: 'Bank Vault Breach' } }));
-          }
+          this._emitEvent('vice:wanted-increase', { stars: 2, reason: 'Bank Vault Breach' });
           if (typeof this._lastContext?.onWantedIncrease === 'function') {
             this._lastContext.onWantedIncrease(2);
           }
@@ -1786,24 +1817,22 @@ export class InteriorBuilder {
   }
 
   /**
-   * 4B. Builds Starlight Safehouse Mansion (Ocean Drive z = -16)
-   * Multi-room layout: Living Room with Live Working 3D TV (animated broadcast + audio),
-   * Walk-in Wardrobe ([E] Outfit Switcher), Master Bedroom ([E] Save & Rest 6 Hours),
-   * Attached Garage with parked coupe & workbench, plus Wanted Cooldown Zone.
+   * 4B. Starlight Safehouse Mansion (Midtown Clear Lot x=-98..-74, z=-36)
+   * Door opens cleanly East (+X) at x=-74 onto Midtown open walkway.
    */
   buildStarlightSafehouse() {
-    if (this._built.safehouse) return;
+    if (this._built.safehouse || this._isDisposed) return;
     this._built.safehouse = true;
 
-    const cz = -16;
-    const d = 26;
-    const w = 26;
-    const centerX = WORLD.hotelFrontX - d * 0.5;
-    const floorY = WORLD.curbHeight;
+    const cz = -36;
+    const d = 24;
+    const w = 24;
+    const frontX = -74.35;
+    const centerX = frontX - d * 0.5; // -86.35
+    const floorY = 0.08;
     const ceilY = 4.5;
     const wallH = ceilY - floorY;
     const doorWidth = 3.8;
-    const frontX = WORLD.hotelFrontX - 0.35;
 
     const safeGroup = new THREE.Group();
     safeGroup.name = 'StarlightSafehouseMansion';
@@ -1820,7 +1849,6 @@ export class InteriorBuilder {
     const sofaMat = new THREE.MeshStandardMaterial({ color: '#f5efe6', roughness: 0.75 });
     const darkMat = new THREE.MeshStandardMaterial({ color: '#1b1f29', roughness: 0.3, metalness: 0.4 });
 
-    // Main Mansion Floor & Garage Checkered Floor
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(d - 0.4, 0.18, w - 0.4),
       new THREE.MeshStandardMaterial({ color: '#e6d7c8', roughness: 0.32, metalness: 0.08 })
@@ -1829,30 +1857,37 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     safeGroup.add(floor);
 
+    const entryApron = new THREE.Mesh(
+      new THREE.BoxGeometry(3.0, 0.08, doorWidth + 2.4),
+      new THREE.MeshStandardMaterial({ color: '#e6d7c8', roughness: 0.45 })
+    );
+    entryApron.position.set(frontX + 1.5, floorY * 0.5, cz);
+    entryApron.receiveShadow = true;
+    safeGroup.add(entryApron);
+
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(d - 0.4, 0.24, w - 0.4), wallMat);
     ceil.position.set(centerX, ceilY - 0.12, cz);
     safeGroup.add(ceil);
 
-    // Perimeter Walls + Open Double Glass Doors (front living entrance) + Open Garage Bay
     const wallCy = floorY + wallH * 0.5;
     this._registerWallBox(centerX - d * 0.5 + 0.35, wallCy, cz, 0.7, wallH, w, wallMat, safeGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, wallMat, safeGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.35, d, wallH, 0.7, wallMat, safeGroup, { occluder: true });
 
-    // Front East Wall segments: Open double door at cz (-16), Open garage bay at z = -24.5
-    this._registerWallBox(frontX, wallCy, cz + 6.5, 0.7, wallH, 13.0, exteriorMat, safeGroup);
+    // Front East wall segments: Open double door at cz (-36), Open garage bay at
+    // Front East wall segments: Open double door at cz (-36), Open garage bay at cz - 8.4 (-44.4)
+    this._registerWallBox(frontX, wallCy, cz + 6.0, 0.7, wallH, 12.0, exteriorMat, safeGroup);
     this._registerWallBox(frontX, wallCy, cz - 3.6, 0.7, wallH, 3.4, exteriorMat, safeGroup);
-    this._registerWallBox(frontX, wallCy, cz - 12.2, 0.7, wallH, 1.6, exteriorMat, safeGroup);
+    this._registerWallBox(frontX, wallCy, cz - 11.4, 0.7, wallH, 1.2, exteriorMat, safeGroup);
 
     const transomDoor = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, doorWidth), exteriorMat);
     transomDoor.position.set(frontX, ceilY - 0.5, cz);
-    const transomGarage = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.1, 6.2), exteriorMat);
-    transomGarage.position.set(frontX, ceilY - 0.55, cz - 8.4);
+    const transomGarage = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.1, 5.4), exteriorMat);
+    transomGarage.position.set(frontX, ceilY - 0.55, cz - 8.1);
     safeGroup.add(transomDoor, transomGarage);
 
-    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, safeGroup, 1);
+    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, safeGroup, '+x');
 
-    // Exterior Mansion Sign
     const safeSignTex = createNeonSignTexture('STARLIGHT MANSION', {
       subtext: 'SAFEHOUSE · TV · WARDROBE · GARAGE',
       color: '#3cf2ff',
@@ -1863,32 +1898,27 @@ export class InteriorBuilder {
     safeSign.rotation.y = Math.PI / 2;
     safeGroup.add(safeSign);
 
-    // Interior Partition Walls creating 4 distinct connected rooms with wide open doorways:
-    // 1. North-South divider between East (Living + Garage) and West (Wardrobe + Bedroom) at x = centerX - 1.0
+    // Interior Partition Walls creating 4 connected rooms with wide open doorways
     const divX = centerX - 1.0;
-    this._registerWallBox(divX, wallCy, cz - 10.6, 0.45, wallH, 4.4, wallMat, safeGroup);
-    this._registerWallBox(divX, wallCy, cz, 0.45, wallH, 7.6, wallMat, safeGroup);
-    this._registerWallBox(divX, wallCy, cz + 10.6, 0.45, wallH, 4.4, wallMat, safeGroup);
+    this._registerWallBox(divX, wallCy, cz - 9.8, 0.45, wallH, 4.0, wallMat, safeGroup);
+    this._registerWallBox(divX, wallCy, cz, 0.45, wallH, 7.2, wallMat, safeGroup);
+    this._registerWallBox(divX, wallCy, cz + 9.8, 0.45, wallH, 4.0, wallMat, safeGroup);
 
-    // 2. East-West divider separating Garage (z < -20) from Living Room
-    this._registerWallBox(centerX + 5.6, wallCy, cz - 4.5, 11.2, wallH, 0.45, wallMat, safeGroup);
+    this._registerWallBox(centerX + 5.2, wallCy, cz - 4.4, 10.4, wallH, 0.45, wallMat, safeGroup);
+    this._registerWallBox(centerX - 6.2, wallCy, cz - 1.0, 10.0, wallH, 0.45, wallMat, safeGroup);
 
-    // 3. East-West divider between Wardrobe (NW) and Master Bedroom (SW)
-    this._registerWallBox(centerX - 6.8, wallCy, cz - 1.0, 10.8, wallH, 0.45, wallMat, safeGroup);
-
-    // --- ROOM 1: LIVING ROOM (East Center/South) with Live Working 3D TV ---
+    // ROOM 1: LIVING ROOM with Live Working 3D TV (throttled 12 FPS)
     const rug = new THREE.Mesh(
-      new THREE.BoxGeometry(6.8, 0.03, 5.2),
+      new THREE.BoxGeometry(6.4, 0.03, 5.0),
       new THREE.MeshStandardMaterial({ color: '#275b66', roughness: 0.92 })
     );
-    rug.position.set(centerX + 5.2, floorY + 0.025, cz + 2.4);
+    rug.position.set(centerX + 4.8, floorY + 0.025, cz + 2.4);
     rug.receiveShadow = true;
     safeGroup.add(rug);
 
-    this._registerWallBox(centerX + 6.8, floorY + 0.44, cz + 2.4, 1.25, 0.88, 4.8, sofaMat, safeGroup, { castShadow: false });
-    this._registerWallBox(centerX + 4.4, floorY + 0.25, cz + 2.4, 1.1, 0.48, 2.4, woodMat, safeGroup, { castShadow: false });
+    this._registerWallBox(centerX + 6.4, floorY + 0.44, cz + 2.4, 1.25, 0.88, 4.6, sofaMat, safeGroup, { castShadow: false });
+    this._registerWallBox(centerX + 4.0, floorY + 0.25, cz + 2.4, 1.1, 0.48, 2.4, woodMat, safeGroup, { castShadow: false });
 
-    // Live Working 3D TV mounted on divX facing East toward the sofa
     const tvX = divX + 0.35;
     const tvZ = cz + 2.4;
     this._tvOrigin = new THREE.Vector3(tvX, floorY + 1.8, tvZ);
@@ -1925,9 +1955,9 @@ export class InteriorBuilder {
       },
     });
 
-    // --- ROOM 2: WALK-IN WARDROBE (North-West Room) ---
-    const rackX = centerX - 6.8;
-    const rackZ = cz - 7.8;
+    // ROOM 2: WALK-IN WARDROBE (North-West Room)
+    const rackX = centerX - 6.2;
+    const rackZ = cz - 7.4;
     const rackMetal = new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.25, metalness: 0.85 });
     const rackStand = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.08, 0.65), woodMat);
     rackStand.position.set(rackX, floorY + 0.04, rackZ);
@@ -1966,17 +1996,15 @@ export class InteriorBuilder {
         } else {
           this._applyPaletteToActivePlayer(pal);
         }
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('vice:outfit-cycled', { detail: pal }));
-        }
+        this._emitEvent('vice:outfit-cycled', pal);
         this._playEffectTone([523.25, 659.25], 0.15);
         this._showToast(`OUTFIT EQUIPPED: ${pal.name.toUpperCase()}`, 'rgba(255,159,67,0.85)');
       },
     });
 
-    // --- ROOM 3: MASTER BEDROOM (South-West Room) ---
-    const bedX = centerX - 7.5;
-    const bedZ = cz + 5.8;
+    // ROOM 3: MASTER BEDROOM (South-West Room)
+    const bedX = centerX - 6.8;
+    const bedZ = cz + 5.6;
     this._registerWallBox(bedX, floorY + 0.34, bedZ, 3.2, 0.68, 2.6, woodMat, safeGroup, { castShadow: false });
     const mattress = new THREE.Mesh(
       new THREE.BoxGeometry(2.95, 0.28, 2.4),
@@ -2001,8 +2029,8 @@ export class InteriorBuilder {
         if (typeof window !== 'undefined') {
           window.__viceStats = { ...(window.__viceStats || {}), hp: 100, stamina: 100 };
           window.__viceGameHour = ((window.__viceGameHour ?? 14) + 6) % 24;
-          window.dispatchEvent(new CustomEvent('vice:time-advance', { detail: { hours: 6, hour: window.__viceGameHour } }));
-          window.dispatchEvent(new CustomEvent('vice:game-saved', { detail: { location: 'Starlight Safehouse Mansion' } }));
+          this._emitEvent('vice:time-advance', { hours: 6, hour: window.__viceGameHour });
+          this._emitEvent('vice:game-saved', { location: 'Starlight Safehouse Mansion' });
         }
         if (typeof this._lastContext?.onWantedCooldown === 'function') {
           this._lastContext.onWantedCooldown(5);
@@ -2015,19 +2043,18 @@ export class InteriorBuilder {
       },
     });
 
-    // --- ROOM 4: ATTACHED GARAGE (North-East Bay) ---
-    const garX = centerX + 5.6;
-    const garZ = cz - 8.6;
+    // ROOM 4: ATTACHED GARAGE (North-East Bay)
+    const garX = centerX + 5.2;
+    const garZ = cz - 8.2;
     const garTex = this._createCheckerFloorTexture('#2b303a', '#1b1f27', 8);
     const garFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(11.0, 7.6),
+      new THREE.PlaneGeometry(10.2, 7.2),
       new THREE.MeshStandardMaterial({ map: garTex, roughness: 0.45 })
     );
     garFloor.rotation.x = -Math.PI / 2;
     garFloor.position.set(garX, floorY + 0.03, garZ);
     safeGroup.add(garFloor);
 
-    // Stylized parked sports coupe prop inside garage
     const carBody = new THREE.Mesh(
       new THREE.BoxGeometry(4.2, 0.72, 1.95),
       new THREE.MeshStandardMaterial({ color: '#ff3b84', roughness: 0.2, metalness: 0.65 })
@@ -2049,7 +2076,7 @@ export class InteriorBuilder {
     this.zones.push({
       id: 'safehouse_cooldown',
       minX: centerX - d * 0.5,
-      maxX: WORLD.hotelFrontX,
+      maxX: frontX + 0.5,
       minZ: cz - w * 0.5,
       maxZ: cz + w * 0.5,
     });
@@ -2060,12 +2087,12 @@ export class InteriorBuilder {
     const ctx = this._tvCtx;
     const w = 512;
     const h = 288;
+    const t = Number.isFinite(elapsed) ? elapsed : 0;
 
     if (this._tvChannel === 0) {
-      // Channel 1: VICE CITY LIVE NEWS
       ctx.fillStyle = '#0c1c38';
       ctx.fillRect(0, 0, w, h);
-      const wave = Math.sin(elapsed * 2.5) * 28;
+      const wave = Math.sin(t * 2.5) * 28;
       ctx.fillStyle = '#1b3f73';
       ctx.fillRect(0, 90, w, 130);
       ctx.fillStyle = '#ff4eb8';
@@ -2080,28 +2107,26 @@ export class InteriorBuilder {
       ctx.fillRect(0, h - 42, w, 42);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 15px system-ui, sans-serif';
-      const scrollX = 512 - ((elapsed * 90) % 920);
+      const scrollX = 512 - ((t * 90) % 920);
       ctx.fillText('BREAKING: VICE OCEAN DINER SERVES 20 NEW DISHES · AMMU-NATION RANGE OPEN NOW', scrollX, h - 16);
     } else if (this._tvChannel === 1) {
-      // Channel 2: MIAMI HEATWAVE ACTION MOVIE
       ctx.fillStyle = '#240b1e';
       ctx.fillRect(0, 0, w, h);
-      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 6);
+      const pulse = 0.5 + 0.5 * Math.sin(t * 6);
       ctx.fillStyle = `rgba(255, 110, 48, ${0.4 + pulse * 0.4})`;
       ctx.beginPath();
       ctx.arc(256, 128, 72 + pulse * 24, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#111622';
-      ctx.fillRect(90 + Math.sin(elapsed * 3) * 60, 170, 130, 44);
+      ctx.fillRect(90 + Math.sin(t * 3) * 60, 170, 130, 44);
       ctx.fillStyle = '#ffd86b';
       ctx.font = 'bold 28px system-ui, sans-serif';
       ctx.fillText('MIAMI HEATWAVE CHASE', 92, 62);
     } else {
-      // Channel 3: SYNTHWAVE VISUALIZER
       ctx.fillStyle = '#090b18';
       ctx.fillRect(0, 0, w, h);
       for (let i = 0; i < 16; i++) {
-        const barH = 40 + Math.abs(Math.sin(elapsed * 4.5 + i * 0.55)) * 150;
+        const barH = 40 + Math.abs(Math.sin(t * 4.5 + i * 0.55)) * 150;
         ctx.fillStyle = i % 2 === 0 ? '#3cf2ff' : '#ff4eb8';
         ctx.fillRect(24 + i * 29, h - 32 - barH, 20, barH);
       }
@@ -2114,7 +2139,7 @@ export class InteriorBuilder {
   }
 
   /**
-   * Backward-compatible alias for Starlight Safehouse Mansion & builds all remaining interiors.
+   * Backward-compatible entry point ensuring all core interiors are populated cleanly once.
    */
   buildSafehouseLobby() {
     this.buildStarlightSafehouse();
@@ -2124,21 +2149,21 @@ export class InteriorBuilder {
   }
 
   /**
-   * Optional Club Vice nightlife interior (Ocean Drive z = 102).
+   * Club Vice nightlife interior (Boardwalk East x=24..44, z=-40, door opening West onto Boardwalk).
    */
   buildClubVice() {
-    if (this._built.club) return;
+    if (this._built.club || this._isDisposed) return;
     this._built.club = true;
 
-    const cz = 102;
-    const w = 24;
-    const d = 22;
-    const centerX = WORLD.hotelFrontX - d * 0.5;
+    const cz = -40;
+    const w = 22;
+    const d = 20;
+    const frontX = 24.35;
+    const centerX = frontX + d * 0.5;
     const floorY = WORLD.curbHeight;
     const ceilY = 4.4;
     const wallH = ceilY - floorY;
     const doorWidth = 4.2;
-    const frontX = WORLD.hotelFrontX - 0.35;
 
     const shellGroup = new THREE.Group();
     shellGroup.name = 'ClubViceInterior';
@@ -2160,12 +2185,20 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     shellGroup.add(floor);
 
+    const entryApron = new THREE.Mesh(
+      new THREE.BoxGeometry(3.2, 0.16, doorWidth + 2.4),
+      new THREE.MeshStandardMaterial({ color: '#261b34', roughness: 0.4 })
+    );
+    entryApron.position.set(frontX - 1.6, floorY * 0.5, cz);
+    entryApron.receiveShadow = true;
+    shellGroup.add(entryApron);
+
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(d - 0.4, 0.24, w - 0.4), wallMat);
     ceil.position.set(centerX, ceilY - 0.12, cz);
     shellGroup.add(ceil);
 
     const wallCy = floorY + wallH * 0.5;
-    this._registerWallBox(centerX - d * 0.5 + 0.35, wallCy, cz, 0.7, wallH, w, wallMat, shellGroup, { occluder: true });
+    this._registerWallBox(centerX + d * 0.5 - 0.35, wallCy, cz, 0.7, wallH, w, wallMat, shellGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, wallMat, shellGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.35, d, wallH, 0.7, wallMat, shellGroup, { occluder: true });
 
@@ -2176,7 +2209,17 @@ export class InteriorBuilder {
     const transom = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.0, doorWidth), exteriorMat);
     transom.position.set(frontX, ceilY - 0.5, cz);
     shellGroup.add(transom);
-    this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, shellGroup, 1);
+    this._buildOpenDoubleGlassDoor(frontX - 0.18, floorY, cz, doorWidth, wallH - 1.0, shellGroup, '-x');
+
+    const clubSignTex = createNeonSignTexture('CLUB VICE', {
+      subtext: 'VIP LOUNGE · NIGHTLIFE',
+      color: '#ff4eb8',
+      accentColor: '#3cf2ff',
+    });
+    const clubSign = new THREE.Mesh(new THREE.PlaneGeometry(7.8, 1.9), new THREE.MeshBasicMaterial({ map: clubSignTex }));
+    clubSign.position.set(frontX - 0.42, ceilY + 0.4, cz);
+    clubSign.rotation.y = -Math.PI / 2;
+    shellGroup.add(clubSign);
 
     const tileCols = ['#3cf2ff', '#ff4eb8', '#9b59ff', '#ff9f43'];
     const tileGeo = new THREE.PlaneGeometry(1.42, 1.42);
@@ -2186,27 +2229,27 @@ export class InteriorBuilder {
         const col = tileCols[(Math.abs(ix) + Math.abs(iz)) % tileCols.length];
         const tMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(0.95) });
         const tile = new THREE.Mesh(tileGeo, tMat);
-        tile.position.set(centerX + 1.2 + ix * 1.5, floorY + 0.03, cz + iz * 1.5);
+        tile.position.set(centerX - 1.2 + ix * 1.5, floorY + 0.03, cz + iz * 1.5);
         shellGroup.add(tile);
         this._danceTiles.push({ mat: tMat, baseColor: new THREE.Color(col), phase: ix * 0.7 + iz * 0.5 });
       }
     }
 
     const barMat = new THREE.MeshStandardMaterial({ color: '#261b34', roughness: 0.35, metalness: 0.3 });
-    const barX = centerX - 6.8;
+    const barX = centerX + 5.6;
     const barZ = cz - 3.6;
     this._registerWallBox(barX, floorY + 0.55, barZ, 1.35, 1.1, 8.2, barMat, shellGroup, { castShadow: false });
 
     const clubPink = new THREE.PointLight('#ff4eb8', 22, 22, 1.4);
-    clubPink.position.set(centerX + 2, floorY + 3.4, cz + 2);
+    clubPink.position.set(centerX - 2, floorY + 3.4, cz + 2);
     const clubCyan = new THREE.PointLight('#3cf2ff', 20, 22, 1.4);
-    clubCyan.position.set(centerX - 4, floorY + 3.4, cz - 3);
+    clubCyan.position.set(centerX + 4, floorY + 3.4, cz - 3);
     shellGroup.add(clubPink, clubCyan);
     this._clubSpots.push(clubPink, clubCyan);
 
     this.interactables.push({
       id: 'club_energy_drink',
-      x: barX + 1.4,
+      x: barX - 1.4,
       y: floorY,
       z: barZ,
       radius: 2.6,
@@ -2217,8 +2260,8 @@ export class InteriorBuilder {
         }
         if (typeof window !== 'undefined') {
           window.__viceSprintBoost = { multiplier: 1.25, expiresAt: performance.now() + 60000 };
-          window.dispatchEvent(new CustomEvent('vice:sprint-boost', { detail: { multiplier: 1.25, duration: 60 } }));
         }
+        this._emitEvent('vice:sprint-boost', { multiplier: 1.25, duration: 60 });
         this._showToast('ENERGY DRINK CONSUMED · +25% SPRINT SPEED FOR 60s', 'rgba(71,255,170,0.78)');
       },
     });
@@ -2268,25 +2311,28 @@ export class InteriorBuilder {
 
   getWaypoints() {
     return [
-      { id: 'diner', label: 'Vice Ocean Diner & Grill', x: WORLD.hotelFrontX + 2.0, y: WORLD.curbHeight, z: 44 },
-      { id: 'laundromat', label: 'Sunburst Laundromat', x: WORLD.hotelFrontX + 2.0, y: WORLD.curbHeight, z: -62 },
-      { id: 'ammunation', label: 'Ammu-Nation Gun Store', x: -205.5, y: 0.16, z: 42 },
-      { id: 'bank', label: 'Vice City National Bank', x: -205.5, y: 0.16, z: 0 },
-      { id: 'safehouse', label: 'Starlight Safehouse Mansion', x: WORLD.hotelFrontX + 2.0, y: WORLD.curbHeight, z: -16 },
-      { id: 'club_vice', label: 'Club Vice', x: WORLD.hotelFrontX + 2.0, y: WORLD.curbHeight, z: 102 },
+      { id: 'diner', label: 'Vice Ocean Diner & Grill', x: 22.0, y: WORLD.curbHeight, z: 36 },
+      { id: 'laundromat', label: 'Sunburst Laundromat', x: -74.0, y: 0.08, z: 34 },
+      { id: 'ammunation', label: 'Ammu-Nation Gun Store', x: -182.0, y: 0.16, z: 28.0 },
+      { id: 'bank', label: 'Vice City National Bank', x: -182.0, y: 0.16, z: -28.0 },
+      { id: 'safehouse', label: 'Starlight Safehouse Mansion', x: -72.0, y: 0.08, z: -36 },
+      { id: 'club_vice', label: 'Club Vice', x: 22.0, y: WORLD.curbHeight, z: -40 },
       { id: 'pier2', label: 'Pier 2 · Vice Harbor', x: 105, y: 0.42, z: -195 },
       { id: 'plaza', label: 'Downtown Plaza Fountain', x: -172, y: 0.16, z: 0 },
     ];
   }
 
   update(dt, elapsed, context = {}) {
+    if (this._isDisposed) return;
     this._lastContext = context || {};
     const playerPos = context?.playerPos || null;
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
 
     // 1. Animate Staff & Customer NPCs
     for (let i = 0; i < this._staffNpcs.length; i++) {
       const n = this._staffNpcs[i];
-      const t = elapsed + n.phase;
+      const t = safeElapsed + n.phase;
       if (n.role === 'chef') {
         n.char.rightArmPivot.rotation.x = -0.7 + Math.sin(t * 9.5) * 0.42;
         n.char.head.rotation.x = 0.18;
@@ -2311,8 +2357,8 @@ export class InteriorBuilder {
         n.char.rightArmPivot.rotation.x = -0.8 - Math.sin(t * 3.0) * 0.25;
       } else if (n.role === 'guard_patrol') {
         const offset = Math.sin(t * 0.6) * n.walkSpan;
-        n.char.root.position.z = n.baseZ + offset;
-        n.char.root.rotation.y = Math.cos(t * 0.6) >= 0 ? 0 : Math.PI;
+        n.char.root.position.x = n.baseX + offset;
+        n.char.root.rotation.y = Math.cos(t * 0.6) >= 0 ? Math.PI / 2 : -Math.PI / 2;
         n.char.leftLeg.rotation.x = Math.sin(t * 4.0) * 0.35;
         n.char.rightLeg.rotation.x = -Math.sin(t * 4.0) * 0.35;
       } else if (n.role === 'clerk' || n.role === 'guard_watch') {
@@ -2323,23 +2369,23 @@ export class InteriorBuilder {
     // 2. Animate Laundromat 12 spinning washing machine drums
     for (let i = 0; i < this._washerDrums.length; i++) {
       const d = this._washerDrums[i];
-      d.mesh.rotation.z += dt * d.speed;
+      d.mesh.rotation.z += safeDt * d.speed;
     }
 
-    // 3. Animate Diner steam InstancedMesh particles
+    // 3. Animate Diner steam InstancedMesh particles (reusing single _steamDummy Object3D)
     if (this._dinerSteamMesh) {
-      const dummy = new THREE.Object3D();
+      const dummy = this._steamDummy;
       const steamBoost = 1 + this._dinerCookIntensity * 0.65;
       for (let i = 0; i < this._dinerSteamData.length; i++) {
         const p = this._dinerSteamData[i];
-        p.yOffset += dt * p.speed * steamBoost;
+        p.yOffset += safeDt * p.speed * steamBoost;
         if (p.yOffset > 2.0) p.yOffset = 0;
         const norm = p.yOffset / 2.0;
         const scale = (0.45 + norm * 1.1) * (1 - norm * 0.35);
         dummy.position.set(
-          p.baseX + Math.sin(elapsed * 2.2 + p.swayPhase) * 0.14,
-          WORLD.curbHeight + 1.12 + p.yOffset,
-          p.baseZ + Math.cos(elapsed * 1.9 + p.swayPhase) * 0.12
+          p.baseX + Math.sin(safeElapsed * 2.2 + p.swayPhase) * 0.14,
+          this._dinerFloorY + 1.12 + p.yOffset,
+          p.baseZ + Math.cos(safeElapsed * 1.9 + p.swayPhase) * 0.12
         );
         dummy.scale.setScalar(Math.max(0.05, scale));
         dummy.updateMatrix();
@@ -2351,7 +2397,7 @@ export class InteriorBuilder {
     // 4. Handle Diner Active Cooking & Eating Animation
     if (this._dinerActiveOrder) {
       const ord = this._dinerActiveOrder;
-      ord.timer -= dt;
+      ord.timer -= safeDt;
       if (ord.phase === 'cooking' && ord.timer <= 0) {
         ord.phase = 'eating';
         ord.timer = ord.eatDuration;
@@ -2375,30 +2421,32 @@ export class InteriorBuilder {
     // 5. Animate Ammu-Nation Range Targets
     for (let i = 0; i < this._rangeTargets.length; i++) {
       const rt = this._rangeTargets[i];
-      rt.mesh.position.x = rt.baseX + Math.sin(elapsed * 1.4 + rt.phase) * 1.1;
+      rt.mesh.position.z = rt.baseZ + Math.sin(safeElapsed * 1.4 + rt.phase) * 0.9;
     }
 
-    // 6. Animate Safehouse Live 3D TV (~12 FPS texture update)
-    this._tvAnimAccum += dt;
-    if (this._tvAnimAccum >= 0.085) {
+    // 6. Animate Safehouse Live 3D TV (throttled strictly to 12 FPS & culled when far away)
+    this._tvAnimAccum += safeDt;
+    if (this._tvAnimAccum >= 1 / 12) {
       this._tvAnimAccum = 0;
-      this._renderTvFrame(elapsed);
+      if (!playerPos || !this._tvOrigin || playerPos.distanceToSquared(this._tvOrigin) < 3600) {
+        this._renderTvFrame(safeElapsed);
+      }
     }
 
     // 7. Animate Club Vice & Vault Ring
     for (let i = 0; i < this._danceTiles.length; i++) {
       const t = this._danceTiles[i];
-      const pulse = 0.65 + 0.55 * Math.sin(elapsed * 4.2 + t.phase);
+      const pulse = 0.65 + 0.55 * Math.sin(safeElapsed * 4.2 + t.phase);
       t.mat.color.copy(t.baseColor).multiplyScalar(pulse);
     }
     for (let i = 0; i < this._clubSpots.length; i++) {
-      this._clubSpots[i].intensity = 18 + Math.sin(elapsed * 5.0 + i * 2.4) * 6;
+      this._clubSpots[i].intensity = 18 + Math.sin(safeElapsed * 5.0 + i * 2.4) * 6;
     }
     if (this._vaultRing) {
-      this._vaultRing.rotation.z = elapsed * 0.6;
+      this._vaultRing.rotation.z = safeElapsed * 0.6;
     }
 
-    // 8. Spatial Audio Attenuation (Diner sizzle, Laundromat wash, Safehouse TV)
+    // 8. Spatial Audio Attenuation
     if (this._audioCtx && this._audioCtx.state === 'running' && playerPos) {
       const now = this._audioCtx.currentTime;
       if (this._sizzleGain && this._dinerOrigin) {
@@ -2408,7 +2456,7 @@ export class InteriorBuilder {
       }
       if (this._laundryGain && this._laundryOrigin) {
         const dist = playerPos.distanceTo(this._laundryOrigin);
-        const rhythmic = 0.75 + 0.25 * Math.sin(elapsed * 5.5);
+        const rhythmic = 0.75 + 0.25 * Math.sin(safeElapsed * 5.5);
         const gain = dist < 14 ? Math.max(0, 1 - dist / 14) * 0.06 * rhythmic : 0;
         this._laundryGain.gain.setTargetAtTime(gain, now, 0.12);
       }
@@ -2418,7 +2466,7 @@ export class InteriorBuilder {
         this._tvGain.gain.setTargetAtTime(gain, now, 0.12);
         const notes = [146.83, 196.0, 220.0, 164.81];
         this._tvOsc.frequency.setTargetAtTime(
-          notes[Math.floor(elapsed * (this._tvChannel + 2)) % notes.length],
+          notes[Math.floor(safeElapsed * (this._tvChannel + 2)) % notes.length],
           now,
           0.08
         );
@@ -2456,15 +2504,13 @@ export class InteriorBuilder {
       }
 
       if (inSafehouse) {
-        this._safehouseCooldownAccum += dt;
+        this._safehouseCooldownAccum += safeDt;
         if (this._safehouseCooldownAccum >= 1.0) {
           this._safehouseCooldownAccum = 0;
           if (typeof context?.onWantedCooldown === 'function') {
             context.onWantedCooldown(1);
           }
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('vice:safehouse-cooldown', { detail: { active: true } }));
-          }
+          this._emitEvent('vice:safehouse-cooldown', { active: true });
         }
         if (!bestItem && this._promptEl) {
           this._promptEl.textContent = 'STARLIGHT SAFEHOUSE · WANTED LEVEL COOLDOWN ZONE';
@@ -2493,8 +2539,12 @@ export class InteriorBuilder {
       if (this._promptEl) this._promptEl.style.opacity = '0';
     }
 
+    if (typeof window !== 'undefined') {
+      window.__viceInteriorPromptActive = Boolean(this._activePrompt);
+    }
+
     if (this._toastTimer > 0) {
-      this._toastTimer -= dt;
+      this._toastTimer -= safeDt;
       if (this._toastTimer <= 0 && this._toastEl) {
         this._toastEl.style.opacity = '0';
       }
@@ -2502,6 +2552,8 @@ export class InteriorBuilder {
   }
 
   dispose() {
+    if (this._isDisposed) return;
+    this._isDisposed = true;
     if (typeof window !== 'undefined' && this._onKeyDown) {
       window.removeEventListener('keydown', this._onKeyDown);
     }
@@ -2522,5 +2574,8 @@ export class InteriorBuilder {
       }
     });
     this.scene.remove(this.group);
+    if (this.scene.userData.__interiorBuilderInstance === this) {
+      this.scene.userData.__interiorBuilderInstance = null;
+    }
   }
 }

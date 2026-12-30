@@ -4,12 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "fetch-assets": "node scripts/fetch-assets.mjs",
-    "predev": "npm run fetch-assets",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "fetch-hyperreal-assets": "node scripts/fetch-hyperreal-assets.mjs"
+    "fetch-hyperreal-assets": "node scripts/fetch-hyperreal-assets.mjs",
+    "fetch-stage9-ultra-assets": "node scripts/fetch-stage9-ultra-assets.mjs"
   },
   "dependencies": {
     "cannon-es": "^0.20.0",

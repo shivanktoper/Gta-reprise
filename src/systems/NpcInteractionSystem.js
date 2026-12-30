@@ -5,42 +5,42 @@ const LANDMARK_TIPS = [
   {
     id: 'diner',
     label: 'Vice Ocean Diner & Grill',
-    x: WORLD.hotelFrontX + 2.0,
+    x: 22.0,
     y: WORLD.curbHeight,
-    z: 44,
-    line: 'Hungry? Vice Ocean Diner right on Ocean Drive has a 20-dish live grill—best Mahi tacos and Cubanos on the strip.',
+    z: 36,
+    line: 'Hungry? Vice Ocean Diner right on the East Boardwalk has a 20-dish live grill—best Mahi tacos and Cubanos on the strip.',
   },
   {
     id: 'laundromat',
     label: 'Sunburst Laundromat',
-    x: WORLD.hotelFrontX + 2.0,
-    y: WORLD.curbHeight,
-    z: -62,
-    line: 'Got street grime on your jacket? Sunburst Laundromat up north on Ocean Drive cleans you up for $25 and earns street respect.',
+    x: -74.0,
+    y: 0.08,
+    z: 34,
+    line: 'Got street grime on your jacket? Sunburst Laundromat in Midtown cleans you up for $25 and earns street respect.',
   },
   {
     id: 'ammunation',
     label: 'Ammu-Nation Gun Store',
-    x: -205.5,
+    x: -182.0,
     y: 0.16,
-    z: 42,
+    z: 28.0,
     line: 'Looking for serious hardware or Kevlar armor? Ammu-Nation sits on the south side of Downtown Plaza with an indoor range.',
   },
   {
     id: 'bank',
     label: 'Vice City National Bank',
-    x: -205.5,
+    x: -182.0,
     y: 0.16,
-    z: 0,
-    line: 'Need fast cash? Head west into Downtown Plaza—the National Bank ATMs pay out right inside the marble lobby.',
+    z: -28.0,
+    line: 'Need fast cash? Head to the north edge of Downtown Plaza—the National Bank ATMs pay out right inside the marble lobby.',
   },
   {
     id: 'safehouse',
     label: 'Starlight Safehouse Mansion',
-    x: WORLD.hotelFrontX + 2.0,
-    y: WORLD.curbHeight,
-    z: -16,
-    line: 'Lay low, watch live TV, switch outfits, or rest 6 hours at Starlight Safehouse right off center Ocean Drive.',
+    x: -72.0,
+    y: 0.08,
+    z: -36,
+    line: 'Lay low, watch live TV, switch outfits, or rest 6 hours at Starlight Safehouse right in Midtown.',
   },
   {
     id: 'pier2',
@@ -48,7 +48,7 @@ const LANDMARK_TIPS = [
     x: 105,
     y: 0.42,
     z: -195,
-    line: 'Vice Harbor is straight north up the coast. Pier 2 is wide open right beside the Yacht Club.',
+    line: 'Vice Harbor is straight north up the coast. Pier 2 has speedboats and a helipad wide open beside the Yacht Club.',
   },
   {
     id: 'plaza',
@@ -56,7 +56,7 @@ const LANDMARK_TIPS = [
     x: -172,
     y: 0.16,
     z: 0,
-    line: 'Cut west down any side street and cross the avenue to reach the Downtown Neon Fountain Plaza.',
+    line: 'Cut west down any side street and cross the avenue to reach the Downtown Neon Fountain Plaza & Outdoor Cinema.',
   },
 ];
 
@@ -67,10 +67,10 @@ const SIDE_TASK_TEMPLATES = [
     payoutMin: 450,
     payoutMax: 700,
     targets: [
-      { label: 'Vice Ocean Diner Booth', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: 44 },
-      { label: 'Sunburst Laundromat Counter', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -62 },
+      { label: 'Vice Ocean Diner Entrance', x: 22.0, y: WORLD.curbHeight, z: 36 },
+      { label: 'Sunburst Laundromat Entrance', x: -74.0, y: 0.08, z: 34 },
       { label: 'Yacht Club Marina Deck', x: 38, y: 0.28, z: -176 },
-      { label: 'Delano Hotel Lobby', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -102 },
+      { label: 'Club Vice VIP Entrance', x: 22.0, y: WORLD.curbHeight, z: -40 },
     ],
     brief: 'Run this hot courier parcel over to',
   },
@@ -80,8 +80,8 @@ const SIDE_TASK_TEMPLATES = [
     payoutMin: 600,
     payoutMax: 900,
     targets: [
-      { label: 'Starlight Safehouse Mansion', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -16 },
-      { label: 'Club Vice VIP Entrance', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: 102 },
+      { label: 'Starlight Safehouse Mansion', x: -72.0, y: 0.08, z: -36 },
+      { label: 'Club Vice VIP Lounge', x: 22.0, y: WORLD.curbHeight, z: -40 },
       { label: 'Pier 2 Yacht Berth', x: 94, y: 0.42, z: -195 },
       { label: 'Downtown Plaza Fountain', x: -174, y: 0.16, z: 0 },
     ],
@@ -93,21 +93,68 @@ const SIDE_TASK_TEMPLATES = [
     payoutMin: 800,
     payoutMax: 1200,
     targets: [
-      { label: 'Ammu-Nation Back Alley', x: -204.0, y: 0.16, z: 54 },
-      { label: 'National Bank North Steps', x: -204.0, y: 0.16, z: -10 },
-      { label: 'North Beach Boardwalk', x: 54, y: 0.1, z: -86 },
+      { label: 'Ammu-Nation Alley', x: -196.0, y: 0.16, z: 48 },
+      { label: 'National Bank North Steps', x: -196.0, y: 0.16, z: -42 },
+      { label: 'North Beach Boardwalk', x: 22.0, y: 0.1, z: -86 },
       { label: 'South Harbor Cargo Pier', x: 88, y: 0.42, z: -182 },
     ],
     brief: 'Track down and neutralize the street bounty target spotted near',
   },
 ];
 
+const FREELANCE_JOBS = [
+  {
+    id: 'taxi',
+    title: 'Taxi Fare Run',
+    reward: 650,
+    accent: '#ffd86b',
+    desc: 'Pick up a passenger at Downtown Plaza and drop them at Vice Ocean Diner on the Boardwalk.',
+    pickup: { label: 'Downtown Plaza Curb', x: -154, y: 0.16, z: 12 },
+    dropoff: { label: 'Vice Ocean Diner Curb', x: 14, y: 0.08, z: 36 },
+  },
+  {
+    id: 'valet',
+    title: 'Starlight Valet Service',
+    reward: 450,
+    accent: '#3cf2ff',
+    desc: 'Collect a VIP client’s keys at Club Vice and park cleanly inside the Starlight Safehouse Garage Bay.',
+    pickup: { label: 'Club Vice Valet Stand', x: 18, y: WORLD.curbHeight, z: -40 },
+    dropoff: { label: 'Starlight Safehouse Garage', x: -72, y: 0.08, z: -44 },
+  },
+  {
+    id: 'armored_escort',
+    title: 'Armored Bank Escort',
+    reward: 1100,
+    accent: '#ff4eb8',
+    desc: 'High-stakes Treasury run from Vice City National Bank to Vice Harbor Pier 2 Helipad.',
+    pickup: { label: 'Vice City National Bank', x: -182, y: 0.16, z: -26 },
+    dropoff: { label: 'Vice Harbor Pier 2', x: 94, y: 0.42, z: -192 },
+  },
+];
+
+const BEAT_OFFICER_ROUTES = [
+  { id: 'cop_ocean', name: 'Ofc. Miller', x0: -13.5, z0: -28, x1: -13.5, z1: 48, y: WORLD.curbHeight },
+  { id: 'cop_plaza', name: 'Ofc. Reyes', x0: -162, z0: -18, x1: -162, z1: 18, y: 0.16 },
+  { id: 'cop_midtown', name: 'Ofc. Vance', x0: -70, z0: -20, x1: -70, z1: 30, y: 0.08 },
+  { id: 'cop_harbor', name: 'Ofc. Cruz', x0: 34, z0: -155, x1: 34, z1: -195, y: 0.28 },
+];
+
+const WORKER_SCHEDULES = [
+  { role: 'construction', label: 'Construction Crew', x: -135, y: 0.1, z: -40, shirt: '#ff9f1c', pants: '#2d3748', hat: '#ffd86b', prop: 'hammer' },
+  { role: 'construction', label: 'Construction Crew', x: -132, y: 0.1, z: -36, shirt: '#ff9f1c', pants: '#2d3748', hat: '#ffd86b', prop: 'hammer' },
+  { role: 'dockworker', label: 'Harbor Dockworker', x: 40, y: 0.28, z: -168, shirt: '#e05b2c', pants: '#1f2937', hat: '#f5f5f5', prop: 'crate' },
+  { role: 'dockworker', label: 'Harbor Dockworker', x: 44, y: 0.28, z: -184, shirt: '#e05b2c', pants: '#1f2937', hat: '#f5f5f5', prop: 'crate' },
+  { role: 'paramedic', label: 'VCPD Paramedic', x: -160, y: 0.16, z: -26, shirt: '#f4f7fb', pants: '#1e3a5f', hat: '#1e3a5f', prop: 'medkit' },
+  { role: 'vendor', label: 'Boardwalk Street Vendor', x: 19, y: WORLD.curbHeight, z: 12, shirt: '#ff5e96', pants: '#222630', hat: '#ffffff', prop: 'cart' },
+  { role: 'vendor', label: 'Boardwalk Street Vendor', x: 19, y: WORLD.curbHeight, z: -56, shirt: '#3cf2ff', pants: '#222630', hat: '#ffffff', prop: 'cart' },
+];
+
 /**
- * Sidewalk NPC interaction system:
- * - Shows whisper-quiet prompt "[H] Ask Help · [T] Street Task" within 2.8m of any sidewalk NPC
- * - [H] gives contextual Vice City GPS directions/tips covering all 5 interiors & landmarks, placing a glowing 3D beacon
- * - [T] starts repeatable instant tasks (Express Courier, VIP Escort, Street Bounty with 3D target marker) for +$450..+$1,200 Credits
- * - Respect bonus from Sunburst Laundromat boosts task payouts and dialogue reactions
+ * Sidewalk & Living World Interaction System:
+ * - [H] Ask Help · [T] Street Task within 2.8m of any pedestrian
+ * - Interactable VCPD Beat Officers patrolling routes ([E] Bribe $200, Report Crime +$150, Standoff +2★)
+ * - Scheduled Living Workers (construction, dockworkers, paramedics, boardwalk street vendors)
+ * - Playable [J] Freelance Jobs (Taxi Fare Run, Starlight Valet, Armored Bank Escort) earning $ Credits
  */
 export class NpcInteractionSystem {
   constructor(scene, crowdManager, { onCreditsChange = null } = {}) {
@@ -127,34 +174,55 @@ export class NpcInteractionSystem {
     }
 
     this._nearestNpc = null;
+    this._nearestCop = null;
     this._playerPos = null;
     this._tipCursor = 0;
     this._taskCursor = 0;
 
-    this._activeWaypoint = null; // { label, x, y, z, isTask, kind, taskType, reward }
+    this._activeWaypoint = null;
+    this._activeJob = null; // { job, stage: 'pickup' | 'dropoff' }
     this._beaconRing = null;
     this._beaconBeam = null;
     this._bountyTargetMesh = null;
+
+    this._beatOfficers = [];
+    this._scheduledWorkers = [];
 
     this._promptEl = null;
     this._dialogueEl = null;
     this._trackerEl = null;
     this._creditsEl = null;
+    this._modalOverlay = null;
     this._dialogueTimer = 0;
-
     this._audioCtx = null;
 
     this._buildBeaconVisuals();
+    this._spawnBeatOfficers();
+    this._spawnScheduledWorkers();
     this._buildHUD();
 
     this._onKeyDown = (e) => {
       if (e.repeat) return;
+      if (this._modalOverlay) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          this._closeModal();
+        }
+        return;
+      }
       if (e.code === 'KeyH') {
         this._handleAskHelp();
       } else if (e.code === 'KeyT') {
         this._handleStartTask();
+      } else if (e.code === 'KeyJ') {
+        this._openJobsModal();
+      } else if (e.code === 'KeyE') {
+        if (this._nearestCop && !(typeof window !== 'undefined' && window.__viceInteriorPromptActive)) {
+          this._openOfficerModal(this._nearestCop);
+        }
       }
     };
+
     this._onCreditsExternal = (ev) => {
       if (ev?.detail && typeof ev.detail.total === 'number') {
         this.credits = ev.detail.total;
@@ -165,6 +233,147 @@ export class NpcInteractionSystem {
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('vice:credits-changed', this._onCreditsExternal);
+    }
+  }
+
+  _buildCharacterActor({ shirt, pants, hat, skin = '#d49a74', prop = null, isCop = false }) {
+    const root = new THREE.Group();
+    const skinMat = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.7 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: shirt, roughness: 0.65 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: pants, roughness: 0.78 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.55 });
+
+    const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
+    leftLeg.position.set(-0.11, 0.42, 0);
+    const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
+    rightLeg.position.set(0.11, 0.42, 0);
+
+    const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
+    shoeL.position.set(0, -0.38, 0.03);
+    leftLeg.add(shoeL);
+    const shoeR = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
+    shoeR.position.set(0, -0.38, 0.03);
+    rightLeg.add(shoeR);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.58, 0.25), shirtMat);
+    torso.position.set(0, 1.08, 0);
+
+    if (isCop) {
+      const badge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.09, 0.03),
+        new THREE.MeshStandardMaterial({ color: '#ffd86b', metalness: 0.85, roughness: 0.2 })
+      );
+      badge.position.set(0.11, 0.12, 0.13);
+      const belt = new THREE.Mesh(
+        new THREE.BoxGeometry(0.47, 0.08, 0.27),
+        new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.4 })
+      );
+      belt.position.set(0, -0.25, 0);
+      torso.add(badge, belt);
+    }
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), skinMat);
+    head.position.set(0, 1.54, 0);
+
+    if (hat) {
+      const cap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.29, 0.11, 0.31),
+        new THREE.MeshStandardMaterial({ color: hat, roughness: 0.55 })
+      );
+      cap.position.set(0, 0.14, 0.02);
+      head.add(cap);
+    }
+
+    const leftArmPivot = new THREE.Group();
+    leftArmPivot.position.set(-0.3, 1.32, 0);
+    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
+    leftArm.position.set(0, -0.24, 0);
+    leftArmPivot.add(leftArm);
+
+    const rightArmPivot = new THREE.Group();
+    rightArmPivot.position.set(0.3, 1.32, 0);
+    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
+    rightArm.position.set(0, -0.24, 0);
+    rightArmPivot.add(rightArm);
+
+    if (prop === 'hammer') {
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.36), new THREE.MeshStandardMaterial({ color: '#6e472b' }));
+      handle.position.set(0, -0.5, 0.18);
+      const headTool = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.08), new THREE.MeshStandardMaterial({ color: '#9ba6b4', metalness: 0.85 }));
+      headTool.position.set(0, -0.5, 0.36);
+      rightArmPivot.add(handle, headTool);
+    } else if (prop === 'crate') {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.35), new THREE.MeshStandardMaterial({ color: '#9c6e44', roughness: 0.8 }));
+      crate.position.set(0, 0.98, 0.34);
+      root.add(crate);
+    } else if (prop === 'medkit') {
+      const kit = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.1), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4 }));
+      kit.position.set(0, -0.52, 0.05);
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.11), new THREE.MeshBasicMaterial({ color: '#e62e3d' }));
+      cross.position.copy(kit.position);
+      rightArmPivot.add(kit, cross);
+    }
+
+    root.add(leftLeg, rightLeg, torso, head, leftArmPivot, rightArmPivot);
+    root.traverse((o) => {
+      if (o.isMesh) o.castShadow = true;
+    });
+    return { root, leftLeg, rightLeg, leftArmPivot, rightArmPivot, head };
+  }
+
+  _spawnBeatOfficers() {
+    for (const r of BEAT_OFFICER_ROUTES) {
+      const actor = this._buildCharacterActor({
+        shirt: '#1e3254',
+        pants: '#151c29',
+        hat: '#182742',
+        isCop: true,
+      });
+      actor.root.position.set(r.x0, r.y, r.z0);
+      actor.root.name = `BeatOfficer_${r.id}`;
+      this.group.add(actor.root);
+
+      this._beatOfficers.push({
+        ...r,
+        actor,
+        t: Math.random(),
+        dir: 1,
+        paused: 0,
+      });
+    }
+  }
+
+  _spawnScheduledWorkers() {
+    for (const [idx, w] of WORKER_SCHEDULES.entries()) {
+      const actor = this._buildCharacterActor({
+        shirt: w.shirt,
+        pants: w.pants,
+        hat: w.hat,
+        prop: w.prop,
+      });
+      actor.root.position.set(w.x, w.y, w.z);
+      actor.root.name = `ScheduledWorker_${w.role}_${idx}`;
+      this.group.add(actor.root);
+
+      if (w.prop === 'cart') {
+        const cart = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 1.0, 0.9),
+          new THREE.MeshStandardMaterial({ color: '#e8eef5', roughness: 0.35 })
+        );
+        cart.position.set(w.x - 1.1, w.y + 0.5, w.z);
+        const canopy = new THREE.Mesh(
+          new THREE.BoxGeometry(1.6, 0.14, 1.1),
+          new THREE.MeshStandardMaterial({ color: w.shirt, roughness: 0.5 })
+        );
+        canopy.position.set(w.x - 1.1, w.y + 1.9, w.z);
+        this.group.add(cart, canopy);
+      }
+
+      this._scheduledWorkers.push({
+        ...w,
+        actor,
+        phase: idx * 1.3,
+      });
     }
   }
 
@@ -193,7 +402,6 @@ export class NpcInteractionSystem {
     this._beaconBeam = new THREE.Mesh(beamGeo, this._beaconBeamMat);
     this._beaconBeam.visible = false;
 
-    // 3D Bounty outlaw silhouette marker for Street Bounty tasks
     const bountyGroup = new THREE.Group();
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(0.46, 0.9, 0.26),
@@ -228,18 +436,18 @@ export class NpcInteractionSystem {
       'transform:translateX(-50%)',
       'padding:6px 14px',
       'border-radius:999px',
-      'background:rgba(12,16,28,0.68)',
+      'background:rgba(12,16,28,0.74)',
       'backdrop-filter:blur(6px)',
       'border:1px solid rgba(255,255,255,0.22)',
-      'color:rgba(244,248,255,0.92)',
-      'font:500 12px/1.2 system-ui,-apple-system,sans-serif',
+      'color:rgba(244,248,255,0.94)',
+      'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
       'letter-spacing:0.04em',
       'pointer-events:none',
       'opacity:0',
       'transition:opacity 0.18s ease',
       'z-index:1190',
     ].join(';');
-    prompt.textContent = '[H] Ask Help · [T] Street Task';
+    prompt.textContent = '[H] Ask Help · [T] Street Task · [J] Jobs';
     document.body.appendChild(prompt);
     this._promptEl = prompt;
 
@@ -252,7 +460,7 @@ export class NpcInteractionSystem {
       'max-width:560px',
       'padding:10px 18px',
       'border-radius:12px',
-      'background:rgba(10,14,24,0.84)',
+      'background:rgba(10,14,24,0.86)',
       'backdrop-filter:blur(8px)',
       'border:1px solid rgba(60,242,255,0.45)',
       'color:#f6f9ff',
@@ -293,7 +501,7 @@ export class NpcInteractionSystem {
       'top:60px',
       'padding:6px 12px',
       'border-radius:9px',
-      'background:rgba(10,14,24,0.72)',
+      'background:rgba(10,14,24,0.76)',
       'backdrop-filter:blur(8px)',
       'border:1px solid rgba(60,242,255,0.4)',
       'color:#e6f7ff',
@@ -305,6 +513,185 @@ export class NpcInteractionSystem {
     ].join(';');
     document.body.appendChild(tracker);
     this._trackerEl = tracker;
+  }
+
+  _closeModal() {
+    if (this._modalOverlay) {
+      this._modalOverlay.remove();
+      this._modalOverlay = null;
+    }
+    if (typeof window !== 'undefined') window.__viceModalOpen = false;
+  }
+
+  _openModal(title, subtitle, accent, renderBody) {
+    if (typeof document === 'undefined') return;
+    this._closeModal();
+
+    const overlay = document.createElement('div');
+    overlay.style.cssText = [
+      'position:fixed',
+      'inset:0',
+      'background:rgba(7,10,18,0.72)',
+      'backdrop-filter:blur(8px)',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'z-index:1520',
+      'font-family:system-ui,-apple-system,sans-serif',
+      'color:#f4f8ff',
+    ].join(';');
+
+    const card = document.createElement('div');
+    card.style.cssText = [
+      'width:min(660px,92vw)',
+      'border-radius:16px',
+      'background:linear-gradient(165deg,rgba(18,22,36,0.97),rgba(11,14,24,0.98))',
+      `border:1px solid ${accent}`,
+      'box-shadow:0 24px 64px rgba(0,0,0,0.65)',
+      'overflow:hidden',
+    ].join(';');
+
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.1);';
+    header.innerHTML = `<div><div style="font-size:17px;font-weight:800;color:${accent};">${title}</div><div style="font-size:12px;color:rgba(225,235,255,0.72);margin-top:2px;">${subtitle}</div></div>`;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = 'CLOSE [ESC]';
+    closeBtn.style.cssText = 'cursor:pointer;padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 12px/1 system-ui,sans-serif;';
+    closeBtn.onclick = () => this._closeModal();
+    header.appendChild(closeBtn);
+
+    const body = document.createElement('div');
+    body.style.cssText = 'padding:18px 20px;';
+    renderBody(body);
+
+    card.append(header, body);
+    overlay.appendChild(card);
+    overlay.addEventListener('click', (ev) => {
+      if (ev.target === overlay) this._closeModal();
+    });
+    document.body.appendChild(overlay);
+    this._modalOverlay = overlay;
+    if (typeof window !== 'undefined') window.__viceModalOpen = true;
+    document.exitPointerLock?.();
+  }
+
+  _openOfficerModal(cop) {
+    cop.paused = 6.0;
+    this._openModal(
+      `VCPD PATROL — ${cop.name.toUpperCase()}`,
+      'Vice City Police Department · Street Beat Interaction',
+      '#3cf2ff',
+      (body) => {
+        const grid = document.createElement('div');
+        grid.style.cssText = 'display:grid;gap:12px;';
+
+        const makeAction = (title, desc, btnLabel, border, onClick) => {
+          const row = document.createElement('div');
+          row.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${border};`;
+          row.innerHTML = `<div><strong style="font-size:14px;color:#fff;">${title}</strong><div style="font-size:12px;color:rgba(225,235,255,0.75);margin-top:3px;">${desc}</div></div>`;
+          const btn = document.createElement('button');
+          btn.textContent = btnLabel;
+          btn.style.cssText = `cursor:pointer;white-space:nowrap;padding:8px 14px;border-radius:8px;border:1px solid ${border};background:rgba(255,255,255,0.09);color:#fff;font:700 12px/1 system-ui,sans-serif;`;
+          btn.onclick = () => {
+            onClick();
+            this._closeModal();
+          };
+          row.appendChild(btn);
+          return row;
+        };
+
+        grid.append(
+          makeAction(
+            'Bribe Officer ($200)',
+            'Slip $200 cash to clear your Wanted Level and keep VCPD looking the other way.',
+            'PAY $200',
+            'rgba(116,255,186,0.6)',
+            () => {
+              if (this.credits < 200) {
+                this._showDialogue(`${cop.name.toUpperCase()}: "Nice try, pal. Come back with $200."`, 'rgba(255,95,95,0.85)');
+                return;
+              }
+              this._awardCredits(-200, 'VCPD Officer Bribe');
+              window.dispatchEvent(new CustomEvent('vice:wanted-cooldown', { detail: { stars: 5 } }));
+              this._showDialogue(`${cop.name.toUpperCase()}: "Pleasure doing business. Dispatch cleared."`, 'rgba(116,255,186,0.85)');
+              this._playChime(true);
+            }
+          ),
+          makeAction(
+            'Report Street Crime (+$150)',
+            'Provide a street tip on local gang activity for a civic reward (+$150 & +10 Respect).',
+            'REPORT +$150',
+            'rgba(60,242,255,0.6)',
+            () => {
+              this._awardCredits(150, 'VCPD Crime Tip');
+              const r = (window.__viceRespect || 0) + 10;
+              window.__viceRespect = r;
+              window.dispatchEvent(new CustomEvent('vice:respect-changed', { detail: { delta: 10, total: r } }));
+              this._showDialogue(`${cop.name.toUpperCase()}: "Good tip, citizen. Here's $150 from VCPD."`, 'rgba(60,242,255,0.85)');
+              this._playChime(true);
+            }
+          ),
+          makeAction(
+            'Initiate Standoff (+2★ Wanted)',
+            'Provoke the officer and trigger an immediate VCPD tactical pursuit.',
+            'STANDOFF +2★',
+            'rgba(255,75,75,0.75)',
+            () => {
+              window.dispatchEvent(new CustomEvent('vice:wanted-increase', { detail: { stars: 2, reason: 'Officer Standoff' } }));
+              this._showDialogue(`${cop.name.toUpperCase()}: "ALL UNITS! OFFICER NEEDS ASSISTANCE!"`, 'rgba(255,75,75,0.9)');
+              this._playChime(false);
+            }
+          )
+        );
+        body.appendChild(grid);
+      }
+    );
+  }
+
+  _openJobsModal() {
+    this._openModal(
+      'VICE CITY FREELANCE JOBS [J]',
+      'Accept Playable Jobs Across the City to Earn $ Credits',
+      '#ffd86b',
+      (body) => {
+        const list = document.createElement('div');
+        list.style.cssText = 'display:grid;gap:12px;';
+
+        for (const job of FREELANCE_JOBS) {
+          const card = document.createElement('div');
+          card.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px;border-radius:11px;background:rgba(255,255,255,0.04);border:1px solid ${job.accent};`;
+          card.innerHTML = `<div><strong style="font-size:15px;color:${job.accent};">${job.title}</strong><div style="font-size:12px;color:rgba(235,240,255,0.8);margin-top:4px;">${job.desc}</div><div style="font-size:11px;color:#74ffba;font-weight:700;margin-top:4px;">Payout: +$${job.reward} Credits</div></div>`;
+
+          const btn = document.createElement('button');
+          btn.textContent = 'START JOB';
+          btn.style.cssText = `cursor:pointer;white-space:nowrap;padding:10px 15px;border-radius:8px;border:1px solid ${job.accent};background:rgba(255,255,255,0.1);color:#fff;font:700 12px/1 system-ui,sans-serif;`;
+          btn.onclick = () => {
+            this._startJob(job);
+            this._closeModal();
+          };
+          card.appendChild(btn);
+          list.appendChild(card);
+        }
+        body.appendChild(list);
+      }
+    );
+  }
+
+  _startJob(job) {
+    this._activeJob = { job, stage: 'pickup' };
+    this._setWaypoint({
+      label: `${job.title}: ${job.pickup.label}`,
+      x: job.pickup.x,
+      y: job.pickup.y,
+      z: job.pickup.z,
+      isTask: true,
+      kind: 'job',
+      taskType: job.title,
+      reward: job.reward,
+    });
+    this._showDialogue(`JOB STARTED: ${job.title.toUpperCase()} — Head to ${job.pickup.label}`, 'rgba(255,216,107,0.85)');
+    this._playChime(false);
   }
 
   _refreshCreditsUI() {
@@ -462,6 +849,7 @@ export class NpcInteractionSystem {
     const span = tmpl.payoutMax - tmpl.payoutMin;
     const reward = Math.round((tmpl.payoutMin + Math.random() * span) / 25) * 25 + respectBonus;
 
+    this._activeJob = null;
     this._setWaypoint({
       label: target.label,
       x: target.x,
@@ -482,7 +870,7 @@ export class NpcInteractionSystem {
   }
 
   _awardCredits(amount, reason) {
-    this.credits += amount;
+    this.credits = Math.max(0, this.credits + amount);
     if (typeof this.onCreditsChange === 'function') {
       this.onCreditsChange(amount, this.credits);
     }
@@ -498,9 +886,67 @@ export class NpcInteractionSystem {
   }
 
   update(dt, elapsed, { playerPos = null, inVehicle = false } = {}) {
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
     this._playerPos = playerPos;
-    const npcs = this.crowdManager?.npcs || [];
 
+    // 1. Animate VCPD Beat Officers patrolling routes
+    let nearestCop = null;
+    let bestCopDist = 3.0;
+    for (const cop of this._beatOfficers) {
+      if (cop.paused > 0) {
+        cop.paused -= safeDt;
+        cop.actor.leftLeg.rotation.x *= 0.85;
+        cop.actor.rightLeg.rotation.x *= 0.85;
+        cop.actor.leftArmPivot.rotation.x *= 0.85;
+        cop.actor.rightArmPivot.rotation.x *= 0.85;
+      } else {
+        cop.t += cop.dir * safeDt * 0.08;
+        if (cop.t >= 1) { cop.t = 1; cop.dir = -1; }
+        if (cop.t <= 0) { cop.t = 0; cop.dir = 1; }
+        const cx = THREE.MathUtils.lerp(cop.x0, cop.x1, cop.t);
+        const cz = THREE.MathUtils.lerp(cop.z0, cop.z1, cop.t);
+        const yaw = Math.atan2((cop.x1 - cop.x0) * cop.dir, (cop.z1 - cop.z0) * cop.dir);
+        cop.actor.root.position.set(cx, cop.y, cz);
+        cop.actor.root.rotation.y = yaw;
+        const swing = Math.sin(safeElapsed * 5.2) * 0.42;
+        cop.actor.leftLeg.rotation.x = swing;
+        cop.actor.rightLeg.rotation.x = -swing;
+        cop.actor.leftArmPivot.rotation.x = -swing * 0.7;
+        cop.actor.rightArmPivot.rotation.x = swing * 0.7;
+      }
+
+      if (playerPos && !inVehicle) {
+        const d = Math.hypot(cop.actor.root.position.x - playerPos.x, cop.actor.root.position.z - playerPos.z);
+        if (d < bestCopDist && Math.abs(cop.actor.root.position.y - playerPos.y) < 2.2) {
+          bestCopDist = d;
+          nearestCop = cop;
+        }
+      }
+    }
+    this._nearestCop = nearestCop;
+
+    // 2. Animate Scheduled Living Workers
+    for (const w of this._scheduledWorkers) {
+      const t = safeElapsed + w.phase;
+      if (w.role === 'construction') {
+        w.actor.rightArmPivot.rotation.x = -0.9 + Math.sin(t * 7.5) * 0.55;
+      } else if (w.role === 'dockworker') {
+        w.actor.root.position.z = w.z + Math.sin(t * 0.9) * 3.2;
+        w.actor.root.rotation.y = Math.cos(t * 0.9) >= 0 ? 0 : Math.PI;
+        const leg = Math.sin(t * 5.0) * 0.38;
+        w.actor.leftLeg.rotation.x = leg;
+        w.actor.rightLeg.rotation.x = -leg;
+      } else if (w.role === 'paramedic') {
+        w.actor.head.rotation.y = Math.sin(t * 1.1) * 0.4;
+      } else if (w.role === 'vendor') {
+        w.actor.leftArmPivot.rotation.x = -0.5 + Math.sin(t * 2.5) * 0.25;
+        w.actor.rightArmPivot.rotation.x = -0.5 - Math.sin(t * 2.5) * 0.25;
+      }
+    }
+
+    // 3. Nearest Sidewalk Pedestrian for [H]/[T]
+    const npcs = this.crowdManager?.npcs || [];
     let nearest = null;
     let bestDist = 2.8;
 
@@ -520,16 +966,25 @@ export class NpcInteractionSystem {
 
     this._nearestNpc = nearest;
     if (this._promptEl) {
-      this._promptEl.style.opacity = nearest ? '1' : '0';
+      if (this._nearestCop) {
+        this._promptEl.textContent = `[E] ${this._nearestCop.name} (VCPD) · Bribe / Tip / Standoff · [J] Jobs`;
+        this._promptEl.style.opacity = '1';
+      } else if (nearest) {
+        this._promptEl.textContent = '[H] Ask Help · [T] Street Task · [J] Freelance Jobs';
+        this._promptEl.style.opacity = '1';
+      } else {
+        this._promptEl.style.opacity = '0';
+      }
     }
 
     if (this._dialogueTimer > 0) {
-      this._dialogueTimer -= dt;
+      this._dialogueTimer -= safeDt;
       if (this._dialogueTimer <= 0 && this._dialogueEl) {
         this._dialogueEl.style.opacity = '0';
       }
     }
 
+    // 4. Active GPS / Job / Task Waypoint Progression
     if (this._activeWaypoint && playerPos) {
       const wp = this._activeWaypoint;
       const dx = wp.x - playerPos.x;
@@ -537,13 +992,13 @@ export class NpcInteractionSystem {
       const dist = Math.hypot(dx, dz);
       const compass = this._getCompassDirection(dx, dz);
 
-      this._beaconRing.scale.setScalar(1.0 + Math.sin(elapsed * 4.0) * 0.12);
-      this._beaconBeam.rotation.y = elapsed * 0.8;
+      this._beaconRing.scale.setScalar(1.0 + Math.sin(safeElapsed * 4.0) * 0.12);
+      this._beaconBeam.rotation.y = safeElapsed * 0.8;
 
       if (this._bountyTargetMesh.visible) {
-        this._bountyTargetMesh.rotation.y = elapsed * 1.4;
+        this._bountyTargetMesh.rotation.y = safeElapsed * 1.4;
         const halo = this._bountyTargetMesh.children[2];
-        if (halo) halo.position.y = 2.25 + Math.sin(elapsed * 4.0) * 0.14;
+        if (halo) halo.position.y = 2.25 + Math.sin(safeElapsed * 4.0) * 0.14;
       }
 
       if (this._trackerEl) {
@@ -552,18 +1007,36 @@ export class NpcInteractionSystem {
           : `GPS · ${wp.label} (${Math.round(dist)}m ${compass})`;
       }
 
-      if (dist <= 3.6) {
-        if (wp.isTask) {
+      if (dist <= 3.8) {
+        if (this._activeJob && this._activeJob.stage === 'pickup') {
+          const job = this._activeJob.job;
+          this._activeJob.stage = 'dropoff';
+          this._setWaypoint({
+            label: `${job.title}: ${job.dropoff.label}`,
+            x: job.dropoff.x,
+            y: job.dropoff.y,
+            z: job.dropoff.z,
+            isTask: true,
+            kind: 'job',
+            taskType: job.title,
+            reward: job.reward,
+          });
+          this._showDialogue(`PICKUP COMPLETE — Proceed to ${job.dropoff.label} for +$${job.reward}!`, 'rgba(60,242,255,0.88)');
+          this._playChime(false);
+        } else if (wp.isTask) {
           this._awardCredits(wp.reward, wp.taskType);
+          window.dispatchEvent(new CustomEvent('vice:job-completed', { detail: { type: wp.taskType, reward: wp.reward } }));
           const msg = wp.kind === 'bounty'
             ? `BOUNTY NEUTRALIZED · +$${wp.reward} $ CREDITS`
             : `${wp.taskType.toUpperCase()} COMPLETE · +$${wp.reward} $ CREDITS`;
           this._showDialogue(msg, 'rgba(71,255,170,0.88)');
           this._playChime(true);
+          this._activeJob = null;
+          this._setWaypoint(null);
         } else {
           this._showDialogue(`ARRIVED AT ${wp.label.toUpperCase()}`, 'rgba(60,242,255,0.75)');
+          this._setWaypoint(null);
         }
-        this._setWaypoint(null);
       }
     }
   }
@@ -573,6 +1046,7 @@ export class NpcInteractionSystem {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('vice:credits-changed', this._onCreditsExternal);
     }
+    this._closeModal();
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
     }

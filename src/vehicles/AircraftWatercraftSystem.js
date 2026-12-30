@@ -1,0 +1,785 @@
+import * as THREE from 'three';
+import { WORLD } from '../world/WorldLayout.js';
+
+const HELI_SPAWNS = [
+  { id: 'heli_downtown', label: 'Downtown Helipad', x: -112, y: 0.44, z: -104, yaw: 0.4, paint: '#1d2b3a', accent: '#3cf2ff' },
+  { id: 'heli_harbor', label: 'Vice Harbor Helipad', x: 96, y: 0.42, z: -192, yaw: -1.1, paint: '#2b1b3d', accent: '#ff4eb8' },
+  { id: 'heli_airstrip', label: 'Desert Airstrip', x: -198, y: 0.05, z: 142, yaw: 0.85, paint: '#2d382c', accent: '#ffd86b' },
+];
+
+const BOAT_SPAWNS = [
+  { id: 'boat_marina_a', label: 'Vice Harbor Slip A', x: 64, y: 0.0, z: -172, yaw: -Math.PI * 0.5, hull: '#f4f6fa', stripe: '#ff3b7f' },
+  { id: 'boat_marina_b', label: 'Vice Harbor Slip B', x: 64, y: 0.0, z: -210, yaw: -Math.PI * 0.5, hull: '#171c26', stripe: '#3cf2ff' },
+  { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 72, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
+];
+
+/**
+ * Flyable Helicopters & Drivable Speedboats for Vice City.
+ * - Helicopters spawn at Downtown Helipad, Vice Harbor, and Desert Airstrip
+ * - Speedboats spawn at Vice Harbor Marina and Vice Beach Offshore
+ * - [F] Board / Exit, [W/S] Collective / Throttle, [A/D] Yaw / Rudder,
+ *   [Arrow Keys] Pitch & Roll, [L] Helicopter Searchlight, plus buoyant water wakes & audio.
+ */
+export class AircraftWatercraftSystem {
+  constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
+    this.scene = scene;
+    this.obstacles = obstacles;
+    this.boxObstacles = boxObstacles;
+    this.groundSampler = groundSampler;
+
+    this.group = new THREE.Group();
+    this.group.name = 'AircraftAndWatercraft';
+    this.scene.add(this.group);
+
+    this.crafts = [];
+    this.activeCraft = null;
+    this.pilot = null;
+    this.speedKmh = 0;
+    this.altitude = 0;
+
+    this._wakeMesh = null;
+    this._wakeParticles = [];
+    this._wakeDummy = new THREE.Object3D();
+
+    this._audioCtx = null;
+    this._engineOsc = null;
+    this._engineGain = null;
+
+    this._hudEl = null;
+    this._promptEl = null;
+    this._nearestCraft = null;
+
+    this._tmpVec = new THREE.Vector3();
+    this._tmpFwd = new THREE.Vector3();
+    this._tmpRight = new THREE.Vector3();
+
+    this._spawnFleet();
+    this._buildWakePool();
+    this._buildHUD();
+
+    this._onKeyDown = (e) => {
+      if (e.repeat) return;
+      if (e.code === 'KeyL' && this.activeCraft?.kind === 'helicopter') {
+        this.toggleSearchlight();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
+  }
+
+  get isPiloting() {
+    return Boolean(this.activeCraft);
+  }
+
+  _sampleGround(x, z) {
+    if (this.groundSampler) {
+      const y = this.groundSampler(x, z);
+      if (Number.isFinite(y)) return y;
+    }
+    if (x >= -125 && x <= -99 && z >= -116 && z <= -92) return 0.44;
+    if (x >= 12 && x <= 56 && z >= -264 && z <= -132) return 0.28;
+    if (x >= -205 && x <= -159 && z >= -24 && z <= 24) return 0.16;
+    return 0.0;
+  }
+
+  _spawnFleet() {
+    for (const cfg of HELI_SPAWNS) {
+      const craft = this._createHelicopter(cfg);
+      this.group.add(craft.root);
+      this.crafts.push(craft);
+    }
+    for (const cfg of BOAT_SPAWNS) {
+      const craft = this._createSpeedboat(cfg);
+      this.group.add(craft.root);
+      this.crafts.push(craft);
+    }
+  }
+
+  _createHelicopter(cfg) {
+    const root = new THREE.Group();
+    root.name = `FlyableHeli_${cfg.id}`;
+    root.position.set(cfg.x, cfg.y + 1.25, cfg.z);
+    root.rotation.y = cfg.yaw;
+
+    const bodyGroup = new THREE.Group();
+    root.add(bodyGroup);
+
+    const paintMat = new THREE.MeshPhysicalMaterial({
+      color: cfg.paint,
+      roughness: 0.28,
+      metalness: 0.65,
+      clearcoat: 0.9,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: cfg.accent,
+      roughness: 0.3,
+      metalness: 0.4,
+      emissive: new THREE.Color(cfg.accent),
+      emissiveIntensity: 0.35,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#0e1d2b',
+      roughness: 0.05,
+      metalness: 0.2,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const darkMetal = new THREE.MeshStandardMaterial({ color: '#171a22', roughness: 0.45, metalness: 0.78 });
+
+    // Fuselage cabin
+    const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(1.05, 3.3, 8, 14), paintMat);
+    fuselage.rotation.x = Math.PI * 0.5;
+    fuselage.scale.set(1.02, 1.0, 1.12);
+    fuselage.castShadow = true;
+
+    const canopy = new THREE.Mesh(
+      new THREE.SphereGeometry(0.98, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      glassMat
+    );
+    canopy.position.set(0, 0.16, 1.25);
+    canopy.rotation.x = Math.PI * 0.34;
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.18, 2.5), accentMat);
+    stripe.position.set(0, -0.06, 0.1);
+
+    // Tail boom & vertical stabilizer
+    const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.38, 4.9, 10), paintMat);
+    tailBoom.rotation.x = Math.PI * 0.5;
+    tailBoom.position.set(0, 0.28, -3.7);
+    tailBoom.castShadow = true;
+
+    const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 0.72), accentMat);
+    tailFin.position.set(0, 0.78, -5.95);
+
+    // Landing skids
+    for (const sx of [-1.02, 1.02]) {
+      const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 3.9, 8), darkMetal);
+      skid.rotation.x = Math.PI * 0.5;
+      skid.position.set(sx, -1.2, 0.15);
+      skid.castShadow = true;
+      const strutF = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.85, 6), darkMetal);
+      strutF.position.set(sx * 0.82, -0.82, 1.1);
+      strutF.rotation.z = sx * 0.35;
+      const strutR = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.85, 6), darkMetal);
+      strutR.position.set(sx * 0.82, -0.82, -0.9);
+      strutR.rotation.z = sx * 0.35;
+      bodyGroup.add(skid, strutF, strutR);
+    }
+
+    // Mast & Main Rotor
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.55, 10), darkMetal);
+    mast.position.set(0, 1.25, 0);
+    const mainRotor = new THREE.Group();
+    mainRotor.position.set(0, 1.52, 0);
+    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.045, 0.28), darkMetal);
+    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 10.2), darkMetal);
+    mainRotor.add(blade1, blade2);
+
+    // Tail Rotor
+    const tailRotor = new THREE.Group();
+    tailRotor.position.set(0.2, 0.85, -6.05);
+    const t1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.55, 0.14), darkMetal);
+    const t2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 1.55), darkMetal);
+    tailRotor.add(t1, t2);
+
+    // Controllable Searchlight
+    const searchPivot = new THREE.Group();
+    searchPivot.position.set(0, -0.78, 1.65);
+    const searchLight = new THREE.SpotLight('#e6f4ff', 0, 110, Math.PI / 7, 0.45, 1.2);
+    searchLight.target.position.set(0, -28, 22);
+    const beamCone = new THREE.Mesh(
+      new THREE.ConeGeometry(6.8, 36, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: '#d8f0ff',
+        transparent: true,
+        opacity: 0.15,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      })
+    );
+    beamCone.position.set(0, -14, 11);
+    beamCone.rotation.x = -Math.PI * 0.35;
+    beamCone.visible = false;
+    searchPivot.add(searchLight, searchLight.target, beamCone);
+
+    bodyGroup.add(fuselage, canopy, stripe, tailBoom, tailFin, mast, mainRotor, tailRotor, searchPivot);
+
+    // Helipad marker ring at spawn
+    const padRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.2, 4.7, 32),
+      new THREE.MeshBasicMaterial({ color: cfg.accent, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+    );
+    padRing.rotation.x = -Math.PI / 2;
+    padRing.position.set(cfg.x, cfg.y + 0.04, cfg.z);
+    this.group.add(padRing);
+
+    return {
+      id: cfg.id,
+      label: cfg.label,
+      kind: 'helicopter',
+      root,
+      bodyGroup,
+      mainRotor,
+      tailRotor,
+      searchLight,
+      beamCone,
+      searchlightOn: false,
+      yaw: cfg.yaw,
+      vel: new THREE.Vector3(),
+      rotorSpeed: 1.5,
+      pitch: 0,
+      roll: 0,
+      restY: cfg.y + 1.25,
+      seatOffset: new THREE.Vector3(-0.34, -0.38, 0.55),
+      passengerOffset: new THREE.Vector3(0.34, -0.38, 0.55),
+    };
+  }
+
+  _createSpeedboat(cfg) {
+    const root = new THREE.Group();
+    root.name = `Speedboat_${cfg.id}`;
+    root.position.set(cfg.x, cfg.y + 0.25, cfg.z);
+    root.rotation.y = cfg.yaw;
+
+    const bodyGroup = new THREE.Group();
+    root.add(bodyGroup);
+
+    const hullMat = new THREE.MeshPhysicalMaterial({
+      color: cfg.hull,
+      roughness: 0.18,
+      metalness: 0.25,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: cfg.stripe,
+      roughness: 0.25,
+      emissive: new THREE.Color(cfg.stripe),
+      emissiveIntensity: 0.22,
+    });
+    const seatMat = new THREE.MeshStandardMaterial({ color: '#f2e8dc', roughness: 0.65 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#112638',
+      roughness: 0.06,
+      metalness: 0.2,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.68,
+    });
+    const motorMat = new THREE.MeshStandardMaterial({ color: '#1b1f29', roughness: 0.35, metalness: 0.8 });
+
+    // Main hull
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.82, 6.2), hullMat);
+    hull.position.set(0, 0.12, -0.3);
+    hull.castShadow = true;
+    hull.receiveShadow = true;
+
+    // Tapered bow cone
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(1.55, 2.5, 4), hullMat);
+    bow.rotation.y = Math.PI * 0.25;
+    bow.rotation.x = Math.PI * 0.5;
+    bow.scale.set(1.06, 1.0, 0.55);
+    bow.position.set(0, 0.18, 3.85);
+    bow.castShadow = true;
+
+    // Racing stripe
+    const deckStripe = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 6.8), stripeMat);
+    deckStripe.position.set(0, 0.55, 0.6);
+
+    // Wrap-around sport windshield
+    const shield = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.52, 0.14), glassMat);
+    shield.position.set(0, 0.78, 1.25);
+    shield.rotation.x = -0.58;
+
+    // Cockpit interior & seats
+    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.35, 2.9), new THREE.MeshStandardMaterial({ color: '#272c36', roughness: 0.8 }));
+    cockpit.position.set(0, 0.42, -0.35);
+    const helmSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.6, 0.55), seatMat);
+    helmSeat.position.set(-0.46, 0.68, -0.15);
+    const passSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.6, 0.55), seatMat);
+    passSeat.position.set(0.46, 0.68, -0.15);
+
+    // Twin Outboard Engines
+    for (const mx of [-0.48, 0.48]) {
+      const motor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.88, 0.56), motorMat);
+      motor.position.set(mx, 0.32, -3.55);
+      bodyGroup.add(motor);
+    }
+
+    bodyGroup.add(hull, bow, deckStripe, shield, cockpit, helmSeat, passSeat);
+
+    return {
+      id: cfg.id,
+      label: cfg.label,
+      kind: 'speedboat',
+      root,
+      bodyGroup,
+      yaw: cfg.yaw,
+      speed: 0,
+      vel: new THREE.Vector3(),
+      bobPhase: Math.random() * Math.PI * 2,
+      seatOffset: new THREE.Vector3(-0.46, 0.15, -0.15),
+      passengerOffset: new THREE.Vector3(0.46, 0.15, -0.15),
+    };
+  }
+
+  _buildWakePool() {
+    const count = 48;
+    const geo = new THREE.SphereGeometry(0.28, 7, 6);
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#e6f9ff',
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    this._wakeMesh = new THREE.InstancedMesh(geo, mat, count);
+    this._wakeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this._wakeMesh);
+
+    for (let i = 0; i < count; i++) {
+      this._wakeParticles.push({
+        pos: new THREE.Vector3(0, -50, 0),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1.0,
+      });
+    }
+    this._wakeCursor = 0;
+  }
+
+  _emitWake(worldPos, fwdVec, boatSpeed) {
+    if (!this._wakeMesh || Math.abs(boatSpeed) < 2.2) return;
+    const count = Math.abs(boatSpeed) > 12 ? 2 : 1;
+    for (let k = 0; k < count; k++) {
+      const p = this._wakeParticles[this._wakeCursor];
+      this._wakeCursor = (this._wakeCursor + 1) % this._wakeParticles.length;
+      const side = (Math.random() - 0.5) * 1.4;
+      p.pos.set(
+        worldPos.x - fwdVec.x * 3.4 + fwdVec.z * side,
+        0.08,
+        worldPos.z - fwdVec.z * 3.4 - fwdVec.x * side
+      );
+      p.vel.set(
+        fwdVec.z * (Math.random() - 0.5) * 3.2 - fwdVec.x * 1.4,
+        0.15 + Math.random() * 0.25,
+        -fwdVec.x * (Math.random() - 0.5) * 3.2 - fwdVec.z * 1.4
+      );
+      p.life = 0.85;
+      p.maxLife = 0.85;
+    }
+  }
+
+  _buildHUD() {
+    if (typeof document === 'undefined') return;
+    const hud = document.createElement('div');
+    hud.style.cssText = [
+      'position:fixed',
+      'left:22px',
+      'bottom:135px',
+      'padding:9px 15px',
+      'border-radius:10px',
+      'background:rgba(10,14,24,0.78)',
+      'backdrop-filter:blur(8px)',
+      'border:1px solid rgba(60,242,255,0.45)',
+      'color:#e8f7ff',
+      'font:700 12px/1.4 system-ui,-apple-system,sans-serif',
+      'letter-spacing:0.04em',
+      'pointer-events:none',
+      'opacity:0',
+      'transition:opacity 0.18s ease',
+      'z-index:1195',
+    ].join(';');
+    document.body.appendChild(hud);
+    this._hudEl = hud;
+
+    const prompt = document.createElement('div');
+    prompt.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'bottom:195px',
+      'transform:translateX(-50%)',
+      'padding:7px 15px',
+      'border-radius:999px',
+      'background:rgba(10,14,24,0.82)',
+      'backdrop-filter:blur(8px)',
+      'border:1px solid rgba(255,207,72,0.55)',
+      'color:#fff7dc',
+      'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
+      'pointer-events:none',
+      'opacity:0',
+      'transition:opacity 0.18s ease',
+      'z-index:1196',
+    ].join(';');
+    document.body.appendChild(prompt);
+    this._promptEl = prompt;
+  }
+
+  _ensureAudio() {
+    if (typeof window === 'undefined') return;
+    if (!this._audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        try {
+          this._audioCtx = new Ctx();
+        } catch {
+          return;
+        }
+      }
+    }
+    const ctx = this._audioCtx;
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
+    if (!this._engineOsc) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 42;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 280;
+      gain.gain.value = 0;
+      osc.connect(lp).connect(gain).connect(ctx.destination);
+      osc.start();
+      this._engineOsc = osc;
+      this._engineGain = gain;
+    }
+  }
+
+  toggleSearchlight() {
+    if (!this.activeCraft || this.activeCraft.kind !== 'helicopter') return false;
+    const h = this.activeCraft;
+    h.searchlightOn = !h.searchlightOn;
+    h.searchLight.intensity = h.searchlightOn ? 95 : 0;
+    h.beamCone.visible = h.searchlightOn;
+    return h.searchlightOn;
+  }
+
+  findNearestCraft(pos, maxDist = 5.5) {
+    if (!pos) return null;
+    let best = null;
+    let bestD2 = maxDist * maxDist;
+    for (const c of this.crafts) {
+      const cp = c.root.position;
+      const dx = cp.x - pos.x;
+      const dz = cp.z - pos.z;
+      const dy = Math.abs(cp.y - pos.y);
+      const d2 = dx * dx + dz * dz;
+      if (dy < 4.5 && d2 < bestD2) {
+        bestD2 = d2;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  enter(craft, pilot) {
+    if (!craft || this.activeCraft) return false;
+    this.activeCraft = craft;
+    this.pilot = pilot || null;
+    this._ensureAudio();
+    if (this._promptEl) this._promptEl.style.opacity = '0';
+    return true;
+  }
+
+  board(craft, pilot) {
+    return this.enter(craft, pilot);
+  }
+
+  exit() {
+    if (!this.activeCraft) return null;
+    const craft = this.activeCraft;
+    const pilot = this.pilot;
+
+    const cp = craft.root.position;
+    const groundY = this._sampleGround(cp.x, cp.z);
+
+    if (craft.kind === 'helicopter') {
+      // Safe auto-settle if exiting close to ground, or parachute-safe drop to groundY
+      if (cp.y - groundY < 4.5) {
+        cp.y = groundY + 1.25;
+        craft.vel.set(0, 0, 0);
+      }
+      craft.pitch = 0;
+      craft.roll = 0;
+    } else {
+      craft.speed = 0;
+    }
+
+    const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), craft.yaw);
+    let exitX = cp.x - right.x * 2.8;
+    let exitZ = cp.z - right.z * 2.8;
+    // If exiting a boat near shore/marina, place cleanly onto nearby land or shallow dock edge
+    if (craft.kind === 'speedboat' && exitX > 48 && exitZ > -130) {
+      exitX = Math.min(exitX, 44);
+    }
+    const exitY = this._sampleGround(exitX, exitZ);
+
+    this.activeCraft = null;
+    this.pilot = null;
+    this.speedKmh = 0;
+
+    if (this._engineGain && this._audioCtx) {
+      this._engineGain.gain.setTargetAtTime(0, this._audioCtx.currentTime, 0.08);
+    }
+    if (this._hudEl) this._hudEl.style.opacity = '0';
+
+    if (pilot?.pivot) {
+      pilot.pivot.visible = true;
+      pilot.pivot.position.set(exitX, exitY, exitZ);
+      pilot.pivot.rotation.set(0, craft.yaw, 0);
+    }
+
+    return { driver: pilot, pilot, exitPos: new THREE.Vector3(exitX, exitY, exitZ), craft };
+  }
+
+  getPosition(out = new THREE.Vector3()) {
+    if (this.activeCraft) {
+      return out.copy(this.activeCraft.root.position);
+    }
+    return out.set(0, 0, 0);
+  }
+
+  getForward(out = new THREE.Vector3()) {
+    if (this.activeCraft) {
+      return out.set(Math.sin(this.activeCraft.yaw), 0, Math.cos(this.activeCraft.yaw)).normalize();
+    }
+    return out.set(0, 0, 1);
+  }
+
+  getYaw() {
+    return this.activeCraft ? this.activeCraft.yaw : 0;
+  }
+
+  _syncPilotSeat(craft) {
+    if (!this.pilot?.pivot) return;
+    const seatWorld = this._tmpVec.copy(craft.seatOffset);
+    craft.bodyGroup.localToWorld(seatWorld);
+    this.pilot.pivot.position.copy(seatWorld);
+    this.pilot.pivot.rotation.set(0, craft.yaw, 0);
+    this.pilot.yaw = craft.yaw;
+  }
+
+  update(dt, elapsed, { input = null, playerPos = null, inVehicle = false } = {}) {
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    const minX = (WORLD?.bounds?.minX ?? -260) + 4;
+    const maxX = Math.max(WORLD?.bounds?.maxX ?? 180, 180);
+    const minZ = (WORLD?.bounds?.minZ ?? -260) + 4;
+    const maxZ = (WORLD?.bounds?.maxZ ?? 260) - 4;
+
+    // Proximity prompt when on foot
+    if (!this.activeCraft && !inVehicle && playerPos) {
+      const near = this.findNearestCraft(playerPos, 5.2);
+      this._nearestCraft = near;
+      if (this._promptEl) {
+        if (near) {
+          this._promptEl.textContent = near.kind === 'helicopter'
+            ? `[F] Fly ${near.label} · Helicopter (W/S Lift · Arrows Pitch/Roll · L Light)`
+            : `[F] Pilot ${near.label} · Speedboat (W/S Throttle · A/D Rudder)`;
+          this._promptEl.style.opacity = '1';
+        } else {
+          this._promptEl.style.opacity = '0';
+        }
+      }
+    } else if (this._promptEl) {
+      this._nearestCraft = null;
+      this._promptEl.style.opacity = '0';
+    }
+
+    // Update all crafts
+    for (const c of this.crafts) {
+      const isActive = c === this.activeCraft;
+
+      if (c.kind === 'helicopter') {
+        const targetRotor = isActive ? 26.0 : (c.root.position.y > c.restY + 0.5 ? 16.0 : 1.2);
+        c.rotorSpeed = THREE.MathUtils.lerp(c.rotorSpeed, targetRotor, safeDt * 2.4);
+        c.mainRotor.rotation.y += safeDt * c.rotorSpeed;
+        c.tailRotor.rotation.x += safeDt * (c.rotorSpeed * 1.35);
+
+        if (isActive && input) {
+          const axes = input.getMoveAxes();
+          const collective = axes.forward; // W = +1 lift, S = -1 descend
+          const yawInput = -axes.right;    // A = +1 left yaw, D = -1 right yaw
+          const pitchIn = (input.isDown('ArrowUp') ? 1 : 0) - (input.isDown('ArrowDown') ? 1 : 0);
+          const rollIn = (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0);
+
+          c.yaw += yawInput * 1.75 * safeDt;
+          const targetPitch = pitchIn * 0.34;
+          const targetRoll = -rollIn * 0.32;
+          c.pitch = THREE.MathUtils.lerp(c.pitch, targetPitch, safeDt * 4.5);
+          c.roll = THREE.MathUtils.lerp(c.roll, targetRoll, safeDt * 4.5);
+
+          this._tmpFwd.set(Math.sin(c.yaw), 0, Math.cos(c.yaw));
+          this._tmpRight.set(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
+
+          // Vertical lift + gravity settle
+          if (collective > 0) {
+            c.vel.y += 24.0 * collective * safeDt;
+          } else if (collective < 0) {
+            c.vel.y += 20.0 * collective * safeDt;
+          } else {
+            // Hover assist damping
+            c.vel.y *= Math.exp(-3.5 * safeDt);
+          }
+
+          // Horizontal thrust from cyclic pitch/roll
+          const airThrust = 38.0;
+          c.vel.addScaledVector(this._tmpFwd, pitchIn * airThrust * safeDt);
+          c.vel.addScaledVector(this._tmpRight, rollIn * airThrust * 0.72 * safeDt);
+
+          // Air drag
+          c.vel.x *= Math.exp(-0.85 * safeDt);
+          c.vel.z *= Math.exp(-0.85 * safeDt);
+          c.vel.y = THREE.MathUtils.clamp(c.vel.y, -18, 22);
+
+          c.root.position.addScaledVector(c.vel, safeDt);
+          c.root.position.x = THREE.MathUtils.clamp(c.root.position.x, -1100, 1100);
+          c.root.position.z = THREE.MathUtils.clamp(c.root.position.z, -1100, 1100);
+          c.root.position.y = Math.min(185, c.root.position.y);
+
+          const groundY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
+          if (c.root.position.y <= groundY) {
+            c.root.position.y = groundY;
+            c.vel.y = Math.max(0, c.vel.y);
+            c.vel.x *= 0.92;
+            c.vel.z *= 0.92;
+          }
+
+          c.root.rotation.y = c.yaw;
+          c.bodyGroup.rotation.x = c.pitch;
+          c.bodyGroup.rotation.z = c.roll;
+
+          this.speedKmh = Math.round(Math.hypot(c.vel.x, c.vel.z) * 3.6);
+          this.altitude = Math.max(0, Math.round(c.root.position.y - groundY));
+          this._syncPilotSeat(c);
+        } else {
+          // Unpiloted helicopter gently settles to ground if airborne
+          const groundY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
+          if (c.root.position.y > groundY + 0.05) {
+            c.vel.y = Math.max(-8, c.vel.y - 6.5 * safeDt);
+            c.root.position.y = Math.max(groundY, c.root.position.y + c.vel.y * safeDt);
+          }
+          c.bodyGroup.rotation.x = THREE.MathUtils.lerp(c.bodyGroup.rotation.x, 0, safeDt * 4);
+          c.bodyGroup.rotation.z = THREE.MathUtils.lerp(c.bodyGroup.rotation.z, 0, safeDt * 4);
+        }
+      } else if (c.kind === 'speedboat') {
+        const waveY = Math.sin(elapsed * 2.4 + c.bobPhase) * 0.11;
+        const waveRoll = Math.sin(elapsed * 1.9 + c.bobPhase) * 0.035;
+
+        if (isActive && input) {
+          const axes = input.getMoveAxes();
+          const throttle = axes.forward;
+          const steer = -axes.right;
+          const arrowSteer = (input.isDown('ArrowLeft') ? 1 : 0) - (input.isDown('ArrowRight') ? 1 : 0);
+          const rudder = steer !== 0 ? steer : arrowSteer;
+
+          if (throttle > 0) {
+            c.speed = Math.min(34.0, c.speed + 22.0 * safeDt);
+          } else if (throttle < 0) {
+            c.speed = Math.max(-12.0, c.speed - 18.0 * safeDt);
+          } else {
+            c.speed *= Math.exp(-1.1 * safeDt);
+          }
+
+          const turnFactor = Math.min(1, 0.35 + Math.abs(c.speed) / 14);
+          c.yaw += rudder * 1.65 * turnFactor * safeDt;
+          this._tmpFwd.set(Math.sin(c.yaw), 0, Math.cos(c.yaw));
+
+          const nextX = c.root.position.x + this._tmpFwd.x * c.speed * safeDt;
+          const nextZ = c.root.position.z + this._tmpFwd.z * c.speed * safeDt;
+
+          // Keep speedboats in water / marina basin (east of x = 49 or north harbor basin z < -130)
+          const validWater = nextX >= 49 || (nextZ <= -135 && nextX >= 22);
+          if (validWater) {
+            c.root.position.x = THREE.MathUtils.clamp(nextX, 22, maxX + 180);
+            c.root.position.z = THREE.MathUtils.clamp(nextZ, minZ - 120, maxZ + 120);
+          } else {
+            c.speed *= 0.35;
+          }
+
+          const bowPlane = THREE.MathUtils.clamp(-c.speed * 0.0045, -0.14, 0.08);
+          c.root.position.y = 0.25 + waveY + Math.min(0.25, Math.abs(c.speed) * 0.007);
+          c.root.rotation.y = c.yaw;
+          c.bodyGroup.rotation.x = THREE.MathUtils.lerp(c.bodyGroup.rotation.x, bowPlane, safeDt * 6);
+          c.bodyGroup.rotation.z = THREE.MathUtils.lerp(c.bodyGroup.rotation.z, -rudder * 0.18 + waveRoll, safeDt * 6);
+
+          this._emitWake(c.root.position, this._tmpFwd, c.speed);
+          this.speedKmh = Math.round(Math.abs(c.speed) * 3.6);
+          this.altitude = 0;
+          this._syncPilotSeat(c);
+        } else {
+          c.speed *= Math.exp(-1.8 * safeDt);
+          c.root.position.y = 0.25 + waveY;
+          c.bodyGroup.rotation.z = waveRoll;
+          c.bodyGroup.rotation.x = THREE.MathUtils.lerp(c.bodyGroup.rotation.x, 0, safeDt * 4);
+        }
+      }
+    }
+
+    // Update water wake particles
+    if (this._wakeMesh) {
+      for (let i = 0; i < this._wakeParticles.length; i++) {
+        const p = this._wakeParticles[i];
+        if (p.life > 0) {
+          p.life -= safeDt;
+          p.pos.addScaledVector(p.vel, safeDt);
+          p.pos.y = Math.max(0.05, p.pos.y - 0.3 * safeDt);
+          const norm = Math.max(0, p.life / p.maxLife);
+          this._wakeDummy.position.copy(p.pos);
+          this._wakeDummy.scale.setScalar(0.5 + (1 - norm) * 2.1);
+        } else {
+          this._wakeDummy.position.set(0, -50, 0);
+          this._wakeDummy.scale.setScalar(0.01);
+        }
+        this._wakeDummy.updateMatrix();
+        this._wakeMesh.setMatrixAt(i, this._wakeDummy.matrix);
+      }
+      this._wakeMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Update active HUD & engine audio
+    if (this.activeCraft) {
+      if (this._hudEl) {
+        if (this.activeCraft.kind === 'helicopter') {
+          this._hudEl.textContent = `HELI · ${this.speedKmh} KM/H · ALT ${this.altitude}M · [W/S] LIFT [ARROWS] FLY [L] LIGHT [F] EXIT`;
+        } else {
+          this._hudEl.textContent = `BOAT · ${this.speedKmh} KM/H · [W/S] THROTTLE [A/D] RUDDER [F] EXIT`;
+        }
+        this._hudEl.style.opacity = '1';
+      }
+      if (this._engineOsc && this._engineGain && this._audioCtx?.state === 'running') {
+        const now = this._audioCtx.currentTime;
+        const freq = this.activeCraft.kind === 'helicopter'
+          ? 34 + Math.min(40, this.speedKmh * 0.22)
+          : 55 + Math.min(110, this.speedKmh * 0.95);
+        this._engineOsc.frequency.setTargetAtTime(freq, now, 0.06);
+        this._engineGain.gain.setTargetAtTime(0.036, now, 0.08);
+      }
+    } else if (this._hudEl) {
+      this._hudEl.style.opacity = '0';
+    }
+  }
+
+  dispose() {
+    if (typeof window !== 'undefined' && this._onKeyDown) {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
+    this._engineOsc?.stop?.();
+    if (this._audioCtx && this._audioCtx.state !== 'closed') {
+      this._audioCtx.close().catch(() => {});
+    }
+    this._hudEl?.remove();
+    this._promptEl?.remove();
+    this.group.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m.dispose());
+      }
+    });
+    this.scene.remove(this.group);
+  }
+}

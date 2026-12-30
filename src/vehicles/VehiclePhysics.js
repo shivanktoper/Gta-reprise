@@ -148,9 +148,8 @@ function createBrushedAlloyMaterial(name, mesh) {
 
 /**
  * Drivable multi-model .glb vehicle backed by Cannon-es RaycastVehicle.
- * Supports Ferrari / supercar.glb AND hijacking/driving any of the 6 real CC0 .glb
- * fleet vehicles (parked or traffic) at 155+ KM/H with spinning wheels, working
- * headlights/brake lights, suspension bounce, and deep cockpit driver seating.
+ * Fixes high-speed flip torque via local CoM downforce (0,0,0), adds [R]/auto
+ * self-righting recovery, and supports hijacking any of the 6 CC0 fleet cars.
  */
 export class VehiclePhysics {
   constructor(scene, physicsWorld) {
@@ -174,13 +173,13 @@ export class VehiclePhysics {
     this.vehicle = null;
     this.wheelVisualMeshes = [];
     this._proceduralWheelPivots = [];
-    this._forwardSign = -1; // -1 for supercar.glb (-Z fwd), +1 when normalized +Z fwd
 
     this.state = 'on_foot';
     this.driver = null;
     this._driverBoneMap = null;
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
+    this._flippedTimer = 0;
 
     this.seatLocalPos = new THREE.Vector3(-0.37, -0.92, 0.16);
     this.steeringCenterLocal = new THREE.Vector3(-0.37, 0.22, -0.35);
@@ -199,14 +198,24 @@ export class VehiclePhysics {
     this._tmpVec3 = new THREE.Vector3();
     this._tmpDirCur = new THREE.Vector3();
     this._tmpDirDst = new THREE.Vector3();
-    this._tmpMat4 = new THREE.Matrix4();
+    this._downforceVec = new CANNON.Vec3(0, 0, 0);
+    this._zeroOffsetVec = new CANNON.Vec3(0, 0, 0);
+
+    this._onKeyDown = (e) => {
+      if (e.code === 'KeyR' && !e.repeat && (this.state === 'driving' || this.state === 'on_foot')) {
+        this.selfRight();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
   }
 
-  async load(url = '/assets/vehicles/supercar.glb') {
+  async load(url = '/models/cars/ferrari.glb') {
     this.currentModelUrl = url;
     const gltf = await loadVehicleGLB(url);
     const rawModel = gltf.scene.clone(true);
-    this._setupVisualModel(rawModel, { targetLength: 4.4 });
+    this._setupVisualModel(rawModel);
 
     const wheelNames = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'];
     this.wheelNodes = wheelNames.map((n) => this.carModel.getObjectByName(n)).filter(Boolean);
@@ -285,7 +294,7 @@ export class VehiclePhysics {
     return this;
   }
 
-  _setupVisualModel(model, { targetLength = 4.4 } = {}) {
+  _setupVisualModel(model) {
     this.carModel = model;
     this.carModel.name = 'SupercarMesh';
     this.bodyMaterial = null;
@@ -372,18 +381,30 @@ export class VehiclePhysics {
 
       obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
     });
-    void targetLength;
   }
 
   /**
-   * Swaps the player-controlled RaycastVehicle body to a hijacked CC0 or Ferrari .glb car
-   * seamlessly at the target vehicle's world transform, preserving full 155+ KM/H physics.
+   * Self-rights the vehicle if flipped on its side or roof (triggered by [R] or auto-recovery).
+   */
+  selfRight() {
+    if (!this.chassisBody) return false;
+    const yaw = this.getYaw();
+    this.chassisBody.position.y += 0.85;
+    this.chassisBody.quaternion.setFromEuler(0, yaw, 0);
+    this.chassisBody.angularVelocity.set(0, 0, 0);
+    this.chassisBody.velocity.y = Math.max(0, this.chassisBody.velocity.y);
+    this._flippedTimer = 0;
+    this.syncVisuals();
+    return true;
+  }
+
+  /**
+   * Swaps the player-controlled RaycastVehicle body to a hijacked CC0 or Ferrari .glb car.
    */
   async hijackVehicleModel(url, worldPos, worldYaw, driver) {
     if (!url || !this.chassisBody) return false;
 
     this.chassisBody.position.set(worldPos.x, Math.max(0.58, worldPos.y + 0.58), worldPos.z);
-    // Normalized traffic cars face +Z, whereas supercar.glb faces -Z -> rotate 180 deg when swapping
     const isSupercar = /supercar|ferrari/i.test(url);
     const bodyYaw = isSupercar ? worldYaw : worldYaw + Math.PI;
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
@@ -395,7 +416,6 @@ export class VehiclePhysics {
       const gltf = await loadVehicleGLB(url);
       const nextModel = gltf.scene.clone(true);
 
-      // Remove old chassis model & wheel visuals
       if (this.carModel) this.root.remove(this.carModel);
       for (const wp of this.wheelVisualMeshes) {
         wp.visible = false;
@@ -418,12 +438,27 @@ export class VehiclePhysics {
       nextModel.position.y -= normBox.min.y + 0.48;
       nextModel.position.z -= center.z;
 
-      this._setupVisualModel(nextModel, { targetLength: 4.4 });
+      this._setupVisualModel(nextModel);
+
+      // Wrap swapped wheels in root-aligned pivots so spin never wobbles on rotated GLBs
+      const wheelCandidates = [];
       nextModel.traverse((o) => {
         if (/(wheel|tire|tyre)/i.test(o.name || '') && !/(wheel|tire|tyre)/i.test(o.parent?.name || '')) {
-          this._proceduralWheelPivots.push(o);
+          wheelCandidates.push(o);
         }
       });
+      nextModel.updateMatrixWorld(true);
+      const wBox = new THREE.Box3();
+      const wCenter = new THREE.Vector3();
+      for (const w of wheelCandidates) {
+        wBox.setFromObject(w);
+        wBox.getCenter(wCenter);
+        const pivot = new THREE.Group();
+        pivot.position.copy(wCenter);
+        this.root.add(pivot);
+        pivot.attach(w);
+        this._proceduralWheelPivots.push(pivot);
+      }
 
       this.root.add(nextModel);
     } else {
@@ -471,7 +506,7 @@ export class VehiclePhysics {
       mass: 1480,
       material: chassisMaterial,
       linearDamping: 0.01,
-      angularDamping: 0.14,
+      angularDamping: 0.16,
       allowSleep: false,
     });
     this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.38, 0.06));
@@ -505,7 +540,7 @@ export class VehiclePhysics {
         dampingRelaxation: 2.3,
         dampingCompression: 3.8,
         maxSuspensionForce: 140000,
-        rollInfluence: 0.05,
+        rollInfluence: 0.035,
         axleLocal: new CANNON.Vec3(1, 0, 0),
         maxSuspensionTravel: 0.28,
         customSlidingRotationalSpeed: -30,
@@ -806,7 +841,7 @@ export class VehiclePhysics {
       this.vehicle.wheelInfos.some((w) => w.raycastResult?.hasHit) ||
       (this.chassisBody.position.y < 1.25 && Math.abs(vel.y) < 1.5);
 
-    const topSpeedMs = 45.8; // ~165 KM/H top speed
+    const topSpeedMs = 45.8;
     const maxReverseMs = 18.0;
     let engineForce = 0;
     let brakeForce = 0;
@@ -888,7 +923,6 @@ export class VehiclePhysics {
 
     this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
 
-    // Spin wheels on swapped CC0 .glb cars
     if (this._proceduralWheelPivots.length > 0) {
       const spin = (forwardSpeed * safeDt) / 0.35;
       for (const w of this._proceduralWheelPivots) {
@@ -896,11 +930,10 @@ export class VehiclePhysics {
       }
     }
 
+    // Apply aerodynamic downforce strictly at local CoM (0, 0, 0) to eliminate flip torque!
     if (Math.abs(forwardSpeed) > 12) {
-      this.chassisBody.applyForce(
-        new CANNON.Vec3(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0),
-        this.chassisBody.position
-      );
+      this._downforceVec.set(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0);
+      this.chassisBody.applyForce(this._downforceVec, this._zeroOffsetVec);
     }
 
     if (this.isReversing) {
@@ -919,9 +952,18 @@ export class VehiclePhysics {
       this.gear = '5';
     }
 
+    // Auto self-righting recovery if car rolls onto side or roof
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.root.quaternion);
     if (up.y < 0.75) {
-      this.chassisBody.angularVelocity.scale(0.9, this.chassisBody.angularVelocity);
+      this.chassisBody.angularVelocity.scale(0.88, this.chassisBody.angularVelocity);
+    }
+    if (up.y < 0.25 && Math.hypot(vel.x, vel.z) < 3.5) {
+      this._flippedTimer += safeDt;
+      if (this._flippedTimer >= 1.2) {
+        this.selfRight();
+      }
+    } else {
+      this._flippedTimer = 0;
     }
 
     if (this.taillightLensMat) {
@@ -983,6 +1025,9 @@ export class VehiclePhysics {
   }
 
   dispose() {
+    if (typeof window !== 'undefined' && this._onKeyDown) {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
     this.scene.remove(this.root);
     for (const wp of this.wheelVisualMeshes) this.scene.remove(wp);
     if (this.vehicle) this.vehicle.removeFromWorld(this.physicsWorld);

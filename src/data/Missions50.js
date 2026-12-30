@@ -9,7 +9,7 @@ export const STORY_ACTS = [
     act: 2,
     title: 'Act II · Concrete & Neon',
     region: 'DOWNTOWN VICE & LAUNDROMAT',
-    summary: 'Laundromat money-laundering runs, live billboard hacks, rooftop raids & highway escapes.',
+    summary: 'Laundromat money-laundering runs, live billboard hacks, movie premiere & highway escapes.',
   },
   {
     act: 3,
@@ -21,13 +21,13 @@ export const STORY_ACTS = [
     act: 4,
     title: 'Act IV · Redrock Run',
     region: 'MOUNT LEONIDA & REDROCK DESERT',
-    summary: 'Mountain canyon off-road chases, Route 66 convoy hits, airfield assaults & sniper overwatch.',
+    summary: 'Mountain canyon off-road chases, Route 66 convoy hits, airfield assaults & farewell.',
   },
   {
     act: 5,
     title: 'Act V · Grand Union Heist',
     region: 'STARLIGHT HILLS & NATIONAL BANK',
-    summary: 'Mansion infiltrations, multi-stage Vice City National Bank Vault Heist & 5-Star Chopper finale.',
+    summary: 'Mansion infiltrations, multi-stage National Bank Vault Heist & 3-Ending finale.',
   },
 ];
 
@@ -41,14 +41,14 @@ export const MISSIONS_50 = [
     weaponUnlock: 'Tactical Pistol',
     summary: 'Drive north along Ocean Drive to Vice Harbor Pier 2 and recover the encrypted ledger.',
     objectives: [
-      { type: 'waypoint', label: 'GO TO VICE HARBOR PIER 2', x: 118, z: -195, radius: 6.5 },
+      { type: 'waypoint', label: 'GO TO VICE HARBOR PIER 2', x: 56, z: -195, radius: 7.0 },
     ],
     introDialogue: [
-      { speaker: 'RAFAEL', text: "Marcus, the ledger's waiting on Pier 2. Grab the supercar and move before sunset clears." },
+      { speaker: 'RAFAEL', text: "Marcus, the ledger's waiting at Pier 2. Grab the supercar and move before sunset clears." },
       { speaker: 'MARCUS', text: 'Copy that. Heading north up Ocean Drive now.' },
     ],
     outroDialogue: [
-      { speaker: 'MARCUS', text: 'Ledger secured. Unlocking Tactical Pistol in the trunk.' },
+      { speaker: 'MARCUS', text: 'Ledger secured. Unlocking 9mm Tactical Pistol in the trunk.' },
     ],
   },
   {
@@ -57,7 +57,7 @@ export const MISSIONS_50 = [
     summary: 'Beat the 75s clock through Ocean Drive to deliver the ledger at Downtown Plaza fountain.',
     objectives: [
       { type: 'waypoint', label: 'HIT BOARDWALK CHECKPOINT', x: 24, z: -65, radius: 7.0 },
-      { type: 'waypoint', label: 'REACH DOWNTOWN FOUNTAIN', x: -170, z: 0, radius: 6.5 },
+      { type: 'waypoint', label: 'REACH DOWNTOWN FOUNTAIN', x: -170, z: 0, radius: 7.0 },
     ],
     introDialogue: [
       { speaker: 'LUCIA', text: "We've got 75 seconds before the Plaza buyers walk! Floor it!" },
@@ -84,10 +84,10 @@ export const MISSIONS_50 = [
   {
     id: 4, act: 1, code: 'M04', title: 'Ocean Diner Rush',
     region: 'OCEAN DRIVE', type: 'race', reward: 1200, wantedLevel: 0, timeLimit: 65,
-    summary: 'Run hot courier packages between Ocean Diner and the South Beach Lifeguard Towers.',
+    summary: 'Run hot courier packages between Ocean Diner and the South Beach Lifeguard Promenade.',
     objectives: [
       { type: 'waypoint', label: 'PICK UP PACKAGE AT DINER', x: -18, z: -48, radius: 6.5 },
-      { type: 'waypoint', label: 'DELIVER TO SOUTH LIFEGUARD', x: 52, z: 115, radius: 7.0 },
+      { type: 'waypoint', label: 'DELIVER TO SOUTH BEACH TOWER', x: 34, z: 115, radius: 7.0 },
     ],
     introDialogue: [
       { speaker: 'ELENA', text: 'Package is warm behind the Ocean Diner counter. Get it south fast.' },
@@ -131,9 +131,9 @@ export const MISSIONS_50 = [
   {
     id: 7, act: 1, code: 'M07', title: 'Lifeguard Tower Recon',
     region: 'OCEAN DRIVE', type: 'phone', reward: 1300, wantedLevel: 0, timeLimit: null,
-    summary: 'Check the beach towers, then call Rafael on your phone ([P]) to confirm the drop.',
+    summary: 'Check the beach promenade tower, then call Rafael on your phone ([P]) to confirm the drop.',
     objectives: [
-      { type: 'waypoint', label: 'INSPECT CENTRAL BEACH TOWER', x: 56, z: 18, radius: 7.0 },
+      { type: 'waypoint', label: 'INSPECT CENTRAL BEACH TOWER', x: 34, z: 18, radius: 7.0 },
       { type: 'phone', label: 'CALL RAFAEL ON PHONE [P]', contactId: 'rafael' },
     ],
     introDialogue: [
@@ -146,7 +146,7 @@ export const MISSIONS_50 = [
   {
     id: 8, act: 1, code: 'M08', title: 'Tequila Bar Ambush',
     region: 'OCEAN DRIVE', type: 'combat', reward: 1650, wantedLevel: 2, timeLimit: null,
-    weaponUnlock: 'Micro SMG',
+    weaponUnlock: 'Carbine Rifle',
     summary: 'Defend the Ocean Drive patio against four armed cartel hitmen.',
     objectives: [
       { type: 'combat', label: 'NEUTRALIZE PATIO HITMEN', x: -16, z: -18, count: 4 },
@@ -155,7 +155,7 @@ export const MISSIONS_50 = [
       { speaker: 'LUCIA', text: 'Four shooters just rolled up outside the cafe! Stay sharp!' },
     ],
     outroDialogue: [
-      { speaker: 'LUCIA', text: 'Picked up a Micro SMG off their lieutenant. Nice upgrade.' },
+      { speaker: 'LUCIA', text: 'Picked up a Carbine Rifle off their lieutenant. Nice upgrade.' },
     ],
   },
   {
@@ -191,7 +191,7 @@ export const MISSIONS_50 = [
   },
 
   // =========================================================================
-  // ACT II (11–20): DOWNTOWN VICE & LAUNDROMAT / BILLBOARD
+  // ACT II (11–20): DOWNTOWN VICE & LAUNDROMAT / MOVIE PREMIERE
   // =========================================================================
   {
     id: 11, act: 2, code: 'M11', title: 'Clean Cycles',
@@ -253,19 +253,20 @@ export const MISSIONS_50 = [
     ],
   },
   {
-    id: 15, act: 2, code: 'M15', title: 'Downtown Gridlock Dash',
-    region: 'DOWNTOWN VICE', type: 'race', reward: 2500, wantedLevel: 0, timeLimit: 70,
-    summary: 'Thread through Downtown intersections across 3 rapid checkpoints in 70 seconds.',
+    id: 15, act: 2, code: 'M15', title: 'Movie Premiere Red-Carpet',
+    region: 'DOWNTOWN VICE', type: 'race', reward: 2800, wantedLevel: 0, timeLimit: 75,
+    cutscene: 'movie_premiere',
+    summary: 'Arrive in style across Downtown boulevards to steal the spotlight at the Plaza Movie Premiere.',
     objectives: [
       { type: 'waypoint', label: 'NORTH AVENUE GATE', x: -150, z: -140, radius: 8.0 },
-      { type: 'waypoint', label: 'PLAZA ROTARY', x: -182, z: 0, radius: 8.0 },
-      { type: 'waypoint', label: 'SOUTH BOULEVARD FINISH', x: -150, z: 136, radius: 8.0 },
+      { type: 'waypoint', label: 'PLAZA RED CARPET', x: -182, z: 0, radius: 8.0 },
+      { type: 'waypoint', label: 'VIP VALET DROP', x: -150, z: 136, radius: 8.0 },
     ],
     introDialogue: [
-      { speaker: 'ELENA', text: 'Show Downtown traffic how a real Miami coupe handles tight corners!' },
+      { speaker: 'ELENA', text: 'The Downtown premiere starts in 75 seconds! Pull up to the velvet ropes!' },
     ],
     outroDialogue: [
-      { speaker: 'ELENA', text: 'Record split time on the Downtown loop!' },
+      { speaker: 'ELENA', text: 'Every camera in Vice City locked onto your ride!' },
     ],
   },
   {
@@ -330,7 +331,21 @@ export const MISSIONS_50 = [
     id: 20, act: 2, code: 'M20', title: 'Act II Finale: Blackout Protocol',
     region: 'DOWNTOWN VICE', type: 'combat', reward: 4000, wantedLevel: 3, timeLimit: null,
     weaponUnlock: 'Carbine Rifle',
-    summary: 'Destroy the Downtown Data Core guards and extract with the harbor shipping manifests.',
+    moralChoice: {
+      id: 'm20_datacore',
+      title: 'Apex Whistleblower Dilemma',
+      prompt: 'You captured the Apex Holdings data core along with the innocent analyst’s home address. How do you handle the witness?',
+      optionA: {
+        label: 'SPARE THE ANALYST & ERASE HIS NAME',
+        desc: 'Keep the crew’s code clean. Lucia & Rafael respect your restraint.',
+      },
+      optionB: {
+        label: 'BURN THE SERVER & SILENCE ALL WITNESSES',
+        desc: 'Leave zero loose ends and seize an extra $2,500 blackmail stash.',
+        bonusCredits: 2500,
+      },
+    },
+    summary: 'Destroy the Downtown Data Core guards and decide the fate of the Apex witness.',
     objectives: [
       { type: 'combat', label: 'CLEAR DATA CORE DEFENDERS', x: -176, z: -26, count: 5 },
       { type: 'escape', label: 'LOSE VCPD RESPONSE' },
@@ -339,22 +354,22 @@ export const MISSIONS_50 = [
       { speaker: 'RAFAEL', text: 'Crack the Data Core guards and grab the Vice Harbor manifests!' },
     ],
     outroDialogue: [
-      { speaker: 'MARCUS', text: 'Manifests secured and Carbine Rifle unlocked. Next stop: Vice Harbor!' },
+      { speaker: 'MARCUS', text: 'Manifests secured! Next stop: Vice Harbor!' },
     ],
   },
 
   // =========================================================================
-  // ACT III (21–30): VICE HARBOR & MARINA
+  // ACT III (21–30): VICE HARBOR & MARINA (FIXED SOLID PIER/QUAY WAYPOINTS)
   // =========================================================================
   {
     id: 21, act: 3, code: 'M21', title: 'Dockside Rendezvous',
     region: 'VICE HARBOR', type: 'waypoint', reward: 3100, wantedLevel: 0, timeLimit: null,
-    summary: 'Infiltrate Vice Harbor Pier 4 to inspect the incoming smuggling freighter.',
+    summary: 'Infiltrate Vice Harbor Pier 4 entrance to inspect the incoming smuggling freighter.',
     objectives: [
-      { type: 'waypoint', label: 'INFILTRATE PIER 4', x: 118, z: -249, radius: 7.0 },
+      { type: 'waypoint', label: 'INFILTRATE PIER 4 QUAY', x: 56, z: -249, radius: 7.5 },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'The manifests point straight to Pier 4. Keep your eyes peeled along the marina.' },
+      { speaker: 'LUCIA', text: 'The manifests point straight to Pier 4. Keep your eyes peeled along the marina quay.' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Container #44 is loaded with military hardware.' },
@@ -363,12 +378,12 @@ export const MISSIONS_50 = [
   {
     id: 22, act: 3, code: 'M22', title: 'Yacht Club Breach',
     region: 'VICE HARBOR', type: 'combat', reward: 3400, wantedLevel: 2, timeLimit: null,
-    summary: 'Fight past mercenaries guarding the billionaire superyacht docked at Pier 1.',
+    summary: 'Fight past mercenaries guarding the billionaire yacht club promenade at Pier 1.',
     objectives: [
-      { type: 'combat', label: 'ELIMINATE YACHT MERCENARIES', x: 122, z: -168, count: 5 },
+      { type: 'combat', label: 'ELIMINATE YACHT CLUB MERCENARIES', x: 42, z: -168, count: 5 },
     ],
     introDialogue: [
-      { speaker: 'MARCUS', text: 'Mercs are sweeping the yacht gangway. Dropping the hammer!' },
+      { speaker: 'MARCUS', text: 'Mercs are sweeping the yacht club promenade. Dropping the hammer!' },
     ],
     outroDialogue: [
       { speaker: 'MARCUS', text: 'Yacht safe cracked. Ledger keys retrieved.' },
@@ -377,11 +392,11 @@ export const MISSIONS_50 = [
   {
     id: 23, act: 3, code: 'M23', title: 'Harbor Run',
     region: 'VICE HARBOR', type: 'race', reward: 3500, wantedLevel: 1, timeLimit: 68,
-    summary: 'Speed smugglers’ crates along the Marina seawall in under 68 seconds.',
+    summary: 'Speed smugglers’ crates along the solid Marina boardwalk in under 68 seconds.',
     objectives: [
-      { type: 'waypoint', label: 'PIER 1 TURNAROUND', x: 84, z: -168, radius: 7.5 },
-      { type: 'waypoint', label: 'PIER 3 WAREHOUSE', x: 116, z: -222, radius: 7.5 },
-      { type: 'waypoint', label: 'NORTH HARBOR GATE', x: 42, z: -210, radius: 8.0 },
+      { type: 'waypoint', label: 'PIER 1 TURNAROUND', x: 52, z: -168, radius: 7.5 },
+      { type: 'waypoint', label: 'PIER 3 WAREHOUSE', x: 52, z: -222, radius: 7.5 },
+      { type: 'waypoint', label: 'NORTH HARBOR GATE', x: 34, z: -210, radius: 8.0 },
     ],
     introDialogue: [
       { speaker: 'ELENA', text: 'Coast Guard cutters sweep the bay in 68 seconds — move the crates now!' },
@@ -393,13 +408,13 @@ export const MISSIONS_50 = [
   {
     id: 24, act: 3, code: 'M24', title: 'Hijack the Harbor Rig',
     region: 'VICE HARBOR', type: 'hijack', reward: 3700, wantedLevel: 2, timeLimit: null,
-    summary: 'Commandeer the cartel transport vehicle at Pier 2 and bring it inland.',
+    summary: 'Commandeer the cartel transport vehicle at Pier 2 Quay and bring it inland.',
     objectives: [
-      { type: 'hijack', label: 'COMMANDER PIER 2 TRANSPORT', x: 96, z: -195, radius: 7.0 },
+      { type: 'hijack', label: 'COMMANDEER PIER 2 TRANSPORT', x: 56, z: -195, radius: 7.5 },
       { type: 'waypoint', label: 'DELIVER TO INLAND DEPOT', x: -64, z: -165, radius: 8.0 },
     ],
     introDialogue: [
-      { speaker: 'DEX', text: 'Grab that cartel rig off Pier 2 before they offload the crates!' },
+      { speaker: 'DEX', text: 'Grab that cartel rig off Pier 2 Quay before they offload the crates!' },
     ],
     outroDialogue: [
       { speaker: 'DEX', text: 'Whole shipment is ours!' },
@@ -408,13 +423,13 @@ export const MISSIONS_50 = [
   {
     id: 25, act: 3, code: 'M25', title: 'Coastline S.O.S.',
     region: 'VICE HARBOR', type: 'phone', reward: 3200, wantedLevel: 1, timeLimit: null,
-    summary: 'Reach the Marina lighthouse dock and call Lucia ([P]) to coordinate the harbor trap.',
+    summary: 'Reach the Marina lighthouse seawall and call Lucia ([P]) to coordinate the harbor trap.',
     objectives: [
-      { type: 'waypoint', label: 'REACH HARBOR LIGHTHOUSE', x: 138, z: -238, radius: 7.5 },
+      { type: 'waypoint', label: 'REACH HARBOR LIGHTHOUSE SEAWALL', x: 44, z: -236, radius: 7.5 },
       { type: 'phone', label: 'CALL LUCIA ON PHONE [P]', contactId: 'lucia' },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'Get to the harbor edge and ping me on your phone [P] when the convoy enters the channel.' },
+      { speaker: 'LUCIA', text: 'Get to the harbor seawall and ping me on your phone [P] when the convoy enters the channel.' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Trap sprung. Their boats are boxed in.' },
@@ -423,9 +438,9 @@ export const MISSIONS_50 = [
   {
     id: 26, act: 3, code: 'M26', title: 'Warehouse Crossfire',
     region: 'VICE HARBOR', type: 'combat', reward: 3900, wantedLevel: 3, timeLimit: null,
-    summary: 'Survive a 6-gunman warehouse ambush at the Vice Harbor cargo terminal.',
+    summary: 'Survive a 6-gunman warehouse ambush at the Vice Harbor inland cargo terminal.',
     objectives: [
-      { type: 'combat', label: 'CLEAR CARGO TERMINAL', x: 64, z: -206, count: 6 },
+      { type: 'combat', label: 'CLEAR CARGO TERMINAL', x: 38, z: -206, count: 6 },
     ],
     introDialogue: [
       { speaker: 'MARCUS', text: 'Walked right into a warehouse crossfire — taking cover and returning fire!' },
@@ -454,8 +469,8 @@ export const MISSIONS_50 = [
     region: 'VICE HARBOR', type: 'race', reward: 4200, wantedLevel: 0, timeLimit: 72,
     summary: 'Burn rubber across the Marina boardwalk and inland expressway in 72 seconds.',
     objectives: [
-      { type: 'waypoint', label: 'MARINA ENTRANCE', x: 56, z: -162, radius: 8.0 },
-      { type: 'waypoint', label: 'PIER 4 LOOP', x: 122, z: -249, radius: 8.0 },
+      { type: 'waypoint', label: 'MARINA ENTRANCE', x: 44, z: -162, radius: 8.0 },
+      { type: 'waypoint', label: 'PIER 4 QUAY LOOP', x: 56, z: -249, radius: 8.0 },
       { type: 'waypoint', label: 'WEST EXPRESSWAY', x: -120, z: -152, radius: 8.0 },
     ],
     introDialogue: [
@@ -469,12 +484,12 @@ export const MISSIONS_50 = [
     id: 29, act: 3, code: 'M29', title: 'Smuggler Kingpin',
     region: 'VICE HARBOR', type: 'combat', reward: 4600, wantedLevel: 3, timeLimit: null,
     weaponUnlock: 'Heavy Combat Shotgun',
-    summary: 'Take down the Harbor cartel boss and his elite dockside guard.',
+    summary: 'Take down the Harbor cartel boss and his elite dockside guard on the Pier 2 apron.',
     objectives: [
-      { type: 'combat', label: 'ELIMINATE CARTEL BOSS SQUAD', x: 108, z: -195, count: 6 },
+      { type: 'combat', label: 'ELIMINATE CARTEL BOSS SQUAD', x: 44, z: -195, count: 6 },
     ],
     introDialogue: [
-      { speaker: 'RAFAEL', text: 'The Smuggler Kingpin is personally inspecting Pier 2. End his operation!' },
+      { speaker: 'RAFAEL', text: 'The Smuggler Kingpin is personally inspecting Pier 2 Plaza. End his operation!' },
     ],
     outroDialogue: [
       { speaker: 'MARCUS', text: 'Harbor belongs to us now. Desert convoy coordinates recovered!' },
@@ -483,9 +498,9 @@ export const MISSIONS_50 = [
   {
     id: 30, act: 3, code: 'M30', title: 'Act III Finale: Tide Turner',
     region: 'VICE HARBOR', type: 'hijack', reward: 5500, wantedLevel: 3, timeLimit: 90,
-    summary: 'Hijack the cartel boss getaway coupe and race north toward Mount Leonida.',
+    summary: 'Hijack the cartel boss getaway coupe and race northwest toward Mount Leonida.',
     objectives: [
-      { type: 'hijack', label: 'STEAL KINGPIN COUPE', x: 112, z: -222, radius: 7.0 },
+      { type: 'hijack', label: 'STEAL KINGPIN COUPE', x: 56, z: -222, radius: 7.5 },
       { type: 'waypoint', label: 'ESCAPE TO NORTH CANYON ROAD', x: -185, z: -235, radius: 9.0 },
     ],
     introDialogue: [
@@ -534,7 +549,7 @@ export const MISSIONS_50 = [
     weaponUnlock: 'Heavy Sniper',
     summary: 'Storm the desert airstrip and neutralize 6 cartel pilots & gunmen.',
     objectives: [
-      { type: 'combat', label: 'CLEAR DESERT AIRFIELD', x: -248, z: -210, count: 6 },
+      { type: 'combat', label: 'CLEAR DESERT AIRFIELD', x: -244, z: -210, count: 6 },
     ],
     introDialogue: [
       { speaker: 'MARCUS', text: 'Airstrip is crawling with gunmen. Push down the runway!' },
@@ -636,7 +651,22 @@ export const MISSIONS_50 = [
   {
     id: 40, act: 4, code: 'M40', title: 'Act IV Finale: Redrock Reckoning',
     region: 'MOUNT LEONIDA', type: 'combat', reward: 7500, wantedLevel: 3, timeLimit: null,
-    summary: 'Defeat the cartel commander’s convoy escort and escape to Starlight Hills.',
+    cutscene: 'friends_farewell',
+    moralChoice: {
+      id: 'm40_reckoning',
+      title: 'The Cartel Surrender',
+      prompt: 'The wounded cartel lieutenant offers to hand over Starlight Hills codes if you let him walk away alive.',
+      optionA: {
+        label: 'ACCEPT THE TRUCE & HONOR THE DEAL',
+        desc: 'Keep your word, get the codes cleanly, and bid Rafael a peaceful farewell.',
+      },
+      optionB: {
+        label: 'EXECUTE THE LIEUTENANT & SEIZE EVERYTHING',
+        desc: 'Take the codes by force and claim $5,000 from his war chest.',
+        bonusCredits: 5000,
+      },
+    },
+    summary: 'Defeat the cartel commander’s convoy escort and share a farewell before Starlight Hills.',
     objectives: [
       { type: 'combat', label: 'DESTROY COMMANDER ESCORT', x: -232, z: -198, count: 7 },
       { type: 'waypoint', label: 'RETREAT TO STARLIGHT HILLS', x: -185, z: 165, radius: 9.0 },
@@ -650,7 +680,7 @@ export const MISSIONS_50 = [
   },
 
   // =========================================================================
-  // ACT V (41–50): STARLIGHT HILLS & THE GRAND UNION BANK HEIST
+  // ACT V (41–50): STARLIGHT HILLS & THE GRAND UNION BANK HEIST (3 ENDINGS)
   // =========================================================================
   {
     id: 41, act: 5, code: 'M41', title: 'Starlight Mansion Gate',
@@ -759,7 +789,20 @@ export const MISSIONS_50 = [
   {
     id: 48, act: 5, code: 'M48', title: 'Grand Union: SWAT Breakout',
     region: 'DOWNTOWN VICE', type: 'combat', reward: 10000, wantedLevel: 5, timeLimit: null,
-    summary: 'Heist Part 3: Fight through 8 VCPD tactical officers blocking the Downtown exit.',
+    moralChoice: {
+      id: 'm48_vault_escape',
+      title: 'The Fate of the Empire',
+      prompt: 'With $50M in bullion secured and SWAT breaking the perimeter, Lucia asks: do we stay to rule Leonida, or vanish beyond the horizon?',
+      optionA: {
+        label: 'STAY & CLAIM VICE CITY’S CROWN',
+        desc: 'Take over Ocean Drive, Downtown, Harbor & Redrock as permanent rulers.',
+      },
+      optionB: {
+        label: 'LEAVE WITH THE GOLD AT SUNSET',
+        desc: 'Unlock Ending C: Sunset Departure—take the fortune and disappear cleanly.',
+      },
+    },
+    summary: 'Heist Part 3: Fight through 8 VCPD tactical officers and decide your endgame.',
     objectives: [
       { type: 'combat', label: 'BREAK VCPD SWAT PERIMETER', x: -145, z: 65, count: 8 },
     ],
@@ -790,7 +833,9 @@ export const MISSIONS_50 = [
     id: 50, act: 5, code: 'M50', title: 'Neon Tide Finale: Kings of Vice',
     region: 'OCEAN DRIVE', type: 'waypoint', reward: 25000, wantedLevel: 0, timeLimit: null,
     weaponUnlock: 'Golden SMG',
-    summary: 'Grand Finale: Return to Ocean Drive Penthouse as Marcus & Lucia to claim the Neon Tide empire.',
+    cutscene: 'crew_toast',
+    isEndingFinale: true,
+    summary: 'Grand Finale: Return to Ocean Drive Penthouse as Marcus & Lucia for the Crew Toast & Final Ending.',
     objectives: [
       { type: 'waypoint', label: 'DRIVE TO OCEAN DRIVE', x: 14, z: -12, radius: 8.0 },
       { type: 'switch', label: 'SWITCH CHARACTER [TAB] FOR TOAST', targetChar: 'any' },

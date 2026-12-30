@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const BILLBOARD_CHANNELS = ['tourism', 'news', 'stocks', 'synthwave', 'stadium'];
+export const BILLBOARD_CHANNELS = ['tourism', 'news', 'stocks', 'synthwave', 'stadium', 'cinema'];
 
 const STOCK_SYMBOLS = [
   { sym: 'VCX', price: '412.80', delta: '+4.2%', up: true },
@@ -13,23 +13,28 @@ const STOCK_SYMBOLS = [
 ];
 
 /**
- * Dynamic HTML5 Canvas-powered Billboard, Bus Shelter, Highway Gantry & Stadium Jumbotron System.
- * Renders live animated Miami tourism promos, Wanted-Level-reactive breaking news tickers,
- * stock exchanges, and synthwave visualizers at ~24fps staggered updates for 60fps performance.
+ * Dynamic HTML5 Canvas-powered Billboard, Highway Gantry, Stadium Jumbotron,
+ * and Downtown Outdoor Cinema + Live Red-Carpet Celebrity Movie Premiere System.
+ * Guards every createLinearGradient call against non-finite / NaN coordinates.
  */
 export class LiveBillboardSystem {
-  constructor(scene, { maxAnisotropy = 8 } = {}) {
+  constructor(scene, { maxAnisotropy = 8, autoPopulate = true } = {}) {
     this.scene = scene;
     this.maxAnisotropy = maxAnisotropy;
     this.screens = [];
     this.channelTextures = new Map();
     this._frameCounter = 0;
+    this._internalElapsed = 0;
 
-    // Pre-build shared channel canvases (one per channel type keeps VRAM & CPU ultra-lean)
+    this._premiereGroup = null;
+    this._paparazziLights = [];
+    this._paparazziNextFlash = 0;
+    this._celebActors = [];
+
     for (const ch of BILLBOARD_CHANNELS) {
-      const isStadium = ch === 'stadium';
-      const w = isStadium ? 1024 : 768;
-      const h = isStadium ? 512 : 384;
+      const isWide = ch === 'stadium' || ch === 'cinema';
+      const w = isWide ? 1024 : 768;
+      const h = isWide ? 512 : 384;
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
@@ -51,11 +56,143 @@ export class LiveBillboardSystem {
         lastDrawTime: -1,
       });
     }
+
+    if (autoPopulate) {
+      this.buildDefaultBillboardsAndPremiere();
+    }
+  }
+
+  _safeGradient(ctx, x0, y0, x1, y1) {
+    const sx0 = Number.isFinite(x0) ? x0 : 0;
+    const sy0 = Number.isFinite(y0) ? y0 : 0;
+    const sx1 = Number.isFinite(x1) ? x1 : 0;
+    let sy1 = Number.isFinite(y1) ? y1 : 1;
+    if (sx0 === sx1 && sy0 === sy1) sy1 += 1;
+    return ctx.createLinearGradient(sx0, sy0, sx1, sy1);
   }
 
   /**
-   * Creates and mounts a framed Times-Square-style billboard, bus shelter ad, gantry or stadium screen.
+   * Mounts animated billboards across Ocean Drive, Highway Gantries, Downtown Plaza,
+   * and builds the Downtown Outdoor Cinema + Red-Carpet Celebrity Movie Premiere Event.
    */
+  buildDefaultBillboardsAndPremiere() {
+    if (this._premiereGroup) return;
+
+    // Citywide Animated Billboards & Highway Gantries
+    this.createBillboard({
+      channel: 'tourism',
+      width: 14,
+      height: 7,
+      position: new THREE.Vector3(-18, 10.5, -62),
+      rotationY: Math.PI * 0.5,
+      doubleSided: true,
+    });
+    this.createBillboard({
+      channel: 'news',
+      width: 14,
+      height: 7,
+      position: new THREE.Vector3(-48, 10.5, 42),
+      rotationY: 0,
+      doubleSided: true,
+      isGantry: true,
+    });
+    this.createBillboard({
+      channel: 'stocks',
+      width: 14,
+      height: 7,
+      position: new THREE.Vector3(-125, 10.5, -18),
+      rotationY: Math.PI * 0.5,
+      doubleSided: true,
+      isGantry: true,
+    });
+    this.createBillboard({
+      channel: 'synthwave',
+      width: 14,
+      height: 7,
+      position: new THREE.Vector3(16, 9.5, -88),
+      rotationY: -Math.PI * 0.5,
+      doubleSided: true,
+    });
+
+    // Downtown Outdoor Cinema Screen & Red-Carpet Celebrity Premiere on Downtown Plaza West Edge
+    this.createBillboard({
+      channel: 'cinema',
+      width: 18,
+      height: 9,
+      position: new THREE.Vector3(-196, 6.2, 0),
+      rotationY: Math.PI * 0.5,
+      doubleSided: false,
+      addFrame: true,
+      isGantry: true,
+    });
+
+    const prem = new THREE.Group();
+    prem.name = 'RedCarpetMoviePremiere';
+    const floorY = 0.16;
+
+    // Velvet Red Carpet runner leading from Plaza Fountain toward Outdoor Cinema
+    const carpet = new THREE.Mesh(
+      new THREE.BoxGeometry(16.0, 0.04, 4.2),
+      new THREE.MeshStandardMaterial({ color: '#b8112d', roughness: 0.85 })
+    );
+    carpet.position.set(-182, floorY + 0.025, 0);
+    carpet.receiveShadow = true;
+    prem.add(carpet);
+
+    // Gold stanchions along both sides of the red carpet
+    const goldMat = new THREE.MeshStandardMaterial({ color: '#e6c15a', metalness: 0.88, roughness: 0.22 });
+    const postGeo = new THREE.CylinderGeometry(0.05, 0.08, 0.95, 10);
+    for (let sx = -188; sx <= -175; sx += 3.2) {
+      for (const sz of [-2.2, 2.2]) {
+        const post = new THREE.Mesh(postGeo, goldMat);
+        post.position.set(sx, floorY + 0.48, sz);
+        prem.add(post);
+      }
+    }
+
+    // Paparazzi camera flashes (PointLights + glowing camera lenses)
+    const camPositions = [
+      { x: -180, z: -3.5 },
+      { x: -184, z: 3.5 },
+      { x: -177, z: 3.5 },
+    ];
+    for (const cp of camPositions) {
+      const flashLight = new THREE.PointLight('#ffffff', 0, 14, 1.8);
+      flashLight.position.set(cp.x, floorY + 1.5, cp.z);
+      prem.add(flashLight);
+      this._paparazziLights.push({ light: flashLight, cooldown: Math.random() * 1.5 });
+    }
+
+    // Stylized Red-Carpet Celebrity Models posing for cameras
+    const celebConfigs = [
+      { x: -181, z: -0.9, suit: '#ff3b84', accent: '#ffd86b' },
+      { x: -183, z: 0.9, suit: '#141720', accent: '#ffffff' },
+    ];
+    for (const cfg of celebConfigs) {
+      const star = new THREE.Group();
+      const suitMat = new THREE.MeshStandardMaterial({ color: cfg.suit, roughness: 0.35, metalness: 0.25 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: '#d89d76', roughness: 0.65 });
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.24), suitMat);
+      torso.position.y = 1.1;
+      const legs = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.78, 0.22), suitMat);
+      legs.position.y = 0.42;
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), skinMat);
+      head.position.y = 1.56;
+      const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.12), suitMat);
+      rArm.position.set(0.29, 1.32, 0);
+      rArm.rotation.z = -2.2;
+      star.add(torso, legs, head, rArm);
+      star.position.set(cfg.x, floorY, cfg.z);
+      star.rotation.y = cfg.z < 0 ? 0.35 : Math.PI - 0.35;
+      star.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+      prem.add(star);
+      this._celebActors.push({ star, rArm, baseRotY: star.rotation.y });
+    }
+
+    this.scene.add(prem);
+    this._premiereGroup = prem;
+  }
+
   createBillboard({
     channel = 'tourism',
     width = 14,
@@ -124,9 +261,6 @@ export class LiveBillboardSystem {
     return group;
   }
 
-  /**
-   * Mounts a live channel texture directly onto an existing scene Mesh (e.g. bus shelter or stadium jumbotron).
-   */
   mountToMesh(mesh, channel = 'news', emissiveIntensity = 1.2) {
     if (!mesh) return null;
     const chKey = BILLBOARD_CHANNELS.includes(channel) ? channel : 'news';
@@ -154,18 +288,17 @@ export class LiveBillboardSystem {
 
   _renderTourism(entry, elapsed, state) {
     const { ctx, width: w, height: h } = entry;
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    const grad = this._safeGradient(ctx, 0, 0, 0, h);
     grad.addColorStop(0, '#1e0b36');
     grad.addColorStop(0.55, '#a8266f');
     grad.addColorStop(1, '#ff7d45');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Animated retro sunset disc with Venetian blind bars
     const sunX = w * 0.72;
     const sunY = h * 0.48 + Math.sin(elapsed * 0.8) * 6;
     const sunR = h * 0.31;
-    const sunGrad = ctx.createLinearGradient(0, sunY - sunR, 0, sunY + sunR);
+    const sunGrad = this._safeGradient(ctx, 0, sunY - sunR, 0, sunY + sunR);
     sunGrad.addColorStop(0, '#fff29e');
     sunGrad.addColorStop(0.6, '#ff6d5e');
     sunGrad.addColorStop(1, '#d91f7a');
@@ -174,7 +307,6 @@ export class LiveBillboardSystem {
     ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
     ctx.fill();
 
-    // Horizontal cut bars across bottom half of sun
     ctx.fillStyle = '#992266';
     for (let i = 0; i < 5; i++) {
       const barY = sunY + sunR * (0.12 + i * 0.17);
@@ -182,7 +314,6 @@ export class LiveBillboardSystem {
       ctx.fillRect(sunX - sunR, barY, sunR * 2, barH);
     }
 
-    // Shimmering ocean strip
     ctx.fillStyle = '#12183b';
     ctx.fillRect(0, h * 0.73, w, h * 0.27);
     ctx.fillStyle = 'rgba(255, 190, 120, 0.55)';
@@ -192,7 +323,6 @@ export class LiveBillboardSystem {
       ctx.fillRect(sunX - waveW * 0.5 + Math.sin(elapsed * 3 + i) * 14, wy, waveW, 2.5);
     }
 
-    // Palm silhouettes swaying
     const sway = Math.sin(elapsed * 1.4) * 8;
     ctx.strokeStyle = '#0d061c';
     ctx.lineWidth = 10;
@@ -217,7 +347,6 @@ export class LiveBillboardSystem {
       ctx.fill();
     }
 
-    // Neon Headline
     ctx.textAlign = 'left';
     ctx.shadowColor = '#3cf2ff';
     ctx.shadowBlur = 18;
@@ -248,15 +377,12 @@ export class LiveBillboardSystem {
     const isEmergency = wanted >= 3;
     const isPursuit = wanted >= 1;
 
-    // Deep broadcast background
     ctx.fillStyle = isEmergency ? '#22060d' : '#081229';
     ctx.fillRect(0, 0, w, h);
 
-    // Top network header
     ctx.fillStyle = isPursuit ? '#d91638' : '#0e47a1';
     ctx.fillRect(0, 0, w, 64);
 
-    // Blinking LIVE badge
     const blink = Math.sin(elapsed * 6.0) > -0.2;
     if (blink) {
       ctx.fillStyle = '#ff2a4b';
@@ -277,14 +403,13 @@ export class LiveBillboardSystem {
     ctx.font = '700 22px monospace';
     ctx.fillText(state.formattedTime || '17:45', w - 24, 41);
 
-    // Main breaking news card
     ctx.textAlign = 'left';
-    let headline = 'TRAFFIC FLOWING SMOOTHLY ON OCEAN DRIVE';
-    let subline = 'BEACHFRONT HOTELS REPORT RECORD TOURIST SEASON • COAST GUARD CLEAR';
+    let headline = 'LIVE MOVIE PREMIERE AT DOWNTOWN PLAZA';
+    let subline = 'CELEBRITIES SCARLETT VEGA & DANTE STERLING ON RED CARPET TONIGHT';
     let ticker =
       'VICE 7 WEATHER: ' +
       (state.weatherLabel || 'CLEAR TROPICAL SUN') +
-      ' +++ MAYOR PROMISES NEW OCEANFRONT PROMENADE +++ FLASH FM LIVE AT MALIBU CLUB +++ ';
+      ' +++ OUTDOOR CINEMA SCREENING VICE HEATWAVE +++ FLASH FM LIVE +++ ';
 
     if (wanted >= 5) {
       headline = 'CITYWIDE EMERGENCY: LEVEL 5 LOCKDOWN';
@@ -293,9 +418,9 @@ export class LiveBillboardSystem {
         'URGENT VCPD ALERT: SUSPECT MARCUS ARMED & EXTREME DANGER +++ ALL BRIDGES SEALED +++ STAY OFF MAIN BOULEVARDS +++ ';
     } else if (wanted >= 3) {
       headline = 'HIGH-SPEED VCPD PURSUIT IN DOWNTOWN';
-      subline = `WANTED LEVEL ${wanted} • SWAT & INTERCEPTORS CONVERGING ON STRIP`;
+      subline = `WANTED LEVEL ${wanted} • SWAT & ATTACK CHOPPER ENGAGED`;
       ticker =
-        'BREAKING: MULTIPLE CRUISERS ENGAGED IN DOWNTOWN CHASE +++ AVOID OCEAN DRIVE INTERSECTIONS +++ ';
+        'BREAKING: MULTIPLE CRUISERS & AIR UNIT ENGAGED IN DOWNTOWN CHASE +++ AVOID OCEAN DRIVE INTERSECTIONS +++ ';
     } else if (wanted >= 1) {
       headline = 'VCPD DISPATCH: ACTIVE STREET PURSUIT';
       subline = `WANTED LEVEL ${wanted} • PATROL UNITS RESPONDING NEAR VICE BEACH`;
@@ -320,7 +445,6 @@ export class LiveBillboardSystem {
     ctx.font = '600 20px sans-serif';
     ctx.fillText(subline, 28, 202, w - 56);
 
-    // Wanted Stars indicator bar on right
     ctx.fillStyle = 'rgba(255,255,255,0.08)';
     ctx.fillRect(28, 232, w - 56, 56);
     ctx.fillStyle = '#9bb5e0';
@@ -333,7 +457,6 @@ export class LiveBillboardSystem {
       ctx.fillText('★', 270 + s * 42, 270);
     }
 
-    // Scrolling news ticker at bottom
     ctx.fillStyle = '#f5b800';
     ctx.fillRect(0, h - 54, w, 54);
     ctx.fillStyle = '#0c0d14';
@@ -350,7 +473,6 @@ export class LiveBillboardSystem {
     ctx.fillStyle = '#050b12';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle grid
     ctx.strokeStyle = 'rgba(40, 210, 180, 0.12)';
     ctx.lineWidth = 1;
     for (let x = 0; x < w; x += 48) {
@@ -372,7 +494,6 @@ export class LiveBillboardSystem {
     ctx.font = '700 20px monospace';
     ctx.fillText(`INDEX 14,820.4  ${state.formattedTime || '17:45'}`, w - 24, 38);
 
-    // Animated Sparkline Graph
     ctx.strokeStyle = '#38f2af';
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -384,7 +505,6 @@ export class LiveBillboardSystem {
     }
     ctx.stroke();
 
-    // Scrolling Stock Ticker Strip
     ctx.fillStyle = '#0b1824';
     ctx.fillRect(0, h - 76, w, 76);
     entry.scrollOffset = (entry.scrollOffset + 5.2) % 1300;
@@ -410,9 +530,8 @@ export class LiveBillboardSystem {
     ctx.fillStyle = '#0d041c';
     ctx.fillRect(0, 0, w, h);
 
-    // Horizon perspective grid
     const horizon = h * 0.52;
-    const gridGrad = ctx.createLinearGradient(0, horizon, 0, h);
+    const gridGrad = this._safeGradient(ctx, 0, horizon, 0, h);
     gridGrad.addColorStop(0, '#2a0845');
     gridGrad.addColorStop(1, '#080212');
     ctx.fillStyle = gridGrad;
@@ -434,14 +553,13 @@ export class LiveBillboardSystem {
       ctx.stroke();
     }
 
-    // Spectrum analyzer bars
     const bars = 28;
     const barW = (w - 80) / bars;
     for (let i = 0; i < bars; i++) {
       const amp = 0.25 + 0.75 * Math.abs(Math.sin(elapsed * 4.5 + i * 0.45) * Math.cos(elapsed * 2.1 + i * 0.2));
       const bh = amp * (h * 0.36);
       const bx = 40 + i * barW;
-      const barGrad = ctx.createLinearGradient(0, horizon - bh, 0, horizon);
+      const barGrad = this._safeGradient(ctx, 0, horizon - bh, 0, horizon);
       barGrad.addColorStop(0, '#44f5ff');
       barGrad.addColorStop(1, '#ff3db8');
       ctx.fillStyle = barGrad;
@@ -464,13 +582,12 @@ export class LiveBillboardSystem {
 
   _renderStadium(entry, elapsed, state) {
     const { ctx, width: w, height: h } = entry;
-    const grad = ctx.createLinearGradient(0, 0, w, h);
+    const grad = this._safeGradient(ctx, 0, 0, w, h);
     grad.addColorStop(0, '#071c36');
     grad.addColorStop(1, '#1c0b33');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Stadium header
     ctx.fillStyle = '#00d4ff';
     ctx.fillRect(0, 0, w, 68);
     ctx.fillStyle = '#071324';
@@ -478,7 +595,6 @@ export class LiveBillboardSystem {
     ctx.textAlign = 'center';
     ctx.fillText('VICE MEMORIAL STADIUM — LIVE JUMBOTRON', w * 0.5, 46);
 
-    // Team scoreboxes
     ctx.fillStyle = 'rgba(255,255,255,0.08)';
     ctx.fillRect(48, 108, w * 0.4, 230);
     ctx.fillRect(w * 0.55, 108, w * 0.4, 230);
@@ -497,7 +613,6 @@ export class LiveBillboardSystem {
     ctx.font = '900 96px monospace';
     ctx.fillText('24', w * 0.75, 285);
 
-    // Animated crowd cheer banner
     const pulse = 0.6 + 0.4 * Math.sin(elapsed * 5.2);
     ctx.fillStyle = `rgba(255, 210, 64, ${pulse})`;
     ctx.font = '900 40px "Arial Black", sans-serif';
@@ -511,20 +626,121 @@ export class LiveBillboardSystem {
     this._drawScanlines(ctx, w, h, 0.12);
   }
 
+  _renderCinema(entry, elapsed) {
+    const { ctx, width: w, height: h } = entry;
+    const skyGrad = this._safeGradient(ctx, 0, 0, 0, h * 0.72);
+    skyGrad.addColorStop(0, '#0f0824');
+    skyGrad.addColorStop(0.55, '#681959');
+    skyGrad.addColorStop(1, '#ff5b3b');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Animated cinema scene: Helicopter spotlight + Supercar chase silhouette
+    const scenePhase = elapsed % 12;
+    const carX = ((elapsed * 145) % (w + 260)) - 130;
+    const heliX = w * 0.5 + Math.sin(elapsed * 1.1) * 240;
+
+    // Helicopter spotlight beam sweeping across screen
+    ctx.fillStyle = 'rgba(216, 244, 255, 0.18)';
+    ctx.beginPath();
+    ctx.moveTo(heliX, 78);
+    ctx.lineTo(carX - 90, h * 0.74);
+    ctx.lineTo(carX + 90, h * 0.74);
+    ctx.closePath();
+    ctx.fill();
+
+    // Helicopter silhouette
+    ctx.fillStyle = '#0c1018';
+    ctx.fillRect(heliX - 36, 62, 72, 22);
+    ctx.fillRect(heliX - 88, 52, 176, 5);
+
+    // City skyline silhouettes
+    ctx.fillStyle = '#120c22';
+    for (let i = 0; i < 16; i++) {
+      const bh = 70 + ((i * 53) % 130);
+      ctx.fillRect(i * (w / 16), h * 0.72 - bh, w / 16 - 4, bh);
+    }
+
+    // Highway asphalt + animated supercar chase
+    ctx.fillStyle = '#151824';
+    ctx.fillRect(0, h * 0.72, w, h * 0.28);
+    ctx.fillStyle = '#ff2957';
+    ctx.fillRect(carX - 58, h * 0.73, 128, 34);
+    ctx.fillStyle = '#3cf2ff';
+    ctx.fillRect(carX + 52, h * 0.74, 20, 12);
+
+    // Movie Title Card Overlay
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(8, 10, 18, 0.76)';
+    ctx.fillRect(0, 0, w, 54);
+    ctx.fillStyle = '#ffd86b';
+    ctx.font = '800 20px monospace';
+    ctx.fillText('NOW PREMIERING AT DOWNTOWN OUTDOOR CINEMA · RED CARPET LIVE', w * 0.5, 34);
+
+    if (scenePhase < 5.5) {
+      ctx.shadowColor = '#ff4eb8';
+      ctx.shadowBlur = 22;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 54px "Arial Black", sans-serif';
+      ctx.fillText('VICE HEATWAVE', w * 0.5, h * 0.34);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#60f0ff';
+      ctx.font = '800 24px sans-serif';
+      ctx.fillText('STARRING SCARLETT VEGA & DANTE STERLING', w * 0.5, h * 0.44);
+    } else {
+      ctx.fillStyle = '#ffcf48';
+      ctx.font = '900 40px "Arial Black", sans-serif';
+      ctx.fillText('LIVE ACTION SCENE · PART II', w * 0.5, h * 0.36);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 22px sans-serif';
+      ctx.fillText('FILMED ON LOCATION IN VICE CITY', w * 0.5, h * 0.45);
+    }
+
+    // Cinema widescreen letterbox bar
+    ctx.fillStyle = '#07080d';
+    ctx.fillRect(0, h - 42, w, 42);
+    ctx.fillStyle = '#ff8ec6';
+    ctx.font = '700 18px monospace';
+    ctx.fillText('VIP PREMIERE NIGHT · PAPARAZZI ZONE · FREE ADMISSION', w * 0.5, h - 14);
+
+    this._drawScanlines(ctx, w, h, 0.08);
+  }
+
   /**
-   * Updates animated canvas textures (staggered ~24fps per channel) and adjusts emissive power for night/day.
+   * Updates animated canvas textures (~24fps staggered) and Red-Carpet paparazzi flashes.
    */
   update(dt, elapsed, state = {}) {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0.016;
+    this._internalElapsed += safeDt;
+    const safeElapsed = Number.isFinite(elapsed) ? elapsed : this._internalElapsed;
+
     this._frameCounter++;
-    const nightFactor = state.nightFactor ?? 0.35;
+    const nightFactor = Number.isFinite(state.nightFactor) ? state.nightFactor : 0.35;
     const emissiveGain = 0.85 + nightFactor * 0.95;
 
     for (let i = 0; i < this.screens.length; i++) {
       this.screens[i].material.emissiveIntensity = emissiveGain;
     }
 
+    // Animate Red-Carpet Celebrity stars & paparazzi strobe flashes
+    if (this._premiereGroup) {
+      for (const p of this._paparazziLights) {
+        p.cooldown -= safeDt;
+        if (p.cooldown <= 0) {
+          p.light.intensity = 28;
+          p.cooldown = 0.65 + Math.random() * 1.9;
+        } else {
+          p.light.intensity = Math.max(0, p.light.intensity - safeDt * 180);
+        }
+      }
+      for (let i = 0; i < this._celebActors.length; i++) {
+        const c = this._celebActors[i];
+        c.star.rotation.y = c.baseRotY + Math.sin(safeElapsed * 1.4 + i) * 0.18;
+        c.rArm.rotation.z = -2.2 + Math.sin(safeElapsed * 5.0 + i) * 0.25;
+      }
+    }
+
     const channels = BILLBOARD_CHANNELS;
-    // Update up to 2 channels per render frame for ultra-smooth 60fps performance
     const firstIdx = this._frameCounter % channels.length;
     const secondIdx = (firstIdx + 2) % channels.length;
     const toUpdate = [channels[firstIdx], channels[secondIdx]];
@@ -532,24 +748,27 @@ export class LiveBillboardSystem {
     for (const ch of toUpdate) {
       const entry = this.channelTextures.get(ch);
       if (!entry) continue;
-      if (elapsed - entry.lastDrawTime < 0.042 && entry.lastDrawTime >= 0) continue;
-      entry.lastDrawTime = elapsed;
+      if (safeElapsed - entry.lastDrawTime < 0.042 && entry.lastDrawTime >= 0) continue;
+      entry.lastDrawTime = safeElapsed;
 
       switch (ch) {
         case 'tourism':
-          this._renderTourism(entry, elapsed, state);
+          this._renderTourism(entry, safeElapsed, state);
           break;
         case 'news':
-          this._renderNews(entry, elapsed, state);
+          this._renderNews(entry, safeElapsed, state);
           break;
         case 'stocks':
-          this._renderStocks(entry, elapsed, state);
+          this._renderStocks(entry, safeElapsed, state);
           break;
         case 'synthwave':
-          this._renderSynthwave(entry, elapsed);
+          this._renderSynthwave(entry, safeElapsed);
           break;
         case 'stadium':
-          this._renderStadium(entry, elapsed, state);
+          this._renderStadium(entry, safeElapsed, state);
+          break;
+        case 'cinema':
+          this._renderCinema(entry, safeElapsed);
           break;
       }
       entry.texture.needsUpdate = true;
@@ -565,5 +784,16 @@ export class LiveBillboardSystem {
       s.material.dispose();
     }
     this.screens.length = 0;
+    if (this._premiereGroup) {
+      this._premiereGroup.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => m.dispose());
+        }
+      });
+      this.scene.remove(this._premiereGroup);
+      this._premiereGroup = null;
+    }
   }
 }

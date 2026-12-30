@@ -111,9 +111,9 @@ const STORY_NPCS = [
     id: 'chef_marco',
     displayName: 'Chef Marco',
     role: '20-Dish Restaurant',
-    x: -22.5,
+    x: 21.0,
     z: 36.0,
-    yaw: 1.57,
+    yaw: -1.57,
     preferFemale: false,
     palette: {
       skin: '#d89d76',
@@ -126,13 +126,50 @@ const STORY_NPCS = [
       stubbleAmount: 0.55,
     },
   },
+  {
+    id: 'celeb_scarlett',
+    displayName: 'Scarlett Vega',
+    role: 'Celebrity Movie Star · Premiere',
+    x: -175.0,
+    z: -6.5,
+    yaw: 1.57,
+    preferFemale: true,
+    palette: {
+      skin: '#e3b090',
+      jacket: '#ff3b84',
+      shirt: '#ffe6f0',
+      pants: '#ff3b84',
+      shoe: '#ffd86b',
+      hair: '#301a12',
+      cap: '#ff3b84',
+      stubbleAmount: 0.0,
+    },
+  },
+  {
+    id: 'celeb_dante',
+    displayName: 'Dante Sterling',
+    role: 'Action Star · Red Carpet',
+    x: -175.0,
+    z: 6.5,
+    yaw: 1.57,
+    preferFemale: false,
+    palette: {
+      skin: '#c48660',
+      jacket: '#141720',
+      shirt: '#ffffff',
+      pants: '#141720',
+      shoe: '#111318',
+      hair: '#16110f',
+      cap: '#141720',
+      stubbleAmount: 0.65,
+    },
+  },
 ];
 
 /**
- * Populates all 5 regions (City Center, Oceanfront Boardwalk, Highway District,
- * Mountain Trails, Desert Outskirts) with diverse Microsoft Rocketbox human .glb
- * pedestrians (zero white Xbot mannequins, zero duplicate clones) plus persistent
- * named Story NPCs (Lucia, Rafael, Elena, Dex, Chef Marco).
+ * Populates all 5 regions with diverse Microsoft Rocketbox human .glb pedestrians
+ * (frustumCulled = true for 60fps performance, zero white mannequins, zero duplicate clones),
+ * plus persistent Story NPCs and Red-Carpet Celebrity Movie Stars.
  */
 export class CrowdManager {
   constructor(
@@ -170,7 +207,6 @@ export class CrowdManager {
 
     switch (routeIndex % 7) {
       case 0:
-        // Region 1: Oceanfront Boardwalk Promenade
         return [
           { x: bwX, z: -96, isCrosswalk: false },
           { x: bwX, z: 96, isCrosswalk: false },
@@ -178,7 +214,6 @@ export class CrowdManager {
           { x: eastX + 1.1, z: -88, isCrosswalk: false },
         ];
       case 1:
-        // Region 1B: Downtown Crosswalk North
         return [
           { x: westX, z: -56, isCrosswalk: true },
           { x: eastX, z: -56, isCrosswalk: true },
@@ -186,7 +221,6 @@ export class CrowdManager {
           { x: westX, z: 0, isCrosswalk: true },
         ];
       case 2:
-        // Region 2: City Center / Downtown Avenue
         return [
           { x: westX - 42, z: -72, isCrosswalk: false },
           { x: westX - 42, z: 72, isCrosswalk: false },
@@ -194,7 +228,6 @@ export class CrowdManager {
           { x: westX - 78, z: -72, isCrosswalk: false },
         ];
       case 3:
-        // Region 3: Highway Suburbs & South Strip
         return [
           { x: Math.max(minX, -135), z: Math.min(maxZ, 128), isCrosswalk: false },
           { x: eastX - 8, z: Math.min(maxZ, 128), isCrosswalk: false },
@@ -202,7 +235,6 @@ export class CrowdManager {
           { x: Math.max(minX, -135), z: Math.min(maxZ, 168), isCrosswalk: false },
         ];
       case 4:
-        // Region 4: Mountain Foothill Trails
         return [
           { x: Math.max(minX, -195), z: Math.max(minZ, -175), isCrosswalk: false },
           { x: Math.max(minX, -145), z: Math.max(minZ, -140), isCrosswalk: false },
@@ -210,7 +242,6 @@ export class CrowdManager {
           { x: Math.max(minX, -210), z: Math.max(minZ, -135), isCrosswalk: false },
         ];
       case 5:
-        // Region 5: Desert Outskirts & Canyon Road
         return [
           { x: Math.max(minX, -205), z: 25, isCrosswalk: false },
           { x: Math.max(minX, -165), z: 75, isCrosswalk: false },
@@ -218,7 +249,6 @@ export class CrowdManager {
           { x: Math.max(minX, -225), z: 68, isCrosswalk: false },
         ];
       default:
-        // Downtown South Crosswalk Loop
         return [
           { x: westX, z: 0, isCrosswalk: true },
           { x: eastX, z: 0, isCrosswalk: true },
@@ -249,7 +279,6 @@ export class CrowdManager {
       return;
     }
 
-    // Separate male/female/civilian templates so every pedestrian & story NPC looks distinct
     const nonProtagonist = pool.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
     const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : pool;
     const femaleTemplates = pool.filter((r) => /female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
@@ -257,7 +286,6 @@ export class CrowdManager {
 
     const rand = mulberry32(9001);
 
-    // 1. Spawn persistent named Story NPCs (Lucia, Rafael, Elena, Dex, Chef Marco)
     for (let s = 0; s < STORY_NPCS.length; s++) {
       const spec = STORY_NPCS[s];
       const tplList = spec.preferFemale
@@ -266,7 +294,7 @@ export class CrowdManager {
       const template = tplList[s % tplList.length];
 
       const clone = cloneCharacterRig(template, {
-        allowProtagonistClone: spec.id === 'lucia',
+        allowProtagonistClone: spec.id === 'lucia' || spec.id.startsWith('celeb_'),
         customPalette: spec.palette,
         attachAccessories: false,
       });
@@ -279,7 +307,8 @@ export class CrowdManager {
       this.group.add(clone.pivot);
 
       const animator = new CharacterAnimator(clone.pivot, clone.clips);
-      animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+      const startAnim = spec.id.startsWith('celeb_') && animator.actions.agree ? 'agree' : 'idle';
+      animator.play(startAnim, { fadeDuration: 0, timeScale: 1 });
       animator.randomizePhase();
 
       const storyEntry = {
@@ -288,6 +317,7 @@ export class CrowdManager {
         displayName: spec.displayName,
         role: spec.role,
         isStoryNpc: true,
+        isCelebrity: spec.id.startsWith('celeb_'),
         clone,
         pivot: clone.pivot,
         animator,
@@ -310,7 +340,6 @@ export class CrowdManager {
       this.npcs.push(storyEntry);
     }
 
-    // 2. Spawn diverse Rocketbox human pedestrians across all 5 regions (zero duplicate clones)
     for (let i = 0; i < this.targetCount; i++) {
       const template = crowdTemplates[i % crowdTemplates.length];
       const tintHex = NPC_TINTS[i % NPC_TINTS.length];
@@ -398,7 +427,8 @@ export class CrowdManager {
       extraObstacles = null,
     } = {}
   ) {
-    this._elapsed += dt;
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    this._elapsed += safeDt;
     if (this.npcs.length === 0) return;
 
     this._rebuildSpatialGrid();
@@ -408,9 +438,8 @@ export class CrowdManager {
       const pos = npc.pivot.position;
 
       if (npc.dead) {
-        npc.pausedTimer -= dt;
+        npc.pausedTimer -= safeDt;
         if (npc.pausedTimer <= 0) {
-          // Respawn pedestrian cleanly
           npc.dead = false;
           npc.hp = 100;
           npc.pivot.rotation.x = 0;
@@ -420,11 +449,10 @@ export class CrowdManager {
       }
 
       if (npc.knockbackVel && npc.knockbackVel.lengthSq() > 0.02) {
-        pos.addScaledVector(npc.knockbackVel, dt);
-        npc.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 7));
+        pos.addScaledVector(npc.knockbackVel, safeDt);
+        npc.knockbackVel.multiplyScalar(Math.max(0, 1 - safeDt * 7));
       }
 
-      // Story NPCs stand at their landmark and gently turn to face Marcus when nearby
       if (npc.isStoryNpc) {
         if (playerPos) {
           const dxp = playerPos.x - pos.x;
@@ -434,22 +462,25 @@ export class CrowdManager {
             let diff = lookYaw - npc.yaw;
             while (diff > Math.PI) diff -= Math.PI * 2;
             while (diff < -Math.PI) diff += Math.PI * 2;
-            npc.yaw += diff * Math.min(1, dt * 4);
+            npc.yaw += diff * Math.min(1, safeDt * 4);
             npc.pivot.rotation.y = npc.yaw;
           }
         }
-        npc.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
-        npc.animator.update(dt);
+        const poseAnim = npc.isCelebrity && npc.animator.actions.agree && Math.sin(this._elapsed * 0.8 + npc.id) > 0.25
+          ? 'agree'
+          : 'idle';
+        npc.animator.play(poseAnim, { fadeDuration: 0.25, timeScale: 1 });
+        npc.animator.update(safeDt);
         continue;
       }
 
       const wp = npc.route[npc.waypointIdx];
 
       if (npc.pausedTimer > 0) {
-        npc.pausedTimer -= dt;
-        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 8));
+        npc.pausedTimer -= safeDt;
+        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, safeDt * 8));
         npc.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
-        npc.animator.update(dt);
+        npc.animator.update(safeDt);
         continue;
       }
 
@@ -540,23 +571,23 @@ export class CrowdManager {
       const vLen = Math.hypot(vx, vz);
 
       if (npc.waiting && vLen < 0.35) {
-        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 8));
+        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, safeDt * 8));
       } else if (vLen > 0.05) {
         vx /= vLen;
         vz /= vLen;
         const desiredSpeed = npc.waiting ? 0.35 : npc.baseSpeed;
-        npc.speed = THREE.MathUtils.lerp(npc.speed, desiredSpeed, Math.min(1, dt * 5));
+        npc.speed = THREE.MathUtils.lerp(npc.speed, desiredSpeed, Math.min(1, safeDt * 5));
 
         const targetYaw = Math.atan2(vx, vz);
         let diff = targetYaw - npc.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        npc.yaw += diff * Math.min(1, dt * 6.5);
+        npc.yaw += diff * Math.min(1, safeDt * 6.5);
 
-        pos.x += vx * npc.speed * dt;
-        pos.z += vz * npc.speed * dt;
+        pos.x += vx * npc.speed * safeDt;
+        pos.z += vz * npc.speed * safeDt;
       } else {
-        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 6));
+        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, safeDt * 6));
       }
 
       for (let k = 0; k < this.obstacles.length; k++) {
@@ -574,7 +605,7 @@ export class CrowdManager {
 
       pos.x = THREE.MathUtils.clamp(pos.x, WORLD.bounds.minX + 0.5, WORLD.bounds.maxX - 4);
       pos.z = THREE.MathUtils.clamp(pos.z, WORLD.bounds.minZ + 1, WORLD.bounds.maxZ - 1);
-      pos.y = THREE.MathUtils.lerp(pos.y, sampleGroundHeight(pos.x, pos.z), Math.min(1, dt * 12));
+      pos.y = THREE.MathUtils.lerp(pos.y, sampleGroundHeight(pos.x, pos.z), Math.min(1, safeDt * 12));
       npc.pivot.rotation.y = npc.yaw;
 
       if (npc.speed > 0.45) {
@@ -587,7 +618,7 @@ export class CrowdManager {
       if (cameraPos) {
         distToCam = pos.distanceTo(cameraPos);
       }
-      npc.animAccum += dt;
+      npc.animAccum += safeDt;
       const interval = distToCam > 55 ? 0.08 : distToCam > 28 ? 0.033 : 0;
       if (npc.animAccum >= interval) {
         npc.animator.update(npc.animAccum);
@@ -595,7 +626,7 @@ export class CrowdManager {
       }
     }
 
-    this.interaction?.update(dt, this._elapsed, { playerPos, inVehicle });
+    this.interaction?.update(safeDt, this._elapsed, { playerPos, inVehicle });
   }
 
   dispose() {

@@ -1,14 +1,14 @@
 /**
- * Centralized input manager for keyboard, mouse orbit (pointer lock optional or drag),
- * and clean UI-focus gating.
+ * Centralized input manager for keyboard, mouse buttons (Mouse0/Mouse2),
+ * mouse orbit (pointer lock optional or drag), and clean UI-focus gating.
  */
 export class InputManager {
   constructor(domElement) {
     this.domElement = domElement;
     this.keys = new Set();
     this.justPressed = new Set();
+    this._suppressedUntil = new Map();
 
-    // Accumulated mouse delta since last consume
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
     this.wheelDelta = 0;
@@ -30,12 +30,25 @@ export class InputManager {
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
   }
 
+  _isSuppressed(code) {
+    const until = this._suppressedUntil.get(code);
+    if (!until) return false;
+    if (performance.now() < until) return true;
+    this._suppressedUntil.delete(code);
+    return false;
+  }
+
+  suppressKey(code, durationMs = 180) {
+    this._suppressedUntil.set(code, performance.now() + durationMs);
+    this.keys.delete(code);
+    this.justPressed.delete(code);
+  }
+
   _bindEvents() {
     this._onKeyDown = (e) => {
       if (this._isTextFocused()) return;
       const code = e.code;
 
-      // Prevent browser scrolling/focus-cycling for game controls
       if (
         code === 'Tab' ||
         code === 'Space' ||
@@ -66,12 +79,17 @@ export class InputManager {
     this._onMouseDown = (e) => {
       if (e.button !== 0 && e.button !== 2) return;
       if (e.target !== this.domElement) return;
+      const mCode = e.button === 0 ? 'Mouse0' : 'Mouse2';
+      this.keys.add(mCode);
+      this.justPressed.add(mCode);
       this.isDragging = true;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
     };
 
-    this._onMouseUp = () => {
+    this._onMouseUp = (e) => {
+      if (e.button === 0) this.keys.delete('Mouse0');
+      else if (e.button === 2) this.keys.delete('Mouse2');
       this.isDragging = false;
     };
 
@@ -125,11 +143,12 @@ export class InputManager {
   }
 
   isDown(code) {
-    return this._enabled && this.keys.has(code);
+    if (!this._enabled || this._isSuppressed(code)) return false;
+    return this.keys.has(code);
   }
 
   consumePress(code) {
-    if (!this._enabled) return false;
+    if (!this._enabled || this._isSuppressed(code)) return false;
     if (this.justPressed.has(code)) {
       this.justPressed.delete(code);
       return true;

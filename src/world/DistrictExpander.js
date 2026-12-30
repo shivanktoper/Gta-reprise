@@ -3,6 +3,7 @@ import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { InteriorBuilder } from './InteriorBuilder.js';
 import { RegionManager } from './RegionManager.js';
+import { OceanSwimmingSystem } from './OceanSwimmingSystem.js';
 import {
   loadPbrTextureSet,
   createFacadeWindowTextures,
@@ -12,7 +13,7 @@ import {
 /**
  * Expands the Ocean Drive beachfront slice into a connected 2,400m x 2,400m 5-Region Open World:
  * 1. Vice Beachfront & Ocean Drive
- * 2. Downtown Vice Financial & Neon Core (Plaza, Garage, Bank, Helipads, MacArthur Causeway)
+ * 2. Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage, Bank, Helipads, Causeway)
  * 3. Starlight Luxury Residence Hills (Winding roads, retaining walls, infinity-pool mansions, Safehouse Mansion)
  * 4. Mount Leonida Pine & Canyon Range (Heightfield peaks, canyon river, wooden suspension bridge, overlook tower, pine forests)
  * 5. Redrock Mojave Desert & Route 66 Outpost (Sandstone arches, saguaros, Route 66 gas/diner, abandoned desert airstrip)
@@ -41,6 +42,9 @@ export class DistrictExpander {
     this.yachts = [];
     this.fountainRing = null;
     this.fountainWater = null;
+    this._physicsBodies = [];
+    this._disposables = [];
+
     this.dockZones = [
       { minX: 12, maxX: 56, minZ: -264, maxZ: -132, y: 0.28 },
       { minX: 54, maxX: 142, minZ: -171, maxZ: -165, y: 0.42 },
@@ -49,14 +53,16 @@ export class DistrictExpander {
       { minX: 54, maxX: 142, minZ: -252, maxZ: -246, y: 0.42 },
     ];
 
+    this.oceanSystem =
+      (typeof window !== 'undefined' && window.__oceanSystem) ||
+      new OceanSwimmingSystem(this.scene);
+
     this.bankInterior = new InteriorBuilder(this.scene, this.physicsWorld, {
       maxAnisotropy: this.maxAnisotropy,
       obstacles: this.obstacles,
       boxObstacles: this.boxObstacles,
     });
 
-    // Replace any infinite y=0 Cannon Plane from CityBuilder with a bounded urban ground slab
-    // so negative-elevation Canyon River & Ocean terrain in outer regions works seamlessly.
     this._convertInfinitePlaneToUrbanSlab();
 
     this._buildTextures();
@@ -66,37 +72,52 @@ export class DistrictExpander {
     this._buildViceHarborMarina();
     this._buildNorthernBayHorizon();
 
-    // Build walk-in Vice City National Bank facing east onto Downtown Fountain Plaza
     this.bankInterior.buildNationalBank();
     this.cameraOccluders.push(...this.bankInterior.cameraOccluders);
 
-    // Build full 2,400m x 2,400m 5-region open world via RegionManager
     this.regionManager = new RegionManager(this.scene, this.physicsWorld, {
       maxAnisotropy: this.maxAnisotropy,
     });
     this.cameraOccluders.push(...this.regionManager.cameraOccluders);
     this.obstacles.push(...this.regionManager.obstacles);
     this.boxObstacles.push(...this.regionManager.boxObstacles);
+
+    // Register unified world ground sampler for WeatherTimeSystem rain splashes & OceanSwimmingSystem
+    const boundSampler = this.sampleGroundHeight.bind(this);
+    this.oceanSystem.setGroundSampler(boundSampler);
+    if (typeof window !== 'undefined') {
+      window.__worldGroundSampler = boundSampler;
+      window.__districtExpander = this;
+      window.__weatherTime?.setGroundSampler?.(boundSampler);
+    }
+  }
+
+  _addPhysicsBody(body) {
+    this.physicsWorld.addBody(body);
+    this._physicsBodies.push(body);
+    return body;
   }
 
   _convertInfinitePlaneToUrbanSlab() {
     let replacedPlane = false;
     for (const b of this.physicsWorld.bodies) {
       if (b.mass === 0 && b.shapes.length === 1 && b.shapes[0] instanceof CANNON.Plane && Math.abs(b.position.y) < 0.05) {
-        b.position.y = -4.0;
+        b.position.y = -6.0;
         replacedPlane = true;
       }
     }
     if (replacedPlane) {
+      // Urban core slab: X [-300..70], Z [-280..280]
       const urbanSlab = new CANNON.Body({ mass: 0 });
-      urbanSlab.addShape(new CANNON.Box(new CANNON.Vec3(195, 1.0, 310)));
-      urbanSlab.position.set(-135, -1.0, 0);
-      this.physicsWorld.addBody(urbanSlab);
+      urbanSlab.addShape(new CANNON.Box(new CANNON.Vec3(185, 1.0, 280)));
+      urbanSlab.position.set(-115, -1.0, 0);
+      this._addPhysicsBody(urbanSlab);
 
+      // East Ocean seabed slab covering full X [70..1200], Z [-1200..280] (top surface at y = -3.5)
       const eastOceanSlab = new CANNON.Body({ mass: 0 });
-      eastOceanSlab.addShape(new CANNON.Box(new CANNON.Vec3(550, 1.0, 460)));
-      eastOceanSlab.position.set(610, -1.25, -120);
-      this.physicsWorld.addBody(eastOceanSlab);
+      eastOceanSlab.addShape(new CANNON.Box(new CANNON.Vec3(565, 1.0, 740)));
+      eastOceanSlab.position.set(635, -4.5, -460);
+      this._addPhysicsBody(eastOceanSlab);
     }
   }
 
@@ -210,8 +231,19 @@ export class DistrictExpander {
   }
 
   _applyRainwaterSheetShader(mat) {
-    mat.customProgramCacheKey = () => 'vcRainwaterSheetDowntown_v2';
+    const sharedWeather =
+      (typeof window !== 'undefined' && window.__weatherSharedUniforms) || {
+        uWetness: { value: 0.12 },
+        uRainIntensity: { value: 0.0 },
+        uTime: { value: 0.0 },
+      };
+
+    mat.customProgramCacheKey = () => 'vcRainwaterSheetDowntown_v3';
     mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWetness = sharedWeather.uWetness;
+      shader.uniforms.uRainIntensity = sharedWeather.uRainIntensity;
+      shader.uniforms.uTime = sharedWeather.uTime;
+
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -233,6 +265,9 @@ export class DistrictExpander {
         .replace(
           '#include <common>',
           `#include <common>
+           uniform float uWetness;
+           uniform float uRainIntensity;
+           uniform float uTime;
            varying vec3 vRainWorldPos;
            float rainHashD(vec2 p) {
              return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -256,8 +291,10 @@ export class DistrictExpander {
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           float sheet = smoothstep(0.34, 0.72, rainSheetFbmD(vRainWorldPos.xz * 0.055));
-           roughnessFactor = mix(roughnessFactor, 0.14, sheet * 0.78);`
+           float sheet = smoothstep(0.36 - uWetness * 0.18, 0.72, rainSheetFbmD(vRainWorldPos.xz * 0.055));
+           float wetGain = clamp(0.22 + uWetness * 0.78, 0.0, 1.0);
+           float ripple = sin(length(fract(vRainWorldPos.xz * 0.7) - 0.5) * 28.0 - uTime * 9.0) * 0.04 * uRainIntensity;
+           roughnessFactor = mix(roughnessFactor, clamp(0.11 + ripple, 0.07, 0.28), sheet * wetGain);`
         );
     };
     return mat;
@@ -301,7 +338,7 @@ export class DistrictExpander {
         map: this.asphaltTex.map,
         roughnessMap: this.asphaltTex.roughnessMap,
         normalMap: this.asphaltTex.normalMap,
-        normalScale: new THREE.Vector2(0.8, 0.8),
+        normalScale: new THREE.Vector2(0.82, 0.82),
         roughness: 1.0,
         metalness: 0.06,
         envMapIntensity: 1.15,
@@ -342,10 +379,11 @@ export class DistrictExpander {
       this.group.add(mesh);
     };
 
+    // Downtown avenues cleanly spanning Z [-270..270] so RegionManager spines connect seamlessly at ±270
     addAvenue(-145, 0, 18, 540, 0);
     addAvenue(-230, 0, 16, 500, 0);
-    addAvenue(-95, -140, 16, 300, Math.PI / 2);
-    addAvenue(-115, 140, 16, 260, Math.PI / 2);
+    addAvenue(-95, -140, 16, 290, Math.PI / 2);
+    addAvenue(-115, 140, 16, 250, Math.PI / 2);
 
     const harborPad = new THREE.Mesh(new THREE.PlaneGeometry(34, 24), padMat);
     harborPad.rotation.x = -Math.PI / 2;
@@ -379,9 +417,10 @@ export class DistrictExpander {
       polygonOffsetUnits: 4,
     });
 
-    const downtownGround = new THREE.Mesh(new THREE.PlaneGeometry(298, 630), outerLotMat);
+    // Strictly bounded to X [-300..-38], Z [-280..280] so there is zero overlap with outer RegionManager terrains
+    const downtownGround = new THREE.Mesh(new THREE.PlaneGeometry(262, 560), outerLotMat);
     downtownGround.rotation.x = -Math.PI / 2;
-    downtownGround.position.set(-187, -0.004, 0);
+    downtownGround.position.set(-169, -0.008, 0);
     downtownGround.receiveShadow = true;
     this.group.add(downtownGround);
 
@@ -448,11 +487,12 @@ export class DistrictExpander {
       const lBody = new CANNON.Body({ mass: 0 });
       lBody.addShape(new CANNON.Cylinder(0.14, 0.18, 5.4, 8));
       lBody.position.set(lc.x, 2.7, lc.z);
-      this.physicsWorld.addBody(lBody);
+      this._addPhysicsBody(lBody);
 
       if (idx % 2 === 0) {
         const pl = new THREE.PointLight('#ffca96', 18, 38, 1.45);
         pl.position.set(lc.x, 5.2, lc.z);
+        pl.userData.isStreetLamp = true;
         this.group.add(pl);
       }
     });
@@ -554,7 +594,7 @@ export class DistrictExpander {
     const fBody = new CANNON.Body({ mass: 0 });
     fBody.addShape(new CANNON.Cylinder(7.65, 8.4, 1.2, 16));
     fBody.position.set(-182, 0.6, 0);
-    this.physicsWorld.addBody(fBody);
+    this._addPhysicsBody(fBody);
 
     const glassTowerMat = new THREE.MeshPhysicalMaterial({
       map: this.towerWinTex.map,
@@ -569,6 +609,10 @@ export class DistrictExpander {
       reflectivity: 0.9,
       envMapIntensity: 1.25,
     });
+    glassTowerMat.userData.isWindowFacade = true;
+    glassTowerMat.userData.dayEmissive = 0.24;
+    glassTowerMat.userData.nightEmissive = 0.92;
+
     const lobbyGlassMat = new THREE.MeshPhysicalMaterial({
       map: this.lobbyWinTex.map,
       emissiveMap: this.lobbyWinTex.emissiveMap,
@@ -579,7 +623,17 @@ export class DistrictExpander {
       clearcoat: 0.92,
       envMapIntensity: 1.35,
     });
-    const travertineMat = new THREE.MeshStandardMaterial({ color: '#cfc5b8', roughness: 0.72 });
+    lobbyGlassMat.userData.isWindowFacade = true;
+    lobbyGlassMat.userData.dayEmissive = 0.34;
+    lobbyGlassMat.userData.nightEmissive = 1.0;
+
+    const travertineMat = new THREE.MeshStandardMaterial({
+      color: '#cfc5b8',
+      map: this.plazaTex.map,
+      roughnessMap: this.plazaTex.roughnessMap,
+      normalMap: this.plazaTex.normalMap,
+      roughness: 0.72,
+    });
     const concreteFrameMat = new THREE.MeshStandardMaterial({ color: '#333848', roughness: 0.7 });
     const mullionMat = new THREE.MeshStandardMaterial({ color: '#1c222d', roughness: 0.32, metalness: 0.82 });
 
@@ -613,8 +667,9 @@ export class DistrictExpander {
       plinth.receiveShadow = true;
       grp.add(plinth);
 
+      // Recessed lobby glass behind outer travertine columns & 3D mullions
       const lobbyGlass = new THREE.Mesh(
-        new THREE.BoxGeometry(tw.d - 1.2, 8.25, tw.w - 1.2),
+        new THREE.BoxGeometry(tw.d - 1.5, 8.25, tw.w - 1.5),
         lobbyGlassMat
       );
       lobbyGlass.position.y = 0.95 + 4.125;
@@ -632,15 +687,15 @@ export class DistrictExpander {
       }
       for (const mx of [-tw.d * 0.25, 0, tw.d * 0.25]) {
         for (const sideZ of [-1, 1]) {
-          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.22, 8.4, 0.28), mullionMat);
-          mul.position.set(mx, 5.1, sideZ * (tw.w * 0.5 - 0.55));
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.24, 8.4, 0.34), mullionMat);
+          mul.position.set(mx, 5.1, sideZ * (tw.w * 0.5 - 0.62));
           grp.add(mul);
         }
       }
       for (const mz of [-tw.w * 0.25, 0, tw.w * 0.25]) {
         for (const sideX of [-1, 1]) {
-          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.28, 8.4, 0.22), mullionMat);
-          mul.position.set(sideX * (tw.d * 0.5 - 0.55), 5.1, mz);
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.34, 8.4, 0.24), mullionMat);
+          mul.position.set(sideX * (tw.d * 0.5 - 0.62), 5.1, mz);
           grp.add(mul);
         }
       }
@@ -674,12 +729,15 @@ export class DistrictExpander {
       const tBody = new CANNON.Body({ mass: 0 });
       tBody.addShape(new CANNON.Box(new CANNON.Vec3(tw.d * 0.5 + 0.4, tw.h * 0.5, tw.w * 0.5 + 0.4)));
       tBody.position.set(tw.x, tw.h * 0.5, tw.z);
-      this.physicsWorld.addBody(tBody);
+      this._addPhysicsBody(tBody);
     }
 
     this._buildHollowParkingGarage();
   }
 
+  /**
+   * 4-level Downtown Parking Garage with continuous sloped driveable ramps (Level 0 -> 1 -> 2 -> 3 Roof).
+   */
   _buildHollowParkingGarage() {
     const gx = -112;
     const gz = -104;
@@ -687,37 +745,139 @@ export class DistrictExpander {
     garage.name = 'DowntownParkingGarage';
     garage.position.set(gx, 0, gz);
 
-    const slabMat = new THREE.MeshStandardMaterial({ color: '#8f96a2', roughness: 0.86 });
-    const deckAsphaltMat = new THREE.MeshStandardMaterial({ color: '#333844', roughness: 0.84 });
+    const slabMat = new THREE.MeshStandardMaterial({
+      color: '#8f96a2',
+      map: this.plazaTex.map,
+      normalMap: this.plazaTex.normalMap,
+      roughness: 0.86,
+    });
+    const deckAsphaltMat = new THREE.MeshStandardMaterial({
+      color: '#333844',
+      roughness: 0.84,
+      normalMap: this.asphaltTex.normalMap,
+    });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: '#f5b832' });
 
-    for (let lvl = 0; lvl < 4; lvl++) {
+    // Ground slab (full 26x24)
+    const groundSlab = new THREE.Mesh(new THREE.BoxGeometry(26, 0.44, 24), slabMat);
+    groundSlab.position.y = 0.22;
+    groundSlab.receiveShadow = true;
+    garage.add(groundSlab);
+
+    const groundDeckPad = new THREE.Mesh(new THREE.PlaneGeometry(24.6, 22.6), deckAsphaltMat);
+    groundDeckPad.rotation.x = -Math.PI / 2;
+    groundDeckPad.position.y = 0.45;
+    groundDeckPad.receiveShadow = true;
+    garage.add(groundDeckPad);
+
+    const groundBody = new CANNON.Body({ mass: 0 });
+    groundBody.addShape(new CANNON.Box(new CANNON.Vec3(13, 0.22, 12)));
+    groundBody.position.set(gx, 0.22, gz);
+    this._addPhysicsBody(groundBody);
+
+    // Upper levels 1, 2, 3: Main West Deck (local x in [-13..4.4], width 17.4) + East Ramp Landing Bays
+    for (let lvl = 1; lvl < 4; lvl++) {
       const y = lvl * 3.8;
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(26, 0.44, 24), slabMat);
-      slab.position.y = y + 0.22;
-      slab.castShadow = true;
-      slab.receiveShadow = true;
-      garage.add(slab);
 
-      const deckPad = new THREE.Mesh(new THREE.PlaneGeometry(24.6, 22.6), deckAsphaltMat);
-      deckPad.rotation.x = -Math.PI / 2;
-      deckPad.position.y = y + 0.45;
-      deckPad.receiveShadow = true;
-      garage.add(deckPad);
+      const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(17.4, 0.44, 24), slabMat);
+      mainDeck.position.set(-4.3, y + 0.22, 0);
+      mainDeck.castShadow = true;
+      mainDeck.receiveShadow = true;
+      garage.add(mainDeck);
 
-      const deckBody = new CANNON.Body({ mass: 0 });
-      deckBody.addShape(new CANNON.Box(new CANNON.Vec3(13, 0.22, 12)));
-      deckBody.position.set(gx, y + 0.22, gz);
-      this.physicsWorld.addBody(deckBody);
+      const mainPad = new THREE.Mesh(new THREE.PlaneGeometry(16.4, 22.6), deckAsphaltMat);
+      mainPad.rotation.x = -Math.PI / 2;
+      mainPad.position.set(-4.3, y + 0.45, 0);
+      mainPad.receiveShadow = true;
+      garage.add(mainPad);
 
-      if (lvl > 0 && lvl < 4) {
-        const northWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
-        northWall.position.set(0, y + 0.96, -11.8);
-        garage.add(northWall);
+      const mainBody = new CANNON.Body({ mass: 0 });
+      mainBody.addShape(new CANNON.Box(new CANNON.Vec3(8.7, 0.22, 12)));
+      mainBody.position.set(gx - 4.3, y + 0.22, gz);
+      this._addPhysicsBody(mainBody);
 
-        const southWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
-        southWall.position.set(0, y + 0.96, 11.8);
-        garage.add(southWall);
+      // North & South landing slabs in East Ramp Bay (x in [4.4..13], z in [-12..-7.5] and [7.5..12])
+      for (const lz of [-9.75, 9.75]) {
+        const landing = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.44, 4.5), slabMat);
+        landing.position.set(8.7, y + 0.22, lz);
+        landing.castShadow = true;
+        landing.receiveShadow = true;
+        garage.add(landing);
+
+        const lPad = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 4.3), deckAsphaltMat);
+        lPad.rotation.x = -Math.PI / 2;
+        lPad.position.set(8.7, y + 0.45, lz);
+        lPad.receiveShadow = true;
+        garage.add(lPad);
+
+        const lBody = new CANNON.Body({ mass: 0 });
+        lBody.addShape(new CANNON.Box(new CANNON.Vec3(4.3, 0.22, 2.25)));
+        lBody.position.set(gx + 8.7, y + 0.22, gz + lz);
+        this._addPhysicsBody(lBody);
       }
+
+      // Parapet guard walls on upper decks
+      const northWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
+      northWall.position.set(0, y + 0.96, -11.8);
+      garage.add(northWall);
+
+      const southWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
+      southWall.position.set(0, y + 0.96, 11.8);
+      garage.add(southWall);
+
+      const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.05, 24), slabMat);
+      westWall.position.set(-12.8, y + 0.96, 0);
+      garage.add(westWall);
+
+      const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.05, 24), slabMat);
+      eastWall.position.set(12.8, y + 0.96, 0);
+      garage.add(eastWall);
+    }
+
+    // 3 Sloped Concrete Drive Ramps connecting Level 0 -> 1 -> 2 -> 3
+    // Alternating lanes in East Bay:
+    // Ramp 0->1: x = +6.55, z: +7.5 -> -7.5 (climbs north)
+    // Ramp 1->2: x = +10.85, z: -7.5 -> +7.5 (climbs south)
+    // Ramp 2->3: x = +6.55, z: +7.5 -> -7.5 (climbs north)
+    this._garageRamps = [
+      { lx: 6.55, halfW: 2.1, zStart: 7.5, zEnd: -7.5, yStart: 0.44, yEnd: 4.24 },
+      { lx: 10.85, halfW: 2.1, zStart: -7.5, zEnd: 7.5, yStart: 4.24, yEnd: 8.04 },
+      { lx: 6.55, halfW: 2.1, zStart: 7.5, zEnd: -7.5, yStart: 8.04, yEnd: 11.84 },
+    ];
+
+    for (const r of this._garageRamps) {
+      const dz = r.zEnd - r.zStart;
+      const dy = r.yEnd - r.yStart;
+      const run = Math.abs(dz);
+      const hyp = Math.hypot(run, dy);
+      const pitch = Math.atan2(dy, dz); // rotation around X axis
+
+      const midZ = (r.zStart + r.zEnd) * 0.5;
+      const midY = (r.yStart + r.yEnd) * 0.5 - 0.18;
+
+      const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(r.halfW * 2, 0.36, hyp), slabMat);
+      rampMesh.position.set(r.lx, midY, midZ);
+      rampMesh.rotation.x = -pitch;
+      rampMesh.castShadow = true;
+      rampMesh.receiveShadow = true;
+      garage.add(rampMesh);
+
+      const rampPad = new THREE.Mesh(new THREE.PlaneGeometry(r.halfW * 1.85, hyp), deckAsphaltMat);
+      rampPad.position.set(r.lx, midY + 0.19, midZ);
+      rampPad.rotation.x = -Math.PI / 2 - pitch;
+      rampPad.receiveShadow = true;
+      garage.add(rampPad);
+
+      const arrowStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.18, hyp * 0.72), stripeMat);
+      arrowStrip.position.set(r.lx, midY + 0.2, midZ);
+      arrowStrip.rotation.x = -Math.PI / 2 - pitch;
+      garage.add(arrowStrip);
+
+      const rampBody = new CANNON.Body({ mass: 0 });
+      rampBody.addShape(new CANNON.Box(new CANNON.Vec3(r.halfW, 0.18, hyp * 0.5)));
+      rampBody.position.set(gx + r.lx, midY, gz + midZ);
+      rampBody.quaternion.setFromEuler(-pitch, 0, 0);
+      this._addPhysicsBody(rampBody);
     }
 
     const addPerimeterWall = (lx, lz, w, d, h = 2.6) => {
@@ -730,7 +890,7 @@ export class DistrictExpander {
       const wBody = new CANNON.Body({ mass: 0 });
       wBody.addShape(new CANNON.Box(new CANNON.Vec3(w * 0.5, h * 0.5, d * 0.5)));
       wBody.position.set(gx + lx, h * 0.5, gz + lz);
-      this.physicsWorld.addBody(wBody);
+      this._addPhysicsBody(wBody);
 
       this._registerBoxCollider(gx + lx, gz + lz, w * 0.5, d * 0.5);
     };
@@ -743,7 +903,7 @@ export class DistrictExpander {
     addPerimeterWall(12.75, 8.5, 0.5, 7, 3.6);
 
     const pillarGeo = new THREE.BoxGeometry(0.75, 11.8, 0.75);
-    for (const px of [-12.2, -4.5, 4.5, 12.2]) {
+    for (const px of [-12.2, -4.5, 4.1, 12.2]) {
       for (const pz of [-11.5, 11.5]) {
         const col = new THREE.Mesh(pillarGeo, slabMat);
         col.position.set(px, 5.9, pz);
@@ -753,7 +913,7 @@ export class DistrictExpander {
         const pBody = new CANNON.Body({ mass: 0 });
         pBody.addShape(new CANNON.Box(new CANNON.Vec3(0.4, 5.9, 0.4)));
         pBody.position.set(gx + px, 5.9, gz + pz);
-        this.physicsWorld.addBody(pBody);
+        this._addPhysicsBody(pBody);
 
         this.obstacles.push({ x: gx + px, z: gz + pz, radius: 0.65 });
       }
@@ -842,7 +1002,7 @@ export class DistrictExpander {
     const promBody = new CANNON.Body({ mass: 0 });
     promBody.addShape(new CANNON.Box(new CANNON.Vec3(22, 0.14, 66)));
     promBody.position.set(34, 0.14, -198);
-    this.physicsWorld.addBody(promBody);
+    this._addPhysicsBody(promBody);
 
     const pierZs = [-168, -195, -222, -249];
     const pilingGeo = new THREE.CylinderGeometry(0.18, 0.2, 2.6, 8);
@@ -866,7 +1026,7 @@ export class DistrictExpander {
       const pierBody = new CANNON.Body({ mass: 0 });
       pierBody.addShape(new CANNON.Box(new CANNON.Vec3(44, 0.21, 3.0)));
       pierBody.position.set(98, 0.21, pz);
-      this.physicsWorld.addBody(pierBody);
+      this._addPhysicsBody(pierBody);
 
       for (let px = 58; px <= 140; px += 10) {
         for (const side of [-2.85, 2.85]) {
@@ -908,7 +1068,7 @@ export class DistrictExpander {
         const railCollider = new CANNON.Body({ mass: 0 });
         railCollider.addShape(new CANNON.Box(new CANNON.Vec3(railLen * 0.5, 0.65, 0.14)));
         railCollider.position.set(railMidX, 0.42 + 0.55, pz + side);
-        this.physicsWorld.addBody(railCollider);
+        this._addPhysicsBody(railCollider);
         this._registerBoxCollider(railMidX, pz + side, railLen * 0.5, 0.22);
       }
 
@@ -924,7 +1084,7 @@ export class DistrictExpander {
       const endCollider = new CANNON.Body({ mass: 0 });
       endCollider.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 0.65, 2.86)));
       endCollider.position.set(141.75, 0.42 + 0.55, pz);
-      this.physicsWorld.addBody(endCollider);
+      this._addPhysicsBody(endCollider);
       this._registerBoxCollider(141.75, pz, 0.22, 2.86);
     }
 
@@ -963,7 +1123,7 @@ export class DistrictExpander {
       const prCollider = new CANNON.Body({ mass: 0 });
       prCollider.addShape(new CANNON.Box(new CANNON.Vec3(0.18, 0.65, len * 0.5)));
       prCollider.position.set(55.6, 0.28 + 0.55, midZ);
-      this.physicsWorld.addBody(prCollider);
+      this._addPhysicsBody(prCollider);
       this._registerBoxCollider(55.6, midZ, 0.24, len * 0.5);
     }
 
@@ -994,6 +1154,9 @@ export class DistrictExpander {
       clearcoat: 0.9,
       envMapIntensity: 1.35,
     });
+    clubGlassMat.userData.isWindowFacade = true;
+    clubGlassMat.userData.dayEmissive = 0.3;
+    clubGlassMat.userData.nightEmissive = 0.96;
 
     const plinthTier1 = new THREE.Mesh(new THREE.BoxGeometry(19.4, 0.56, 27.4), plinthTrimMat);
     plinthTier1.position.y = 0.28;
@@ -1075,7 +1238,7 @@ export class DistrictExpander {
     const cBody = new CANNON.Body({ mass: 0 });
     cBody.addShape(new CANNON.Box(new CANNON.Vec3(9.7, 4.8, 13.7)));
     cBody.position.set(24, 4.8, -176);
-    this.physicsWorld.addBody(cBody);
+    this._addPhysicsBody(cBody);
 
     const { hullGeo, keelGeo } = this._createWaterlineYachtGeometry();
     const hullMat = new THREE.MeshPhysicalMaterial({
@@ -1161,25 +1324,20 @@ export class DistrictExpander {
       const yBody = new CANNON.Body({ mass: 0 });
       yBody.addShape(new CANNON.Box(new CANNON.Vec3(13.5, 2.2, 3.2)));
       yBody.position.set(ys.x + (ys.yaw === 0 ? 1.5 : -1.5), 1.4, ys.z);
-      this.physicsWorld.addBody(yBody);
+      this._addPhysicsBody(yBody);
 
       this._registerBoxCollider(ys.x + (ys.yaw === 0 ? 1.5 : -1.5), ys.z, 13.5, 3.2);
     }
   }
 
   _buildNorthernBayHorizon() {
-    const bayMat = new THREE.MeshPhysicalMaterial({
-      color: '#0e4e7a',
-      roughness: 0.16,
-      metalness: 0.15,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.12,
-      reflectivity: 0.85,
-      envMapIntensity: 1.1,
-    });
-    const northBay = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1100), bayMat);
-    northBay.rotation.x = -Math.PI / 2;
-    northBay.position.set(340, -0.24, -840);
+    // Strictly east of urban north apron (X: [60..1200], Z: [-1200..-280]) with Gerstner + Beer-Lambert water
+    const bayMat = this.oceanSystem.createWaterMaterial({ isRiver: false });
+    const bayGeo = new THREE.PlaneGeometry(1140, 920, 48, 48);
+    bayGeo.rotateX(-Math.PI / 2);
+    const northBay = new THREE.Mesh(bayGeo, bayMat);
+    northBay.position.set(630, -0.24, -740);
+    northBay.name = 'BiscayneNorthernBay';
     this.group.add(northBay);
 
     const islandSandMat = new THREE.MeshStandardMaterial({ color: '#9c8a72', roughness: 0.94 });
@@ -1188,9 +1346,9 @@ export class DistrictExpander {
 
     const islands = [
       { x: 245, z: -565, rx: 58, rz: 24, h: 4.5 },
-      { x: -125, z: -690, rx: 72, rz: 28, h: 5.2 },
+      { x: 145, z: -690, rx: 64, rz: 26, h: 5.2 },
       { x: 485, z: -760, rx: 85, rz: 32, h: 6.0 },
-      { x: 140, z: -890, rx: 110, rz: 36, h: 6.8 },
+      { x: 290, z: -890, rx: 110, rz: 36, h: 6.8 },
     ];
 
     for (const isl of islands) {
@@ -1221,15 +1379,54 @@ export class DistrictExpander {
     }
   }
 
-  sampleGroundHeight(x, z) {
+  sampleGroundHeight(x, z, currentY = 0) {
     for (const d of this.dockZones) {
       if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ) {
         return d.y;
       }
     }
-    if (x >= -125 && x <= -99 && z >= -116 && z <= -92) {
-      return 0.44;
+
+    // Multi-level Downtown Parking Garage floor & ramp height solver
+    const gx = -112;
+    const gz = -104;
+    if (x >= gx - 13 && x <= gx + 13 && z >= gz - 12 && z <= gz + 12) {
+      const lx = x - gx;
+      const lz = z - gz;
+      const candidates = [0.44];
+
+      if (lx <= 4.6) {
+        candidates.push(4.24, 8.04, 11.84);
+      } else if (Math.abs(lz) >= 7.5) {
+        candidates.push(4.24, 8.04, 11.84);
+      }
+
+      if (this._garageRamps) {
+        for (const r of this._garageRamps) {
+          if (Math.abs(lx - r.lx) <= r.halfW + 0.15) {
+            const minZ = Math.min(r.zStart, r.zEnd);
+            const maxZ = Math.max(r.zStart, r.zEnd);
+            if (lz >= minZ - 0.3 && lz <= maxZ + 0.3) {
+              const t = THREE.MathUtils.clamp((lz - r.zStart) / (r.zEnd - r.zStart), 0, 1);
+              candidates.push(THREE.MathUtils.lerp(r.yStart, r.yEnd, t));
+            }
+          }
+        }
+      }
+
+      let bestY = candidates[0];
+      let bestDist = Infinity;
+      for (const cy of candidates) {
+        if (cy <= currentY + 1.45) {
+          const d = Math.abs(cy - currentY);
+          if (d < bestDist) {
+            bestDist = d;
+            bestY = cy;
+          }
+        }
+      }
+      return bestY;
     }
+
     if (x >= -222 && x <= -159 && z >= -24 && z <= 24) {
       return 0.16;
     }
@@ -1239,7 +1436,7 @@ export class DistrictExpander {
         const shorelineX = WORLD.waterlineX - 3.0;
         const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
         const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
-        return Math.max(-1.25, 0.22 - t * 0.44);
+        return Math.max(-3.6, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.14);
       }
       if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
       return 0.0;
@@ -1265,14 +1462,15 @@ export class DistrictExpander {
         { x: -140.5, z: 144 },
         { x: -140.5, z: -144 },
       ],
-      // Grand 5-Region Highway Loop connecting Downtown, North Foothills, Starlight Hills & Route 66
       [
         { x: -140, z: -475 },
         { x: -815, z: -475 },
         { x: -815, z: 635 },
         { x: 555, z: 635 },
         { x: 555, z: 325 },
-        { x: -140, z: 325 },
+        { x: 0, z: 325 },
+        { x: 0, z: 144 },
+        { x: -140, z: 144 },
       ],
     ];
   }
@@ -1286,11 +1484,20 @@ export class DistrictExpander {
     if (this.fountainRing) {
       this.fountainRing.rotation.z = elapsed * 0.8;
     }
+    this.oceanSystem?.update(dt, elapsed);
     this.bankInterior.update(dt, elapsed, context || {});
     this.regionManager.update(dt, elapsed);
   }
 
   dispose() {
+    for (const body of this._physicsBodies) {
+      this.physicsWorld?.removeBody(body);
+    }
+    this._physicsBodies.length = 0;
+    for (const d of this._disposables) {
+      d.dispose?.();
+    }
+    this._disposables.length = 0;
     this.bankInterior?.dispose();
     this.regionManager?.dispose();
     this.group.traverse((obj) => {

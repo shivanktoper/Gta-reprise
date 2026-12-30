@@ -1,5 +1,14 @@
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const CONTACTS = [
   {
     id: 'lucia',
@@ -15,7 +24,7 @@ const CONTACTS = [
     role: 'Fixer · Neon Tide Ops',
     number: '555-0124',
     color: '#d4b26a',
-    actionLabel: 'Launch Next Contract',
+    actionLabel: 'Contract / Live Intel',
   },
   {
     id: 'elena',
@@ -26,12 +35,24 @@ const CONTACTS = [
     actionLabel: 'Deliver Supercar ($0)',
   },
   {
-    id: 'dex',
-    name: 'Dex "Ghost" Vance',
-    role: 'Armory & VCPD Bribes',
+    id: 'dex_bribe',
+    contactId: 'dex',
+    overrideCode: '555-0142',
+    name: 'Dex (VCPD Bribe)',
+    role: 'Scramble Police Scanners',
     number: '555-0142',
     color: '#86d98a',
-    actionLabel: 'Supply Drop / Clear Heat',
+    actionLabel: 'Clear 1 Wanted Star ($500)',
+  },
+  {
+    id: 'dex_supply',
+    contactId: 'dex',
+    overrideCode: '555-0177',
+    name: 'Dex (Supply Drop)',
+    role: 'Armory & Kevlar Courier',
+    number: '555-0177',
+    color: '#5ad1e8',
+    actionLabel: 'Armor, Medkit & Carbine',
   },
   {
     id: '911',
@@ -43,12 +64,13 @@ const CONTACTS = [
   },
 ];
 
+// Valid WeatherTimeSystem IDs: ['clear', 'haze', 'overcast', 'storm']
 const WEATHER_PRESETS = [
-  { id: 'sunset', label: 'Sunset Clear', time: 18.5 },
-  { id: 'dawn', label: 'Golden Dawn', time: 6.5 },
-  { id: 'noon', label: 'Tropical Noon', time: 12.5 },
-  { id: 'rain', label: 'Neon Rain', time: 21.5 },
-  { id: 'fog', label: 'Harbor Fog', time: 5.5 },
+  { id: 'clear', label: 'Sunset Clear', time: 18.5 },
+  { id: 'haze', label: 'Golden Dawn Haze', time: 6.5 },
+  { id: 'clear', label: 'Tropical Noon', time: 12.5 },
+  { id: 'overcast', label: 'Harbor Overcast', time: 16.5 },
+  { id: 'haze', label: 'Neon Dusk Haze', time: 20.5 },
   { id: 'storm', label: 'Midnight Storm', time: 23.5 },
 ];
 
@@ -58,14 +80,6 @@ const CAMERA_MODES = [
   { id: 'close', label: 'Close Shoulder' },
 ];
 
-/**
- * Interactive Corner Smartphone ([P] Key):
- * - Home Screen, Contacts & Live Calls (synthesized ringtone + voice cadence)
- * - Functional Keypad Dialer (911, 555-0199 Supercar, 555-0142 Bribe VCPD, 555-0177 Armor/HP)
- * - 50-Mission Campaign App (browse & launch Acts I-V)
- * - 5-Region Interactive GPS Map
- * - Camera Mode & Weather/Time Switcher
- */
 export class PhoneSystem {
   constructor(options = {}) {
     this.input = options.input || null;
@@ -77,7 +91,7 @@ export class PhoneSystem {
     this.districts = options.districts || null;
     this.weatherSystem = options.weatherSystem || null;
     this.atmosphere = options.atmosphere || null;
-    this.getCredits = options.getCredits || (() => 0);
+    this.getCredits = options.getCredits || (() => window.__viceCredits ?? 0);
     this.onCreditsChange = options.onCreditsChange || (() => {});
     this.onHealthChange = options.onHealthChange || (() => {});
     this.onArmorChange = options.onArmorChange || (() => {});
@@ -87,7 +101,7 @@ export class PhoneSystem {
     this.onWeatherOverride = options.onWeatherOverride || (() => {});
 
     this.isOpen = false;
-    this.activeApp = 'home'; // home | contacts | dialer | missions | map | camera | weather
+    this.activeApp = 'home';
     this.selectedAct = 1;
     this.dialBuffer = '';
     this.customPin = null;
@@ -100,6 +114,7 @@ export class PhoneSystem {
     this._regionText = 'OCEAN DRIVE';
 
     this._buildUI();
+    this._bindKeyboard();
   }
 
   _getAudioCtx() {
@@ -201,7 +216,6 @@ export class PhoneSystem {
       userSelect: 'none',
     });
 
-    // Top notch & status bar
     this.statusBar = document.createElement('div');
     Object.assign(this.statusBar.style, {
       display: 'flex',
@@ -217,10 +231,9 @@ export class PhoneSystem {
     this.statusBar.innerHTML = `
       <span id="phone-clock" style="font-weight:600;color:#d4b26a;">18:45</span>
       <span id="phone-carrier" style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.58);">VICE-5G</span>
-      <button id="phone-close-btn" type="button" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:#eef0f4;border-radius:4px;padding:1px 6px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">[P]</button>
+      <button id="phone-close-btn" type="button" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:#eef0f4;border-radius:4px;padding:1px 6px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">[P / ESC]</button>
     `;
 
-    // Active Call Banner (shown when calling)
     this.callBanner = document.createElement('div');
     Object.assign(this.callBanner.style, {
       display: 'none',
@@ -233,7 +246,6 @@ export class PhoneSystem {
       flexShrink: '0',
     });
 
-    // Screen content container
     this.screen = document.createElement('div');
     Object.assign(this.screen.style, {
       flex: '1',
@@ -244,7 +256,6 @@ export class PhoneSystem {
       gap: '10px',
     });
 
-    // Bottom navigation dock
     this.navBar = document.createElement('div');
     Object.assign(this.navBar.style, {
       display: 'flex',
@@ -276,6 +287,37 @@ export class PhoneSystem {
     this._renderApp();
   }
 
+  _bindKeyboard() {
+    this._onKeyDown = (e) => {
+      if (!this.isOpen) return;
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.setOpen(false);
+        return;
+      }
+      if (this.activeApp !== 'dialer') return;
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
+      const key = e.key;
+      if (/^[0-9*#]$/.test(key)) {
+        e.preventDefault();
+        this._playDTMF(key);
+        if (this.dialBuffer.length < 12) {
+          this.dialBuffer += key;
+          this._renderApp();
+        }
+      } else if (e.code === 'Backspace') {
+        e.preventDefault();
+        this.dialBuffer = this.dialBuffer.slice(0, -1);
+        this._renderApp();
+      } else if (e.code === 'Enter' && this.dialBuffer) {
+        e.preventDefault();
+        this.dialNumber(this.dialBuffer);
+      }
+    };
+    window.addEventListener('keydown', this._onKeyDown);
+  }
+
   toggle() {
     this.setOpen(!this.isOpen);
     return this.isOpen;
@@ -290,6 +332,10 @@ export class PhoneSystem {
         document.exitPointerLock?.();
       }
       this._renderApp();
+    } else {
+      clearTimeout(this._callTimeout);
+      this._stopRingtone();
+      this._endCallBanner();
     }
   }
 
@@ -322,22 +368,21 @@ export class PhoneSystem {
       return;
     }
     if (clean === '5550142' || clean === '0142') {
-      this.placeCall('dex', { overrideCode: '555-0142' });
+      this.placeCall('dex_bribe', { overrideCode: '555-0142' });
       return;
     }
     if (clean === '5550177' || clean === '0177') {
-      this.placeCall('dex', { overrideCode: '555-0177' });
+      this.placeCall('dex_supply', { overrideCode: '555-0177' });
       return;
     }
 
     const contact = CONTACTS.find((c) => c.number.replace(/[^0-9]/g, '') === clean);
     if (contact) {
-      this.placeCall(contact.id);
+      this.placeCall(contact.id, { overrideCode: contact.overrideCode || null });
       return;
     }
 
-    // Unknown number voicemail tone
-    this._startCallBanner(`Dialing ${rawNum}`, 'NO ANSWER', '#9aa3b2');
+    this._startCallBanner(`Dialing ${escapeHtml(rawNum)}`, 'NO ANSWER', '#9aa3b2');
     this._startRingtone();
     clearTimeout(this._callTimeout);
     this._callTimeout = setTimeout(() => {
@@ -350,8 +395,10 @@ export class PhoneSystem {
     }, 1250);
   }
 
-  placeCall(contactId, { overrideCode = null } = {}) {
-    const contact = CONTACTS.find((c) => c.id === contactId) || CONTACTS[0];
+  placeCall(contactKey, { overrideCode = null } = {}) {
+    const contact =
+      CONTACTS.find((c) => c.id === contactKey || c.contactId === contactKey) || CONTACTS[0];
+    const resolvedOverride = overrideCode || contact.overrideCode || null;
     clearTimeout(this._callTimeout);
     this._startCallBanner(contact.name, 'RINGING', contact.color);
     this._startRingtone();
@@ -359,7 +406,7 @@ export class PhoneSystem {
     this._callTimeout = setTimeout(() => {
       this._stopRingtone();
       this._startCallBanner(contact.name, 'CONNECTED', '#68d391');
-      this._executeContactAction(contact, overrideCode);
+      this._executeContactAction(contact, resolvedOverride);
 
       this._callTimeout = setTimeout(() => {
         this._endCallBanner();
@@ -372,8 +419,8 @@ export class PhoneSystem {
     this.callBanner.style.display = 'flex';
     this.callBanner.innerHTML = `
       <div>
-        <div style="font-weight:600;color:${color};letter-spacing:0.08em;text-transform:uppercase;">${name}</div>
-        <div style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.65);">${status}…</div>
+        <div style="font-weight:600;color:${escapeHtml(color)};letter-spacing:0.08em;text-transform:uppercase;">${escapeHtml(name)}</div>
+        <div style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.65);">${escapeHtml(status)}…</div>
       </div>
       <button id="phone-hangup-btn" type="button" style="background:rgba(224,90,104,0.22);border:1px solid rgba(224,90,104,0.55);color:#eef0f4;border-radius:4px;padding:3px 8px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">END</button>
     `;
@@ -412,7 +459,9 @@ export class PhoneSystem {
   }
 
   _executeContactAction(contact, overrideCode) {
-    if (overrideCode === '555-0199' || contact.id === 'elena') {
+    const cid = contact.contactId || contact.id;
+
+    if (overrideCode === '555-0199' || cid === 'elena') {
       this._deliverSupercarNearby();
       this.dialogue?.startSequence(
         [{ speaker: 'ELENA', text: 'Key fob synced. Your tuned Vice Supercar just rolled up right beside you!' }],
@@ -438,26 +487,27 @@ export class PhoneSystem {
         );
       } else {
         this.dialogue?.startSequence(
-          [{ speaker: 'DEX', text: 'Bribe costs $500 cash. Earn a little more on the street or hit an ATM.' }],
+          [{ speaker: 'DEX', text: 'Bribe costs $500 cash. Earn a little more on the street or finish a contract.' }],
           { autoAdvanceMs: 3200 }
         );
       }
+      this.missions?.onPhoneCall?.('dex');
       return;
     }
 
-    if (overrideCode === '555-0177' || contact.id === 'dex') {
+    if (overrideCode === '555-0177' || cid === 'dex') {
       this.onHealthChange(100);
       this.onArmorChange(100);
       this.onWeaponUnlock('Carbine Rifle');
       this.dialogue?.startSequence(
-        [{ speaker: 'DEX', text: 'Tactical courier dropped Kevlar Body Armor, Med-Kits, and an Armory unlock right to your kit.' }],
+        [{ speaker: 'DEX', text: 'Tactical courier dropped Kevlar Body Armor, Med-Kits, and a Carbine Rifle right to your kit.' }],
         { autoAdvanceMs: 3600 }
       );
       this.missions?.onPhoneCall?.('dex');
       return;
     }
 
-    if (contact.id === 'lucia') {
+    if (cid === 'lucia') {
       this.onStaminaBoost(100);
       this.onHealthChange(35);
       this.dialogue?.startSequence(
@@ -468,20 +518,29 @@ export class PhoneSystem {
       return;
     }
 
-    if (contact.id === 'rafael') {
-      const nextId = this.missions?.getNextUnfinishedMissionId?.() || 1;
-      if (!this.missions?.activeMission) {
+    if (cid === 'rafael') {
+      const activeM = this.missions?.activeMission;
+      if (activeM) {
+        this.dialogue?.startSequence(
+          [{
+            speaker: 'RAFAEL',
+            text: `Eyes on ${activeM.code} (${activeM.title}) in ${activeM.region}. Current objective: ${activeM.label}. Stay sharp.`,
+          }],
+          { autoAdvanceMs: 3800 }
+        );
+      } else {
+        const nextId = this.missions?.getNextUnfinishedMissionId?.() || 1;
         this.missions?.startMission?.(nextId);
+        this.dialogue?.startSequence(
+          [{ speaker: 'RAFAEL', text: `Uploading encrypted contract M${String(nextId).padStart(2, '0')} to your HUD. Don't keep the Vice City buyers waiting.` }],
+          { autoAdvanceMs: 3800 }
+        );
       }
-      this.dialogue?.startSequence(
-        [{ speaker: 'RAFAEL', text: `Uploading encrypted contract M${String(nextId).padStart(2, '0')} to your HUD. Don't keep the Vice City buyers waiting.` }],
-        { autoAdvanceMs: 3800 }
-      );
       this.missions?.onPhoneCall?.('rafael');
       return;
     }
 
-    if (contact.id === '911') {
+    if (cid === '911') {
       const stars = this.wanted?.stars || 0;
       if (stars > 0) {
         this.wanted?.setWantedLevel(Math.min(5, stars + 1));
@@ -503,21 +562,13 @@ export class PhoneSystem {
   _renderApp() {
     this.screen.innerHTML = '';
 
-    if (this.activeApp === 'home') {
-      this._renderHome();
-    } else if (this.activeApp === 'contacts') {
-      this._renderContacts();
-    } else if (this.activeApp === 'dialer') {
-      this._renderDialer();
-    } else if (this.activeApp === 'missions') {
-      this._renderMissions();
-    } else if (this.activeApp === 'map') {
-      this._renderMap();
-    } else if (this.activeApp === 'camera') {
-      this._renderCamera();
-    } else if (this.activeApp === 'weather') {
-      this._renderWeather();
-    }
+    if (this.activeApp === 'home') this._renderHome();
+    else if (this.activeApp === 'contacts') this._renderContacts();
+    else if (this.activeApp === 'dialer') this._renderDialer();
+    else if (this.activeApp === 'missions') this._renderMissions();
+    else if (this.activeApp === 'map') this._renderMap();
+    else if (this.activeApp === 'camera') this._renderCamera();
+    else if (this.activeApp === 'weather') this._renderWeather();
   }
 
   _renderHome() {
@@ -532,10 +583,10 @@ export class PhoneSystem {
       border: '1px solid rgba(212,178,106,0.28)',
     });
     header.innerHTML = `
-      <div style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;">${this._regionText}</div>
-      <div style="font-size:20px;font-weight:600;letter-spacing:0.06em;margin:3px 0;">${this._clockText}</div>
+      <div style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;">${escapeHtml(this._regionText)}</div>
+      <div style="font-size:20px;font-weight:600;letter-spacing:0.06em;margin:3px 0;">${escapeHtml(this._clockText)}</div>
       <div style="font-size:10px;color:rgba(238,240,244,0.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        ${activeM ? `Active: M${String(activeM.id).padStart(2, '0')} · ${activeM.title}` : `Neon Tide: ${completedCount}/50 Missions`}
+        ${activeM ? `Active: M${String(activeM.id).padStart(2, '0')} · ${escapeHtml(activeM.title)}` : `Neon Tide: ${completedCount}/50 Missions`}
       </div>
     `;
     this.screen.appendChild(header);
@@ -549,7 +600,7 @@ export class PhoneSystem {
     });
 
     const apps = [
-      { id: 'contacts', icon: 'CALLS', title: 'Contacts', sub: '5 VIP Lines', accent: '#68d391' },
+      { id: 'contacts', icon: 'CALLS', title: 'Contacts', sub: '6 VIP Lines', accent: '#68d391' },
       { id: 'dialer', icon: 'DIAL', title: 'Keypad', sub: '911 · 555 Codes', accent: '#5ad1e8' },
       { id: 'missions', icon: '50 OPS', title: 'Campaign', sub: `${completedCount}/50 Done`, accent: '#d4b26a' },
       { id: 'map', icon: 'GPS', title: '5-Region Map', sub: 'Pin Waypoint', accent: '#e288b4' },
@@ -570,9 +621,9 @@ export class PhoneSystem {
         cursor: 'pointer',
       });
       btn.innerHTML = `
-        <div style="font-size:9px;font-weight:700;letter-spacing:0.14em;color:${app.accent};margin-bottom:5px;">${app.icon}</div>
-        <div style="font-size:12px;font-weight:600;">${app.title}</div>
-        <div style="font-size:10px;color:rgba(238,240,244,0.55);margin-top:2px;">${app.sub}</div>
+        <div style="font-size:9px;font-weight:700;letter-spacing:0.14em;color:${escapeHtml(app.accent)};margin-bottom:5px;">${escapeHtml(app.icon)}</div>
+        <div style="font-size:12px;font-weight:600;">${escapeHtml(app.title)}</div>
+        <div style="font-size:10px;color:rgba(238,240,244,0.55);margin-top:2px;">${escapeHtml(app.sub)}</div>
       `;
       btn.addEventListener('click', () => {
         this._playTone(680, 0, 0.04, 0.015);
@@ -617,12 +668,14 @@ export class PhoneSystem {
       });
       card.innerHTML = `
         <div style="min-width:0;">
-          <div style="font-size:11.5px;font-weight:600;color:${c.color};">${c.name}</div>
-          <div style="font-size:9.5px;color:rgba(238,240,244,0.62);margin-top:2px;">${c.number} · ${c.actionLabel}</div>
+          <div style="font-size:11.5px;font-weight:600;color:${escapeHtml(c.color)};">${escapeHtml(c.name)}</div>
+          <div style="font-size:9.5px;color:rgba(238,240,244,0.62);margin-top:2px;">${escapeHtml(c.number)} · ${escapeHtml(c.actionLabel)}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:5px 10px;border-radius:6px;border:1px solid ${c.color}66;background:${c.color}22;color:#eef0f4;font-size:9.5px;font-weight:600;letter-spacing:0.1em;cursor:pointer;">CALL</button>
+        <button type="button" style="flex-shrink:0;padding:5px 10px;border-radius:6px;border:1px solid ${escapeHtml(c.color)}66;background:${escapeHtml(c.color)}22;color:#eef0f4;font-size:9.5px;font-weight:600;letter-spacing:0.1em;cursor:pointer;">CALL</button>
       `;
-      card.querySelector('button').addEventListener('click', () => this.placeCall(c.id));
+      card.querySelector('button').addEventListener('click', () =>
+        this.placeCall(c.id, { overrideCode: c.overrideCode || null })
+      );
       this.screen.appendChild(card);
     }
   }
@@ -639,14 +692,18 @@ export class PhoneSystem {
       justifyContent: 'space-between',
       minHeight: '40px',
     });
-    display.innerHTML = `
-      <span style="font-size:17px;font-weight:600;letter-spacing:0.14em;color:#eef0f4;">${this.dialBuffer || 'ENTER #'}</span>
-      <button id="dial-del" type="button" style="background:none;border:none;color:rgba(238,240,244,0.65);font-size:11px;cursor:pointer;">DEL</button>
-    `;
-    display.querySelector('#dial-del').addEventListener('click', () => {
+    const numSpan = document.createElement('span');
+    numSpan.style.cssText = 'font-size:17px;font-weight:600;letter-spacing:0.14em;color:#eef0f4;';
+    numSpan.textContent = this.dialBuffer || 'ENTER #';
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'DEL';
+    delBtn.style.cssText = 'background:none;border:none;color:rgba(238,240,244,0.65);font-size:11px;cursor:pointer;';
+    delBtn.addEventListener('click', () => {
       this.dialBuffer = this.dialBuffer.slice(0, -1);
       this._renderApp();
     });
+    display.append(numSpan, delBtn);
     this.screen.appendChild(display);
 
     const keypad = document.createElement('div');
@@ -700,7 +757,6 @@ export class PhoneSystem {
     });
     this.screen.appendChild(callBtn);
 
-    // Quick dial shortcuts
     const quick = document.createElement('div');
     Object.assign(quick.style, {
       display: 'flex',
@@ -737,10 +793,7 @@ export class PhoneSystem {
 
   _renderMissions() {
     const actTabs = document.createElement('div');
-    Object.assign(actTabs.style, {
-      display: 'flex',
-      gap: '4px',
-    });
+    Object.assign(actTabs.style, { display: 'flex', gap: '4px' });
     for (const act of STORY_ACTS) {
       const active = this.selectedAct === act.act;
       const b = document.createElement('button');
@@ -790,8 +843,8 @@ export class PhoneSystem {
       });
       row.innerHTML = `
         <div style="min-width:0;">
-          <div style="font-size:10.5px;font-weight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${m.code} · ${m.title}</div>
-          <div style="font-size:9px;color:rgba(238,240,244,0.56);">${m.type.toUpperCase()} · +$${m.reward}${isDone ? ' · ✓' : ''}</div>
+          <div style="font-size:10.5px;font-weight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
+          <div style="font-size:9px;color:rgba(238,240,244,0.56);">${escapeHtml(m.type.toUpperCase())} · +$${m.reward}${isDone ? ' · ✓' : ''}</div>
         </div>
         <button type="button" style="flex-shrink:0;padding:4px 8px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);background:rgba(212,178,106,0.15);color:#eef0f4;font-size:9px;font-weight:600;cursor:pointer;">${isActive ? 'RESET' : 'GO'}</button>
       `;
@@ -823,7 +876,7 @@ export class PhoneSystem {
     this.screen.appendChild(mapCanvas);
 
     const ctx = mapCanvas.getContext('2d');
-    const worldSpan = 560; // -280..280 mapped nicely
+    const worldSpan = 560;
     const toPx = (wx, wz) => ({
       x: (wx / worldSpan + 0.5) * mapCanvas.width,
       y: (wz / worldSpan + 0.5) * mapCanvas.height,
@@ -832,16 +885,14 @@ export class PhoneSystem {
     ctx.fillStyle = '#0e131d';
     ctx.fillRect(0, 0, 248, 248);
 
-    // Ocean East
     const sea = toPx(75, -280);
     ctx.fillStyle = '#123e59';
     ctx.fillRect(sea.x, 0, 248 - sea.x, 248);
 
-    // 5 Region labels & blocks
     const regions = [
       { name: 'OCEAN DR', x: 18, z: 10, color: 'rgba(212,178,106,0.28)' },
       { name: 'DOWNTOWN', x: -170, z: 0, color: 'rgba(90,209,232,0.28)' },
-      { name: 'VICE HARBOR', x: 110, z: -195, color: 'rgba(104,211,145,0.28)' },
+      { name: 'VICE HARBOR', x: 52, z: -195, color: 'rgba(104,211,145,0.28)' },
       { name: 'LEONIDA / REDROCK', x: -165, z: -215, color: 'rgba(246,173,85,0.28)' },
       { name: 'STARLIGHT HILLS', x: -185, z: 205, color: 'rgba(226,136,180,0.28)' },
     ];
@@ -857,7 +908,6 @@ export class PhoneSystem {
       ctx.fillText(r.name, p.x, p.y + 3);
     }
 
-    // Active mission waypoint
     const wp = this.missions?.getActiveWaypoint?.();
     if (wp) {
       const p = toPx(wp.x, wp.z);
@@ -868,7 +918,6 @@ export class PhoneSystem {
       ctx.stroke();
     }
 
-    // Custom pin
     if (this.customPin) {
       const p = toPx(this.customPin.x, this.customPin.z);
       ctx.fillStyle = '#e288b4';
@@ -877,7 +926,6 @@ export class PhoneSystem {
       ctx.fill();
     }
 
-    // Player dot
     const active = this.player?.getActive?.();
     if (active) {
       const p = toPx(active.pivot.position.x, active.pivot.position.z);
@@ -987,7 +1035,8 @@ export class PhoneSystem {
     for (const w of WEATHER_PRESETS) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.innerHTML = `<span>${w.label}</span><span style="color:#d4b26a;">${String(Math.floor(w.time)).padStart(2, '0')}:${w.time % 1 ? '30' : '00'}</span>`;
+      const timeStr = `${String(Math.floor(w.time)).padStart(2, '0')}:${w.time % 1 ? '30' : '00'}`;
+      btn.innerHTML = `<span>${escapeHtml(w.label)}</span><span style="color:#d4b26a;">${escapeHtml(timeStr)}</span>`;
       Object.assign(btn.style, {
         display: 'flex',
         justifyContent: 'space-between',
@@ -1002,7 +1051,11 @@ export class PhoneSystem {
       btn.addEventListener('click', () => {
         this._playTone(620, 880, 0.06, 0.02);
         this.weatherSystem?.setWeather?.(w.id);
-        this.weatherSystem?.setTimeOfDay?.(w.time);
+        if (this.weatherSystem?.setTime) {
+          this.weatherSystem.setTime(w.time);
+        } else {
+          this.weatherSystem?.setTimeOfDay?.(w.time);
+        }
         this.onWeatherOverride(w);
       });
       this.screen.appendChild(btn);
@@ -1012,6 +1065,7 @@ export class PhoneSystem {
   dispose() {
     clearTimeout(this._callTimeout);
     this._stopRingtone();
+    window.removeEventListener('keydown', this._onKeyDown);
     this.shell?.remove();
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});

@@ -12,19 +12,20 @@ const SPEAKER_PROFILES = {
 
 /**
  * Minimalist bottom-screen cutscene dialogue & phone subtitle system:
- * - Lifted cleanly above the minimap, speedometer & bottom control legend
- * - Supports both manual advance ([SPACE] / [ENTER] / Click) and optional
- *   auto-advance for live phone calls & radio chatter while driving
+ * - Queues overlapping sequences so no `onComplete` callback is ever dropped
+ * - Suppresses jump input while advancing subtitles with [SPACE] / [ENTER]
  * - Smooth cutscene camera close-up framing & subtle Web Audio cadence blips
  */
 export class DialogueSystem {
   constructor(camera) {
     this.camera = camera;
     this.queue = [];
+    this._sequenceQueue = [];
     this.currentLine = null;
     this.lineElapsed = 0;
     this.autoAdvanceMs = 0;
     this.onComplete = null;
+    this._suppressJumpFrames = 0;
 
     this.camPosGoal = new THREE.Vector3();
     this.camLookGoal = new THREE.Vector3();
@@ -151,11 +152,28 @@ export class DialogueSystem {
     }
   }
 
-  startSequence(lines, { onComplete = null, autoAdvanceMs = 0 } = {}) {
+  startSequence(lines, { onComplete = null, autoAdvanceMs = 0, interrupt = false } = {}) {
     if (!lines || !lines.length) {
       if (onComplete) onComplete();
       return;
     }
+
+    if (this.currentLine && !interrupt) {
+      // Queue behind active dialogue so neither lines nor onComplete callbacks are lost
+      this._sequenceQueue.push({
+        lines: lines.slice(),
+        onComplete,
+        autoAdvanceMs: autoAdvanceMs || 0,
+      });
+      return;
+    }
+
+    if (this.currentLine && interrupt) {
+      const prevCb = this.onComplete;
+      this.onComplete = null;
+      if (prevCb) prevCb();
+    }
+
     this.queue = lines.slice();
     this.onComplete = onComplete;
     this.autoAdvanceMs = autoAdvanceMs || 0;
@@ -171,6 +189,14 @@ export class DialogueSystem {
       const cb = this.onComplete;
       this.onComplete = null;
       if (cb) cb();
+
+      if (this._sequenceQueue.length > 0) {
+        const nextSeq = this._sequenceQueue.shift();
+        this.startSequence(nextSeq.lines, {
+          onComplete: nextSeq.onComplete,
+          autoAdvanceMs: nextSeq.autoAdvanceMs,
+        });
+      }
       return;
     }
 
@@ -204,6 +230,7 @@ export class DialogueSystem {
 
   advance() {
     if (!this.currentLine) return;
+    this._suppressJumpFrames = 3;
     this._showNext();
   }
 
@@ -211,14 +238,23 @@ export class DialogueSystem {
     return Boolean(this.currentLine);
   }
 
+  shouldSuppressJump() {
+    return Boolean(this.currentLine) || this._suppressJumpFrames > 0;
+  }
+
   isCutsceneLocked() {
     return Boolean(this.currentLine && this.hasCamOverride);
   }
 
   update(dt, input) {
+    if (this._suppressJumpFrames > 0) {
+      this._suppressJumpFrames -= 1;
+    }
+
     if (!this.currentLine) return;
 
     if (input && (input.consumePress('Space') || input.consumePress('Enter'))) {
+      input.suppressKey?.('Space', 180);
       this.advance();
       return;
     }

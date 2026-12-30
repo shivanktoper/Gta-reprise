@@ -2,10 +2,16 @@ import * as THREE from 'three';
 
 export const WEATHER_STATES = ['clear', 'haze', 'overcast', 'storm'];
 
+const MAX_RAIN_CAPACITY = 1650;
+const MAX_SPLASH_CAPACITY = 520;
+
+const RAIN_COUNTS = { low: 450, medium: 950, high: 1650 };
+const SPLASH_COUNTS = { low: 140, medium: 300, high: 520 };
+
 const WEATHER_PRESETS = {
   clear: {
     label: 'CLEAR TROPICAL SUN',
-    cloudCoverage: 0.22,
+    cloudCoverage: 0.24,
     fogMult: 0.72,
     rainIntensity: 0.0,
     windStrength: 0.25,
@@ -17,7 +23,7 @@ const WEATHER_PRESETS = {
   },
   haze: {
     label: 'GOLDEN HAZE',
-    cloudCoverage: 0.38,
+    cloudCoverage: 0.4,
     fogMult: 1.35,
     rainIntensity: 0.0,
     windStrength: 0.18,
@@ -29,10 +35,10 @@ const WEATHER_PRESETS = {
   },
   overcast: {
     label: 'TROPICAL OVERCAST',
-    cloudCoverage: 0.82,
+    cloudCoverage: 0.84,
     fogMult: 1.65,
     rainIntensity: 0.08,
-    windStrength: 0.52,
+    windStrength: 0.54,
     godRayMult: 0.32,
     sunIntensityMult: 0.55,
     targetWetness: 0.42,
@@ -55,7 +61,7 @@ const WEATHER_PRESETS = {
 
 const TIME_KEYFRAMES = [
   {
-    hour: 0, // Midnight
+    hour: 0,
     zenith: '#050816',
     mid: '#0c1330',
     horizon: '#172145',
@@ -76,7 +82,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 1.0,
   },
   {
-    hour: 5.0, // Pre-dawn
+    hour: 5.0,
     zenith: '#111638',
     mid: '#3f2659',
     horizon: '#a34868',
@@ -97,7 +103,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.65,
   },
   {
-    hour: 6.5, // Dawn Pink
+    hour: 6.5,
     zenith: '#213a75',
     mid: '#9c4c86',
     horizon: '#ff857a',
@@ -118,7 +124,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.15,
   },
   {
-    hour: 10.5, // Morning Tropical
+    hour: 10.5,
     zenith: '#1357b5',
     mid: '#3693db',
     horizon: '#9fe2f7',
@@ -139,7 +145,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.0,
   },
   {
-    hour: 13.5, // Bright Tropical Noon
+    hour: 13.5,
     zenith: '#0f4fa8',
     mid: '#2b88d9',
     horizon: '#ade7fa',
@@ -160,7 +166,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.0,
   },
   {
-    hour: 17.75, // Golden-Hour Vice Sunset
+    hour: 17.75,
     zenith: '#191f4d',
     mid: '#8a2f7c',
     horizon: '#ff7445',
@@ -181,7 +187,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.08,
   },
   {
-    hour: 19.5, // Dusk Neon Twilight
+    hour: 19.5,
     zenith: '#0b102b',
     mid: '#3b1d52',
     horizon: '#a3355c',
@@ -202,7 +208,7 @@ const TIME_KEYFRAMES = [
     nightFactor: 0.75,
   },
   {
-    hour: 21.5, // Starry Moonlight Night
+    hour: 21.5,
     zenith: '#050816',
     mid: '#0c1330',
     horizon: '#172145',
@@ -348,10 +354,11 @@ export class WeatherTimeSystem {
     atmospherePipeline,
     {
       initialHour = 17.75,
-      timeScale = 0.08, // game hours per real second (~5 real min per full 24h cycle)
+      timeScale = 0.08,
       initialWeather = 'clear',
       quality = 'high',
       bindKeyboard = true,
+      groundSampler = null,
     } = {}
   ) {
     this.scene = scene;
@@ -360,6 +367,7 @@ export class WeatherTimeSystem {
     this.timeScale = timeScale;
     this.paused = false;
     this.quality = quality;
+    this.groundSampler = groundSampler;
 
     this.currentWeather = WEATHER_STATES.includes(initialWeather) ? initialWeather : 'clear';
     this.targetWeather = this.currentWeather;
@@ -385,11 +393,13 @@ export class WeatherTimeSystem {
     this.wetness = initPreset.targetWetness;
 
     // Night-time / dusk dynamic object registries
-    this._streetLamps = []; // { light, bulbMaterial, baseIntensity, baseEmissive }
-    this._windowMaterials = []; // { material, dayEmissive, nightEmissive }
-    this._neonMaterials = []; // { material, dayEmissive, nightEmissive, phase, pulseSpeed }
-    this._vehicleLights = []; // { headlights: Light[], headlightMeshes: Mesh[], brakelights: Mesh[], brakingFn?: () => boolean }
-    this._autoScanned = false;
+    this._streetLamps = [];
+    this._windowMaterials = [];
+    this._neonMaterials = [];
+    this._vehicleLights = [];
+    this._scannedObjects = new WeakSet();
+    this._scannedMaterials = new WeakSet();
+    this._lastScanCount = -1;
 
     // Lightning state
     this._lightningTimer = 4.0;
@@ -409,9 +419,9 @@ export class WeatherTimeSystem {
 
     this.thunderAudio = new ProceduralThunderAudio();
 
-    // Precipitation InstancedMeshes
-    this._rainMaxCount = quality === 'low' ? 450 : quality === 'medium' ? 950 : 1650;
-    this._splashMaxCount = quality === 'low' ? 140 : quality === 'medium' ? 300 : 520;
+    // Upfront capacity allocation prevents buffer overflow when switching quality low -> high
+    this._rainMaxCount = RAIN_COUNTS[quality] ?? MAX_RAIN_CAPACITY;
+    this._splashMaxCount = SPLASH_COUNTS[quality] ?? MAX_SPLASH_CAPACITY;
     this._rainMesh = null;
     this._splashMesh = null;
     this._rainParticles = [];
@@ -458,7 +468,16 @@ export class WeatherTimeSystem {
       window.addEventListener('keydown', this._onKeyDown);
     }
 
+    if (typeof window !== 'undefined') {
+      window.__weatherTime = this;
+      window.__weatherSharedUniforms = this.sharedUniforms;
+    }
+
     this.update(0, 0, new THREE.Vector3());
+  }
+
+  setGroundSampler(fn) {
+    this.groundSampler = fn;
   }
 
   _buildRainMeshes() {
@@ -471,13 +490,13 @@ export class WeatherTimeSystem {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this._rainMesh = new THREE.InstancedMesh(geo, mat, this._rainMaxCount);
+    this._rainMesh = new THREE.InstancedMesh(geo, mat, MAX_RAIN_CAPACITY);
     this._rainMesh.frustumCulled = false;
     this._rainMesh.count = 0;
     this._rainMesh.name = 'RainStreaksInstanced';
     this.scene.add(this._rainMesh);
 
-    for (let i = 0; i < this._rainMaxCount; i++) {
+    for (let i = 0; i < MAX_RAIN_CAPACITY; i++) {
       this._rainParticles.push({
         x: (Math.random() - 0.5) * 90,
         y: Math.random() * 34,
@@ -498,16 +517,19 @@ export class WeatherTimeSystem {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this._splashMesh = new THREE.InstancedMesh(geo, mat, this._splashMaxCount);
+    this._splashMesh = new THREE.InstancedMesh(geo, mat, MAX_SPLASH_CAPACITY);
     this._splashMesh.frustumCulled = false;
     this._splashMesh.count = 0;
     this._splashMesh.name = 'RainSplashesInstanced';
     this.scene.add(this._splashMesh);
 
-    for (let i = 0; i < this._splashMaxCount; i++) {
+    for (let i = 0; i < MAX_SPLASH_CAPACITY; i++) {
+      const x = (Math.random() - 0.5) * 76;
+      const z = (Math.random() - 0.5) * 76;
       this._splashParticles.push({
-        x: (Math.random() - 0.5) * 76,
-        z: (Math.random() - 0.5) * 76,
+        x,
+        y: 0.04,
+        z,
         age: Math.random(),
         life: 0.22 + Math.random() * 0.22,
         maxScale: 0.7 + Math.random() * 1.15,
@@ -515,7 +537,7 @@ export class WeatherTimeSystem {
     }
   }
 
-  // --- Public Time & Weather Controls (Phone App & Keyboard Hooks) ---
+  // --- Public Time & Weather Controls ---
 
   setTime(hour) {
     this.hour = ((hour % 24) + 24) % 24;
@@ -570,7 +592,6 @@ export class WeatherTimeSystem {
   }
 
   getTireGripMultiplier() {
-    // Combines active rain & surface wetness so wet roads remain slick after rain stops
     const wetnessPenalty = clamp(this.wetness, 0, 1) * 0.24;
     const rainPenalty = clamp(this.weatherMix.rainIntensity, 0, 1) * 0.14;
     return clamp(1.0 - wetnessPenalty - rainPenalty, 0.58, 1.0);
@@ -634,35 +655,42 @@ export class WeatherTimeSystem {
   }
 
   /**
-   * Optional auto-discovery scan for scene objects tagged via userData:
-   * - userData.isStreetLamp = true
-   * - userData.isWindowFacade = true
-   * - userData.isNeonSign = true
-   * - userData.vehicleLights = { headlights, headlightMeshes, brakelights, brakingFn }
+   * Discovers streetlamps, building windows, neon signs, and vehicle lights across the scene.
+   * Safe to invoke multiple times as new districts/vehicles stream in.
    */
   scanSceneForDynamicLights() {
-    if (this._autoScanned) return;
-    this._autoScanned = true;
-    const seenMats = new Set();
+    this._lastScanCount = this.scene.children.length;
 
     this.scene.traverse((obj) => {
-      if (obj.userData?.isStreetLamp) {
-        const bulbMat = obj.material || null;
-        const light = obj.isLight ? obj : obj.children.find((c) => c.isLight) || null;
-        this.registerStreetLamp(light, bulbMat, light?.intensity || 3.2, 2.2);
+      if (!this._scannedObjects.has(obj)) {
+        this._scannedObjects.add(obj);
+
+        if (obj.userData?.isStreetLamp) {
+          const bulbMat = obj.material || null;
+          const light = obj.isLight ? obj : obj.children.find((c) => c.isLight) || null;
+          this.registerStreetLamp(light, bulbMat, light?.intensity || 16, 1.4);
+        }
+        if (obj.userData?.vehicleLights) {
+          this.registerVehicleLights(obj.userData.vehicleLights);
+        }
       }
-      if (obj.userData?.vehicleLights) {
-        this.registerVehicleLights(obj.userData.vehicleLights);
-      }
+
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const mat of mats) {
-          if (!mat || seenMats.has(mat)) continue;
-          seenMats.add(mat);
+          if (!mat || this._scannedMaterials.has(mat)) continue;
           if (obj.userData?.isWindowFacade || mat.userData?.isWindowFacade) {
-            this.registerWindowMaterial(mat);
+            this._scannedMaterials.add(mat);
+            this.registerWindowMaterial(mat, {
+              dayEmissive: mat.userData?.dayEmissive ?? 0.08,
+              nightEmissive: mat.userData?.nightEmissive ?? 1.05,
+            });
           } else if (obj.userData?.isNeonSign || mat.userData?.isNeonSign) {
-            this.registerNeonMaterial(mat);
+            this._scannedMaterials.add(mat);
+            this.registerNeonMaterial(mat, {
+              dayEmissive: mat.userData?.dayEmissive ?? 0.72,
+              nightEmissive: mat.userData?.nightEmissive ?? 1.85,
+            });
           }
         }
       }
@@ -671,8 +699,8 @@ export class WeatherTimeSystem {
 
   setQuality(quality) {
     this.quality = quality;
-    this._rainMaxCount = quality === 'low' ? 450 : quality === 'medium' ? 950 : 1650;
-    this._splashMaxCount = quality === 'low' ? 140 : quality === 'medium' ? 300 : 520;
+    this._rainMaxCount = Math.min(MAX_RAIN_CAPACITY, RAIN_COUNTS[quality] ?? MAX_RAIN_CAPACITY);
+    this._splashMaxCount = Math.min(MAX_SPLASH_CAPACITY, SPLASH_COUNTS[quality] ?? MAX_SPLASH_CAPACITY);
   }
 
   // --- Internal Update Steps ---
@@ -728,12 +756,10 @@ export class WeatherTimeSystem {
   }
 
   _updateCelestialArcs() {
-    // Sun rises ~06:00 (East +X), peaks ~13:00, sets ~18:30 (North-West over Vice strip)
     const dayAngle = ((this.hour - 6.0) / 24.0) * Math.PI * 2.0;
     const sunElev = Math.sin(dayAngle);
     const sunHoriz = Math.cos(dayAngle);
 
-    // Align sunset bearing with iconic NW Vice strip view (-0.68, 0.145, -0.72) at ~17.75h
     const azimuth = -Math.PI * 0.23;
     const cosAz = Math.cos(azimuth);
     const sinAz = Math.sin(azimuth);
@@ -742,11 +768,8 @@ export class WeatherTimeSystem {
     const sz = sunHoriz * sinAz;
     const sy = sunElev * 0.92;
     this._sunDir.set(sx, sy, sz).normalize();
-
-    // Moon orbits opposite to sun with slight orbital inclination
     this._moonDir.set(-sx * 0.92, -sy + 0.18, -sz * 0.95 + 0.24).normalize();
 
-    // Key shadow light stays elevated above horizon to avoid extreme infinite shadow streaks
     if (this._sunDir.y >= 0.06) {
       this._keyDir.copy(this._sunDir);
       this._keyDir.y = Math.max(this._keyDir.y, 0.24);
@@ -770,7 +793,6 @@ export class WeatherTimeSystem {
     this.weatherMix.stormFactor = lerp(this.weatherMix.stormFactor, target.stormFactor, rate);
     this.weatherMix.tireGrip = lerp(this.weatherMix.tireGrip, target.tireGrip, rate);
 
-    // Physical surface wetness: accumulates rapidly in rain, dries faster in warm daytime sun
     const rain = this.weatherMix.rainIntensity;
     if (rain > 0.12) {
       const soakRate = (0.14 + rain * 0.35) * dt;
@@ -800,7 +822,7 @@ export class WeatherTimeSystem {
     const dist = 140 + Math.random() * 190;
     const startX = focusPos.x + Math.cos(angle) * dist;
     const startZ = focusPos.z + Math.sin(angle) * dist;
-    const startY = 125 + Math.random() * 45;
+    const startY = Math.max(focusPos.y, 0) + 125 + Math.random() * 45;
 
     const buildBranch = (origin, segments, stepY, spread, radius) => {
       const pts = [origin.clone()];
@@ -855,6 +877,16 @@ export class WeatherTimeSystem {
     }
   }
 
+  _sampleSplashGroundY(x, z, fallbackY = 0) {
+    const sampler =
+      this.groundSampler ||
+      (typeof window !== 'undefined' ? window.__worldGroundSampler : null);
+    if (typeof sampler === 'function') {
+      return sampler(x, z, fallbackY);
+    }
+    return 0;
+  }
+
   _updatePrecipitation(dt, focusPos, camera) {
     const rain = this.weatherMix.rainIntensity;
     const wind = this.weatherMix.windStrength;
@@ -865,8 +897,14 @@ export class WeatherTimeSystem {
       return;
     }
 
-    const activeRain = Math.floor(this._rainMaxCount * clamp(rain, 0, 1));
-    const activeSplashes = Math.floor(this._splashMaxCount * clamp(rain, 0, 1));
+    const activeRain = Math.min(
+      MAX_RAIN_CAPACITY,
+      Math.floor(this._rainMaxCount * clamp(rain, 0, 1))
+    );
+    const activeSplashes = Math.min(
+      MAX_SPLASH_CAPACITY,
+      Math.floor(this._splashMaxCount * clamp(rain, 0, 1))
+    );
     this._rainMesh.count = activeRain;
     this._splashMesh.count = activeSplashes;
 
@@ -881,6 +919,7 @@ export class WeatherTimeSystem {
     const boxSpan = 86;
     const halfSpan = boxSpan * 0.5;
     const maxY = 34;
+    const baseFocusY = Math.max(-2, focusPos.y || 0);
 
     for (let i = 0; i < activeRain; i++) {
       const p = this._rainParticles[i];
@@ -888,8 +927,8 @@ export class WeatherTimeSystem {
       p.x += windX * dt;
       p.z += windZ * dt;
 
-      if (p.y < 0.2) {
-        p.y += maxY;
+      if (p.y < -6) {
+        p.y += maxY + 6;
         p.x = (Math.random() - 0.5) * boxSpan;
         p.z = (Math.random() - 0.5) * boxSpan;
       }
@@ -898,7 +937,7 @@ export class WeatherTimeSystem {
       if (p.z < -halfSpan) p.z += boxSpan;
       if (p.z > halfSpan) p.z -= boxSpan;
 
-      this._dummy.position.set(focusPos.x + p.x, p.y, focusPos.z + p.z);
+      this._dummy.position.set(focusPos.x + p.x, baseFocusY + p.y, focusPos.z + p.z);
       this._dummy.rotation.set(0, camYaw, tiltZ);
       this._dummy.scale.set(1, p.scaleY, 1);
       this._dummy.updateMatrix();
@@ -913,10 +952,14 @@ export class WeatherTimeSystem {
         s.age = 0;
         s.x = (Math.random() - 0.5) * 72;
         s.z = (Math.random() - 0.5) * 72;
+        const gx = focusPos.x + s.x;
+        const gz = focusPos.z + s.z;
+        const gy = this._sampleSplashGroundY(gx, gz, baseFocusY);
+        s.y = Math.max(-0.2, gy) + 0.04;
       }
       const normAge = clamp(s.age / s.life, 0, 1);
       const scale = (0.3 + normAge * 1.45) * s.maxScale;
-      this._dummy.position.set(focusPos.x + s.x, 0.04, focusPos.z + s.z);
+      this._dummy.position.set(focusPos.x + s.x, s.y, focusPos.z + s.z);
       this._dummy.rotation.set(0, 0, 0);
       this._dummy.scale.set(scale, 1, scale);
       this._dummy.updateMatrix();
@@ -926,7 +969,6 @@ export class WeatherTimeSystem {
   }
 
   _updateDynamicSceneLights(elapsed) {
-    // Dusk/Night trigger smoothly ramps between ~17:45 and ~19:15 (and turns off ~06:00-07:00)
     const duskRamp = smoothstep(17.6, 19.1, this.hour);
     const dawnOff = 1.0 - smoothstep(5.8, 7.1, this.hour);
     const timeDarkness = Math.max(duskRamp, dawnOff);
@@ -934,31 +976,31 @@ export class WeatherTimeSystem {
     const active = clamp(Math.max(timeDarkness, stormDarkness), 0, 1);
     this.lightsActiveFactor = active;
 
-    // 1. Streetlamps
     for (let i = 0; i < this._streetLamps.length; i++) {
       const lamp = this._streetLamps[i];
       if (lamp.light) {
-        lamp.light.intensity = lamp.baseIntensity * active;
+        lamp.light.intensity = lamp.baseIntensity * (0.18 + 0.82 * active);
       }
-      if (lamp.bulbMaterial) {
+      if (lamp.bulbMaterial && typeof lamp.bulbMaterial.emissiveIntensity === 'number') {
         lamp.bulbMaterial.emissiveIntensity = 0.25 + lamp.baseEmissive * active;
       }
     }
 
-    // 2. Skyscraper & Hotel Windows
     for (let i = 0; i < this._windowMaterials.length; i++) {
       const w = this._windowMaterials[i];
-      w.material.emissiveIntensity = lerp(w.dayEmissive, w.nightEmissive, active);
+      if (typeof w.material.emissiveIntensity === 'number') {
+        w.material.emissiveIntensity = lerp(w.dayEmissive, w.nightEmissive, active);
+      }
     }
 
-    // 3. Neon Signs with subtle electrical pulse
     for (let i = 0; i < this._neonMaterials.length; i++) {
       const n = this._neonMaterials[i];
       const pulse = 0.9 + 0.1 * Math.sin(elapsed * n.pulseSpeed + n.phase);
-      n.material.emissiveIntensity = lerp(n.dayEmissive, n.nightEmissive, active) * pulse;
+      if (typeof n.material.emissiveIntensity === 'number') {
+        n.material.emissiveIntensity = lerp(n.dayEmissive, n.nightEmissive, active) * pulse;
+      }
     }
 
-    // 4. Vehicle High-Beam Headlights & Glowing Red Brake Lights
     for (let i = 0; i < this._vehicleLights.length; i++) {
       const v = this._vehicleLights[i];
       const isBraking = typeof v.brakingFn === 'function' ? v.brakingFn() : false;
@@ -982,6 +1024,10 @@ export class WeatherTimeSystem {
   }
 
   update(dt, elapsed, focusPos = new THREE.Vector3(), camera = null) {
+    if (this.scene.children.length !== this._lastScanCount) {
+      this.scanSceneForDynamicLights();
+    }
+
     if (!this.paused && dt > 0) {
       this.hour = (this.hour + dt * this.timeScale) % 24;
     }
@@ -997,7 +1043,6 @@ export class WeatherTimeSystem {
     this._updatePrecipitation(dt, focusPos, camera);
     this._updateDynamicSceneLights(elapsed);
 
-    // Storm & Overcast desaturate & darken sky/fog dynamically + lightning illumination
     const storm = this.weatherMix.stormFactor;
     const overcastTone = this._tmpColorA.set('#1f2636');
     const fogStormTone = this._tmpColorB.set('#222a3a');
@@ -1009,9 +1054,9 @@ export class WeatherTimeSystem {
     this._fogCol.lerp(fogStormTone, storm * 0.78);
 
     if (lightningAdd > 0.01) {
-      this._zenithCol.offsetRGB(lightningAdd * 0.35, lightningAdd * 0.42, lightningAdd * 0.65);
-      this._midCol.offsetRGB(lightningAdd * 0.3, lightningAdd * 0.38, lightningAdd * 0.58);
-      this._fogCol.offsetRGB(lightningAdd * 0.14, lightningAdd * 0.18, lightningAdd * 0.28);
+      this._zenithCol.offsetHSL(0, -0.08 * lightningAdd, Math.min(0.42, lightningAdd * 0.34));
+      this._midCol.offsetHSL(0, -0.08 * lightningAdd, Math.min(0.38, lightningAdd * 0.30));
+      this._fogCol.offsetHSL(0, -0.06 * lightningAdd, Math.min(0.24, lightningAdd * 0.18));
     }
 
     if (this.atmosphere && typeof this.atmosphere.applyEnvironmentState === 'function') {
@@ -1043,6 +1088,7 @@ export class WeatherTimeSystem {
         stormFactor: storm,
         nightFactor: this.nightFactor,
         lightningFlash: this._lightningFlash,
+        windSpeed: this.weatherMix.windStrength,
       });
     }
   }

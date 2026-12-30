@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-30T11:51:21.038Z",
+  "generatedAt": "2026-12-30T17:24:51.408Z",
   "project": "Gta-reprise",
   "minimumBytes": 51201,
-  "corsPolicy": "Direct car and texture downloads were required to expose Access-Control-Allow-Origin: *. Extracted Rocketbox GLBs are served locally from the same origin as the game.",
+  "corsPolicy": "Direct Poly Haven and Tevy downloads were required to expose Access-Control-Allow-Origin: *. Rocketbox release GLBs are served locally from this origin after extraction.",
   "assets": [
     {
       "file": "models/cars/ferrari.glb",
@@ -377,10 +377,362 @@
       "map": "roughness",
       "resolution": "1K JPG",
       "cors": "*"
+    },
+    {
+      "file": "textures/ultra/weathered_asphalt_albedo_2k.jpg",
+      "bytes": 3075676,
+      "sha256": "28f5ba8690553f192c0e5e1a5ff40f34765b4b93f4cc7059b1a3e9c795b6c28c",
+      "source": "https://polyhaven.com/a/asphalt_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "cracked/weathered asphalt",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/weathered_asphalt_nor_gl_2k.jpg",
+      "bytes": 4943950,
+      "sha256": "ffe49db71a0fd34c1e259625df66a302a237597d6ef655307987ec4e45bc6f21",
+      "source": "https://polyhaven.com/a/asphalt_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "cracked/weathered asphalt",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/weathered_asphalt_roughness_2k.jpg",
+      "bytes": 2230457,
+      "sha256": "b9a516b61b7040a9245ac206642d5f767ad9589a0169c4a1668221429e8a998c",
+      "source": "https://polyhaven.com/a/asphalt_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "cracked/weathered asphalt",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/concrete_wall_albedo_2k.jpg",
+      "bytes": 2926629,
+      "sha256": "6399f39d4937d07b41a10f592eef5b4c955810545b889c0ba808fae77e394de4",
+      "source": "https://polyhaven.com/a/concrete_wall_007",
+      "license": "CC0 1.0 Universal",
+      "surface": "concrete wall",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/concrete_wall_nor_gl_2k.jpg",
+      "bytes": 2572385,
+      "sha256": "5ac45b016bcb9bac58c82b5c81bd4b2d49e14cb704795e6cc6b0e82a2db42969",
+      "source": "https://polyhaven.com/a/concrete_wall_007",
+      "license": "CC0 1.0 Universal",
+      "surface": "concrete wall",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/concrete_wall_roughness_2k.jpg",
+      "bytes": 2361386,
+      "sha256": "be1f42159a6ee3bb061404580b568cf3ae1fb336ec045529eb181e14ae406379",
+      "source": "https://polyhaven.com/a/concrete_wall_007",
+      "license": "CC0 1.0 Universal",
+      "surface": "concrete wall",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/brick_wall_albedo_2k.jpg",
+      "bytes": 2043756,
+      "sha256": "aefa7f3743282de2c7df4e4282c868de204239ac3c94e818b1ef74f2a2d74f1a",
+      "source": "https://polyhaven.com/a/brick_wall_001",
+      "license": "CC0 1.0 Universal",
+      "surface": "brick wall",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/brick_wall_nor_gl_2k.jpg",
+      "bytes": 1160617,
+      "sha256": "62cc36d391b2f73c3855fd745a5815686db59d73bf3ef9db2ad96ca27eb97e32",
+      "source": "https://polyhaven.com/a/brick_wall_001",
+      "license": "CC0 1.0 Universal",
+      "surface": "brick wall",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/brick_wall_roughness_2k.jpg",
+      "bytes": 788257,
+      "sha256": "96a124344ee8ace616cf4397324b7b2e47c4f07b6961d12bc19a7b90d2bf61a0",
+      "source": "https://polyhaven.com/a/brick_wall_001",
+      "license": "CC0 1.0 Universal",
+      "surface": "brick wall",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/sidewalk_paving_albedo_2k.jpg",
+      "bytes": 5016531,
+      "sha256": "a524dd1d0a298f441719f1d28c3db45cc7a4e6eb6fcccb8407d0fe22ed927b6f",
+      "source": "https://polyhaven.com/a/pavement_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "weathered sidewalk paving stones",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/sidewalk_paving_nor_gl_2k.jpg",
+      "bytes": 3241087,
+      "sha256": "f3986ff819f6224caaf1e606978093868e4ac4a418cf261686f70f14234bc2b0",
+      "source": "https://polyhaven.com/a/pavement_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "weathered sidewalk paving stones",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/sidewalk_paving_roughness_2k.jpg",
+      "bytes": 2560333,
+      "sha256": "cbcfbf9883e306d0645067242de4ae0fec083fe6a4b22ac45cdf271cf179e00e",
+      "source": "https://polyhaven.com/a/pavement_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "weathered sidewalk paving stones",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/mountain_cliff_rock_albedo_2k.jpg",
+      "bytes": 3814362,
+      "sha256": "644ee79df7ffbf5f6afc330b64dd3f33794bab8820915fe61ffe0c88ecfd7ece",
+      "source": "https://polyhaven.com/a/rock_face_03",
+      "license": "CC0 1.0 Universal",
+      "surface": "mountain cliff rock",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/mountain_cliff_rock_nor_gl_2k.jpg",
+      "bytes": 4473242,
+      "sha256": "a498cef4ba6191f6959b6d03fb835263c77271948264a289af24497ab7111dec",
+      "source": "https://polyhaven.com/a/rock_face_03",
+      "license": "CC0 1.0 Universal",
+      "surface": "mountain cliff rock",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/mountain_cliff_rock_roughness_2k.jpg",
+      "bytes": 2601552,
+      "sha256": "9ca3e9e196685f702328f24d66f039b72f5330fc35cf2a2c265cfa50a7916301",
+      "source": "https://polyhaven.com/a/rock_face_03",
+      "license": "CC0 1.0 Universal",
+      "surface": "mountain cliff rock",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/tropical_seabed_sand_albedo_2k.jpg",
+      "bytes": 3384840,
+      "sha256": "9c502efd588ac0d89d4b983a3287e88a7d627d85407729a6a08f9e259cef19e7",
+      "source": "https://polyhaven.com/a/damp_beach_sand_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "tropical wet beach / seabed sand",
+      "map": "albedo",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/tropical_seabed_sand_nor_gl_2k.jpg",
+      "bytes": 3253130,
+      "sha256": "5ccb06ef5c6b3695d91c250fb4393aac414f25a428e5445a217240bde5397cfe",
+      "source": "https://polyhaven.com/a/damp_beach_sand_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "tropical wet beach / seabed sand",
+      "map": "nor_gl",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "textures/ultra/tropical_seabed_sand_roughness_2k.jpg",
+      "bytes": 2974814,
+      "sha256": "5829bc673e3ac1725aaf8d17e01aa367a72adb001fc56e1e4cbd9fb5e3551009",
+      "source": "https://polyhaven.com/a/damp_beach_sand_02",
+      "license": "CC0 1.0 Universal",
+      "surface": "tropical wet beach / seabed sand",
+      "map": "roughness",
+      "resolution": "2048x2048 JPG",
+      "cors": "*"
+    },
+    {
+      "file": "models/vehicles/light-helicopter.glb",
+      "bytes": 3503220,
+      "sha256": "6b8e4615895e827112c53a34f028d83e4b702ad857587b18454eac97b65912a0",
+      "source": "https://tevy.dev/models/light-helicopter",
+      "license": "CC0 1.0 Universal",
+      "role": "CC0 1.0 Tevy light helicopter, 71,420 triangles; verify named rotor pivots",
+      "namedNodes": [
+        "main_rotor_blades",
+        "main_rotor_hub",
+        "main_rotor",
+        "tail_rotor_blades",
+        "tail_rotor_hub",
+        "tail_rotor",
+        "main_rotor_blades_mesh",
+        "main_rotor_hub_mesh",
+        "tail_rotor_blades_mesh",
+        "tail_rotor_hub_mesh"
+      ],
+      "cors": "*"
+    },
+    {
+      "file": "models/vehicles/speedboat.glb",
+      "bytes": 1300044,
+      "sha256": "d18c22d24c73d31a3324ab1d37bebd8712fe2d4dd43e7ea935c11118603b0e61",
+      "source": "https://tevy.dev/models/speedboat",
+      "license": "CC0 1.0 Universal",
+      "role": "CC0 1.0 Tevy speedboat with named outboard and propeller nodes",
+      "namedNodes": [
+        "propeller_L_mesh",
+        "propeller_L",
+        "propeller_R_mesh",
+        "propeller_R"
+      ],
+      "cors": "*"
+    },
+    {
+      "file": "models/chars/police_officer_male.glb",
+      "bytes": 1267164,
+      "sha256": "22d0623c7b1082aa266a672a8f291115cf876088a27f763f25f4d2098716abcb",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Police_Male_01)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "VCPD uniformed male officer",
+      "rigged": true,
+      "triangleCount": 5393,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
+    },
+    {
+      "file": "models/chars/police_officer_female.glb",
+      "bytes": 2254824,
+      "sha256": "3113eb5e498963a9e187fe3f0612980f432ab78d71ec635db75b9e6c4f2b8d7a",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Police_Female_01)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "VCPD uniformed female officer",
+      "rigged": true,
+      "triangleCount": 12134,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
+    },
+    {
+      "file": "models/chars/construction_worker_male.glb",
+      "bytes": 1661708,
+      "sha256": "4fa4daa752590bb83b07a13f5c0459132f200b94409323adba5ddf2c8e43f1aa",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Construction_Male_01)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "construction worker",
+      "rigged": true,
+      "triangleCount": 7182,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
+    },
+    {
+      "file": "models/chars/formal_female_guest.glb",
+      "bytes": 1219204,
+      "sha256": "770547be2d5b7474d9f1627f158f9d585131926e75e29e4d6724c851ef6e519b",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Business_Female_01)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "formal business attire / celebrity guest candidate",
+      "rigged": true,
+      "triangleCount": 5760,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
+    },
+    {
+      "file": "models/chars/streetwear_companion_male.glb",
+      "bytes": 1487468,
+      "sha256": "c8520e1cb707ee4d2b42294648aab79a9d612267377bc713aa4413602f41cbf7",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Male_Adult_03)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "casual male companion candidate",
+      "rigged": true,
+      "triangleCount": 4080,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
+    },
+    {
+      "file": "models/chars/streetwear_companion_female.glb",
+      "bytes": 1362148,
+      "sha256": "e62431df8ac7112819cbc21a47e1b2bfc550b779adae26715ac35ee5f7ff2034",
+      "source": "https://github.com/ch-bas/rocketbox-threejs/releases/tag/v0.3.0 (Female_Adult_03)",
+      "license": "MIT; see public/models/chars/LICENSE-ROCKETBOX.md",
+      "role": "casual female companion candidate",
+      "rigged": true,
+      "triangleCount": 6254,
+      "textureResolution": "1K mid tier",
+      "cors": "same-origin after local extraction"
     }
   ],
   "notes": [
     "Vehicle GLBs are static detailed meshes; wheel animation is not included unless the source asset has wheel nodes.",
     "Poly Haven asset downloads use CC0 1.0. Add visible Poly Haven credit in the shipped game if assets are fetched via its API."
-  ]
+  ],
+  "stage9": {
+    "textureResolution": "2048x2048",
+    "packs": [
+      {
+        "slug": "asphalt_02",
+        "name": "weathered_asphalt",
+        "surface": "cracked/weathered asphalt",
+        "license": "CC0 1.0 Universal"
+      },
+      {
+        "slug": "concrete_wall_007",
+        "name": "concrete_wall",
+        "surface": "concrete wall",
+        "license": "CC0 1.0 Universal"
+      },
+      {
+        "slug": "brick_wall_001",
+        "name": "brick_wall",
+        "surface": "brick wall",
+        "license": "CC0 1.0 Universal"
+      },
+      {
+        "slug": "pavement_02",
+        "name": "sidewalk_paving",
+        "surface": "weathered sidewalk paving stones",
+        "license": "CC0 1.0 Universal"
+      },
+      {
+        "slug": "rock_face_03",
+        "name": "mountain_cliff_rock",
+        "surface": "mountain cliff rock",
+        "license": "CC0 1.0 Universal"
+      },
+      {
+        "slug": "damp_beach_sand_02",
+        "name": "tropical_seabed_sand",
+        "surface": "tropical wet beach / seabed sand",
+        "license": "CC0 1.0 Universal"
+      }
+    ],
+    "sourceAttributions": [
+      "Poly Haven PBR textures are CC0 1.0 Universal.",
+      "Tevy aircraft/watercraft models are CC0 1.0 Universal.",
+      "Additional Microsoft Rocketbox avatars are MIT-licensed; retain LICENSE-ROCKETBOX.md."
+    ]
+  }
 }

@@ -1,36 +1,5 @@
 {
-  "generatedAt": "2026-12-30T11:50:23.622Z",
-  "assets": {
-    "protagonist_male.glb": {
-      "role": "protagonist_male",
-      "path": "/characters/protagonist_male.glb",
-      "mode": "fallback",
-      "source": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb",
-      "title": "Soldier.glb",
-      "license": "See the source repository and model-specific license before redistribution.",
-      "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
-      "bytes": 2160468
-    },
-    "protagonist_female.glb": {
-      "role": "protagonist_female",
-      "path": "/characters/protagonist_female.glb",
-      "mode": "fallback",
-      "source": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb",
-      "title": "Michelle.glb",
-      "license": "See the source repository and model-specific license before redistribution.",
-      "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
-      "bytes": 3276888
-    },
-    "supercar.glb": {
-      "role": "supercar",
-      "path": "/vehicles/supercar.glb",
-      "mode": "fallback",
-      "source": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/ferrari.glb",
-      "title": "ferrari.glb",
-      "license": "See the source repository and model-specific license before redistribution.",
-      "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
-      "bytes": 1681572
-    }
-  },
-  "note": "Legacy Xbot fallback removed; runtime pedestrians load the textured rigged GLBs in /models/chars/."
+  "generatedAt": "2026-12-30T17:24:51.401Z",
+  "assets": {},
+  "note": "Runtime assets are registered in /models/asset-manifest.json; duplicate legacy GLBs removed."
 }
