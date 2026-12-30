@@ -1,15 +1,46 @@
-
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 
 const LANDMARK_TIPS = [
   {
+    id: 'diner',
+    label: 'Vice Ocean Diner & Grill',
+    x: WORLD.hotelFrontX + 2.0,
+    y: WORLD.curbHeight,
+    z: 44,
+    line: 'Hungry? Vice Ocean Diner right on Ocean Drive has a 20-dish live grill—best Mahi tacos and Cubanos on the strip.',
+  },
+  {
+    id: 'laundromat',
+    label: 'Sunburst Laundromat',
+    x: WORLD.hotelFrontX + 2.0,
+    y: WORLD.curbHeight,
+    z: -62,
+    line: 'Got street grime on your jacket? Sunburst Laundromat up north on Ocean Drive cleans you up for $25 and earns street respect.',
+  },
+  {
+    id: 'ammunation',
+    label: 'Ammu-Nation Gun Store',
+    x: -205.5,
+    y: 0.16,
+    z: 42,
+    line: 'Looking for serious hardware or Kevlar armor? Ammu-Nation sits on the south side of Downtown Plaza with an indoor range.',
+  },
+  {
     id: 'bank',
     label: 'Vice City National Bank',
-    x: -206.5,
+    x: -205.5,
     y: 0.16,
     z: 0,
-    line: 'Need quick cash? Head west into Downtown Plaza—the National Bank ATMs pay out right inside the marble lobby.',
+    line: 'Need fast cash? Head west into Downtown Plaza—the National Bank ATMs pay out right inside the marble lobby.',
+  },
+  {
+    id: 'safehouse',
+    label: 'Starlight Safehouse Mansion',
+    x: WORLD.hotelFrontX + 2.0,
+    y: WORLD.curbHeight,
+    z: -16,
+    line: 'Lay low, watch live TV, switch outfits, or rest 6 hours at Starlight Safehouse right off center Ocean Drive.',
   },
   {
     id: 'pier2',
@@ -18,22 +49,6 @@ const LANDMARK_TIPS = [
     y: 0.42,
     z: -195,
     line: 'Vice Harbor is straight north up the coast. Pier 2 is wide open right beside the Yacht Club.',
-  },
-  {
-    id: 'club_vice',
-    label: 'Club Vice',
-    x: WORLD.hotelFrontX + 2.0,
-    y: WORLD.curbHeight,
-    z: 102,
-    line: 'Club Vice down on the south strip has double glass doors open—grab an Energy Drink at the bar for a sprint boost.',
-  },
-  {
-    id: 'safehouse',
-    label: 'Safehouse Lobby',
-    x: WORLD.hotelFrontX + 2.0,
-    y: WORLD.curbHeight,
-    z: -16,
-    line: 'Lay low or switch up your look at the Safehouse Lobby right off center Ocean Drive.',
   },
   {
     id: 'plaza',
@@ -48,20 +63,24 @@ const LANDMARK_TIPS = [
 const SIDE_TASK_TEMPLATES = [
   {
     type: 'Express Courier',
+    kind: 'courier',
     payoutMin: 450,
-    payoutMax: 650,
+    payoutMax: 700,
     targets: [
-      { label: 'Delano Hotel Lobby', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -102 },
+      { label: 'Vice Ocean Diner Booth', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: 44 },
+      { label: 'Sunburst Laundromat Counter', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -62 },
       { label: 'Yacht Club Marina Deck', x: 38, y: 0.28, z: -176 },
-      { label: 'Lifeguard Tower Beach Drop', x: 56, y: 0.0, z: -18 },
+      { label: 'Delano Hotel Lobby', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -102 },
     ],
-    brief: 'Run this courier parcel over to',
+    brief: 'Run this hot courier parcel over to',
   },
   {
     type: 'VIP Escort',
+    kind: 'escort',
     payoutMin: 600,
-    payoutMax: 850,
+    payoutMax: 900,
     targets: [
+      { label: 'Starlight Safehouse Mansion', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: -16 },
       { label: 'Club Vice VIP Entrance', x: WORLD.hotelFrontX + 2.2, y: WORLD.curbHeight, z: 102 },
       { label: 'Pier 2 Yacht Berth', x: 94, y: 0.42, z: -195 },
       { label: 'Downtown Plaza Fountain', x: -174, y: 0.16, z: 0 },
@@ -69,22 +88,26 @@ const SIDE_TASK_TEMPLATES = [
     brief: 'Clear the route and meet our VIP contact at',
   },
   {
-    type: 'Bank Cash Run',
-    payoutMin: 550,
-    payoutMax: 900,
+    type: 'Street Bounty',
+    kind: 'bounty',
+    payoutMin: 800,
+    payoutMax: 1200,
     targets: [
-      { label: 'Vice City National Bank Lobby', x: -206.0, y: 0.16, z: 0 },
-      { label: 'National Bank Teller Desk', x: -214.0, y: 0.16, z: 3.0 },
+      { label: 'Ammu-Nation Back Alley', x: -204.0, y: 0.16, z: 54 },
+      { label: 'National Bank North Steps', x: -204.0, y: 0.16, z: -10 },
+      { label: 'North Beach Boardwalk', x: 54, y: 0.1, z: -86 },
+      { label: 'South Harbor Cargo Pier', x: 88, y: 0.42, z: -182 },
     ],
-    brief: 'Deliver this armored cash satchel straight to',
+    brief: 'Track down and neutralize the street bounty target spotted near',
   },
 ];
 
 /**
  * Sidewalk NPC interaction system:
  * - Shows whisper-quiet prompt "[H] Ask Help · [T] Street Task" within 2.8m of any sidewalk NPC
- * - [H] gives contextual Vice City directions and places a 3D glowing landmark waypoint
- * - [T] starts repeatable instant mini-jobs (Express Courier, VIP Escort, Bank Cash Run) paying +$400..+$900 $ Credits
+ * - [H] gives contextual Vice City GPS directions/tips covering all 5 interiors & landmarks, placing a glowing 3D beacon
+ * - [T] starts repeatable instant tasks (Express Courier, VIP Escort, Street Bounty with 3D target marker) for +$450..+$1,200 Credits
+ * - Respect bonus from Sunburst Laundromat boosts task payouts and dialogue reactions
  */
 export class NpcInteractionSystem {
   constructor(scene, crowdManager, { onCreditsChange = null } = {}) {
@@ -108,9 +131,10 @@ export class NpcInteractionSystem {
     this._tipCursor = 0;
     this._taskCursor = 0;
 
-    this._activeWaypoint = null; // { label, x, y, z, isTask, taskType, reward }
+    this._activeWaypoint = null; // { label, x, y, z, isTask, kind, taskType, reward }
     this._beaconRing = null;
     this._beaconBeam = null;
+    this._bountyTargetMesh = null;
 
     this._promptEl = null;
     this._dialogueEl = null;
@@ -169,13 +193,33 @@ export class NpcInteractionSystem {
     this._beaconBeam = new THREE.Mesh(beamGeo, this._beaconBeamMat);
     this._beaconBeam.visible = false;
 
-    this.group.add(this._beaconRing, this._beaconBeam);
+    // 3D Bounty outlaw silhouette marker for Street Bounty tasks
+    const bountyGroup = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 0.9, 0.26),
+      new THREE.MeshStandardMaterial({ color: '#d82b3f', roughness: 0.55 })
+    );
+    body.position.y = 0.95;
+    const head = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.28, 0.28),
+      new THREE.MeshStandardMaterial({ color: '#c48d68', roughness: 0.65 })
+    );
+    head.position.y = 1.62;
+    const halo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.25, 0),
+      new THREE.MeshBasicMaterial({ color: '#ff3b4e' })
+    );
+    halo.position.y = 2.25;
+    bountyGroup.add(body, head, halo);
+    bountyGroup.visible = false;
+    this._bountyTargetMesh = bountyGroup;
+
+    this.group.add(this._beaconRing, this._beaconBeam, this._bountyTargetMesh);
   }
 
   _buildHUD() {
     if (typeof document === 'undefined') return;
 
-    // Whisper-quiet proximity prompt
     const prompt = document.createElement('div');
     prompt.style.cssText = [
       'position:fixed',
@@ -199,17 +243,16 @@ export class NpcInteractionSystem {
     document.body.appendChild(prompt);
     this._promptEl = prompt;
 
-    // Dialogue & tip subtitle banner
     const dlg = document.createElement('div');
     dlg.style.cssText = [
       'position:fixed',
       'left:50%',
       'bottom:160px',
       'transform:translateX(-50%)',
-      'max-width:540px',
+      'max-width:560px',
       'padding:10px 18px',
       'border-radius:12px',
-      'background:rgba(10,14,24,0.82)',
+      'background:rgba(10,14,24,0.84)',
       'backdrop-filter:blur(8px)',
       'border:1px solid rgba(60,242,255,0.45)',
       'color:#f6f9ff',
@@ -223,7 +266,6 @@ export class NpcInteractionSystem {
     document.body.appendChild(dlg);
     this._dialogueEl = dlg;
 
-    // Sleek compact $ Credits badge & active waypoint tracker
     const credits = document.createElement('div');
     credits.style.cssText = [
       'position:fixed',
@@ -276,7 +318,7 @@ export class NpcInteractionSystem {
     this._dialogueEl.textContent = text;
     this._dialogueEl.style.borderColor = border;
     this._dialogueEl.style.opacity = '1';
-    this._dialogueTimer = 5.4;
+    this._dialogueTimer = 5.6;
   }
 
   _playChime(success = true) {
@@ -317,21 +359,32 @@ export class NpcInteractionSystem {
     if (!wp) {
       this._beaconRing.visible = false;
       this._beaconBeam.visible = false;
+      this._bountyTargetMesh.visible = false;
       if (this._trackerEl) this._trackerEl.style.opacity = '0';
       return;
     }
 
-    const col = wp.isTask ? '#ffcf48' : '#3cf2ff';
+    const col = wp.kind === 'bounty' ? '#ff3b4e' : wp.isTask ? '#ffcf48' : '#3cf2ff';
     this._beaconRingMat.color.set(col);
     this._beaconBeamMat.color.set(col);
     this._beaconRing.position.set(wp.x, wp.y + 0.08, wp.z);
     this._beaconBeam.position.set(wp.x, wp.y, wp.z);
     this._beaconRing.visible = true;
     this._beaconBeam.visible = true;
+
+    if (wp.kind === 'bounty') {
+      this._bountyTargetMesh.position.set(wp.x, wp.y, wp.z);
+      this._bountyTargetMesh.visible = true;
+    } else {
+      this._bountyTargetMesh.visible = false;
+    }
+
     if (this._trackerEl) {
-      this._trackerEl.style.borderColor = wp.isTask
-        ? 'rgba(255,207,72,0.65)'
-        : 'rgba(60,242,255,0.45)';
+      this._trackerEl.style.borderColor = wp.kind === 'bounty'
+        ? 'rgba(255,59,78,0.75)'
+        : wp.isTask
+          ? 'rgba(255,207,72,0.65)'
+          : 'rgba(60,242,255,0.45)';
       this._trackerEl.style.opacity = '1';
     }
   }
@@ -345,11 +398,17 @@ export class NpcInteractionSystem {
     npc.pausedTimer = 2.6;
   }
 
+  _getCompassDirection(dx, dz) {
+    const angle = (Math.atan2(dx, -dz) * 180) / Math.PI;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const idx = Math.round(((angle % 360) + 360) % 360 / 45) % 8;
+    return dirs[idx];
+  }
+
   _handleAskHelp() {
     if (!this._nearestNpc) return;
     this._turnNpcTowardPlayer(this._nearestNpc);
 
-    // Pick a useful landmark not right on top of the player
     let chosen = null;
     for (let attempt = 0; attempt < LANDMARK_TIPS.length; attempt++) {
       const candidate = LANDMARK_TIPS[(this._tipCursor + attempt) % LANDMARK_TIPS.length];
@@ -361,14 +420,21 @@ export class NpcInteractionSystem {
     }
     if (!chosen) chosen = LANDMARK_TIPS[0];
 
+    const respect = typeof window !== 'undefined' ? window.__viceRespect || 0 : 0;
+    const greeting = respect >= 15 ? 'Looking sharp, boss! ' : '';
+
     this._setWaypoint({
       label: chosen.label,
       x: chosen.x,
       y: chosen.y,
       z: chosen.z,
       isTask: false,
+      kind: 'help',
     });
-    this._showDialogue(`LOCAL: "${chosen.line}" (Waypoint set: ${chosen.label})`, 'rgba(60,242,255,0.65)');
+    this._showDialogue(
+      `LOCAL: "${greeting}${chosen.line}" (GPS Waypoint: ${chosen.label})`,
+      'rgba(60,242,255,0.65)'
+    );
     this._playChime(false);
   }
 
@@ -379,7 +445,6 @@ export class NpcInteractionSystem {
     const tmpl = SIDE_TASK_TEMPLATES[this._taskCursor % SIDE_TASK_TEMPLATES.length];
     this._taskCursor++;
 
-    // Choose a target reasonably far from player so it feels like a genuine street run
     let target = tmpl.targets[0];
     if (this._playerPos) {
       let bestDist = -1;
@@ -392,8 +457,10 @@ export class NpcInteractionSystem {
       }
     }
 
+    const respect = typeof window !== 'undefined' ? window.__viceRespect || 0 : 0;
+    const respectBonus = Math.min(250, Math.floor(respect / 15) * 50);
     const span = tmpl.payoutMax - tmpl.payoutMin;
-    const reward = Math.round((tmpl.payoutMin + Math.random() * span) / 25) * 25;
+    const reward = Math.round((tmpl.payoutMin + Math.random() * span) / 25) * 25 + respectBonus;
 
     this._setWaypoint({
       label: target.label,
@@ -401,13 +468,15 @@ export class NpcInteractionSystem {
       y: target.y,
       z: target.z,
       isTask: true,
+      kind: tmpl.kind,
       taskType: tmpl.type,
       reward,
     });
 
+    const border = tmpl.kind === 'bounty' ? 'rgba(255,59,78,0.85)' : 'rgba(255,207,72,0.78)';
     this._showDialogue(
-      `${tmpl.type.toUpperCase()}: "${tmpl.brief} ${target.label}. Pays +$${reward} Credits."`,
-      'rgba(255,207,72,0.78)'
+      `${tmpl.type.toUpperCase()}: "${tmpl.brief} ${target.label}. Pays +$${reward} Credits${respectBonus > 0 ? ` (incl. +$${respectBonus} Respect Bonus)` : ''}."`,
+      border
     );
     this._playChime(false);
   }
@@ -463,24 +532,33 @@ export class NpcInteractionSystem {
 
     if (this._activeWaypoint && playerPos) {
       const wp = this._activeWaypoint;
-      const dist = Math.hypot(wp.x - playerPos.x, wp.z - playerPos.z);
+      const dx = wp.x - playerPos.x;
+      const dz = wp.z - playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      const compass = this._getCompassDirection(dx, dz);
 
       this._beaconRing.scale.setScalar(1.0 + Math.sin(elapsed * 4.0) * 0.12);
       this._beaconBeam.rotation.y = elapsed * 0.8;
 
+      if (this._bountyTargetMesh.visible) {
+        this._bountyTargetMesh.rotation.y = elapsed * 1.4;
+        const halo = this._bountyTargetMesh.children[2];
+        if (halo) halo.position.y = 2.25 + Math.sin(elapsed * 4.0) * 0.14;
+      }
+
       if (this._trackerEl) {
         this._trackerEl.textContent = wp.isTask
-          ? `${wp.taskType.toUpperCase()} · ${wp.label} (${Math.round(dist)}m) · +$${wp.reward}`
-          : `WAYPOINT · ${wp.label} (${Math.round(dist)}m)`;
+          ? `${wp.taskType.toUpperCase()} · ${wp.label} (${Math.round(dist)}m ${compass}) · +$${wp.reward}`
+          : `GPS · ${wp.label} (${Math.round(dist)}m ${compass})`;
       }
 
       if (dist <= 3.6) {
         if (wp.isTask) {
           this._awardCredits(wp.reward, wp.taskType);
-          this._showDialogue(
-            `${wp.taskType.toUpperCase()} COMPLETE · +$${wp.reward} $ CREDITS`,
-            'rgba(71,255,170,0.85)'
-          );
+          const msg = wp.kind === 'bounty'
+            ? `BOUNTY NEUTRALIZED · +$${wp.reward} $ CREDITS`
+            : `${wp.taskType.toUpperCase()} COMPLETE · +$${wp.reward} $ CREDITS`;
+          this._showDialogue(msg, 'rgba(71,255,170,0.88)');
           this._playChime(true);
         } else {
           this._showDialogue(`ARRIVED AT ${wp.label.toUpperCase()}`, 'rgba(60,242,255,0.75)');

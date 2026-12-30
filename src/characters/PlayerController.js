@@ -1,8 +1,8 @@
-// src/characters/PlayerController.js
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from '../world/WorldLayout.js';
-import { CharacterAnimator, restoreRigPose } from './AutoRigLoader.js';
+import { CharacterAnimator, restoreRigPose, isLuciaCharacterRig } from './AutoRigLoader.js';
+import { CombatSystem } from '../systems/CombatSystem.js';
 
 export function sampleGroundHeight(x, z) {
   void z;
@@ -20,10 +20,11 @@ export function sampleGroundHeight(x, z) {
 }
 
 /**
- * Multi-character controller managing Marcus and Lucia with Tab camera swoop switching,
- * physical weighted right-hook melee punch (Left-Click / V) with concrete wall impact chips,
- * knuckle pain grunt/recoil & NPC/prop knockback, working Space jump + knee-deep water wading,
- * and smooth Ferrari cockpit camera transition.
+ * Single-protagonist controller locked exclusively to Marcus:
+ * - High-detail Microsoft Rocketbox human avatar with beard/stubble, skin pores, layered streetwear
+ * - Fluid WASD movement, Shift sprint (consumes stamina), Space jump, knee-deep water wading
+ * - Armed CombatSystem integration (1 Fists/Wall-Punch, 2 Pistol, 3 Shotgun, 4 Carbine, 5 Sniper)
+ * - Over-the-shoulder Right-Click aim zoom, Left-Click fire / wall-punch, knuckle recoil & chips
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -36,6 +37,7 @@ export class PlayerController {
     physicsWorld = null,
     worldFoley = null,
     policeSystem = null,
+    traffic = null,
     knockables = [],
     onHealthChange = null,
   } = {}) {
@@ -50,6 +52,7 @@ export class PlayerController {
     this.physicsWorld = physicsWorld;
     this.worldFoley = worldFoley;
     this.policeSystem = policeSystem;
+    this.traffic = traffic;
     this.knockables = knockables;
     this.onHealthChange = onHealthChange;
 
@@ -71,7 +74,7 @@ export class PlayerController {
     this.switchAnim = {
       active: false,
       elapsed: 0,
-      duration: 0.72,
+      duration: 0.5,
       fromPos: new THREE.Vector3(),
       fromLook: new THREE.Vector3(),
       toPos: new THREE.Vector3(),
@@ -120,6 +123,25 @@ export class PlayerController {
     this._qTargetL = new THREE.Quaternion();
     this.onCharacterSwitch = null;
 
+    this.combat = new CombatSystem(scene, camera, {
+      occluders,
+      boxObstacles,
+      obstacles,
+      onSurvivalChange: (stats) => {
+        const active = this.getActive();
+        if (active) {
+          active.health = stats.health;
+          active.armor = stats.armor;
+          active.stamina = stats.stamina;
+          active.energy = stats.energy;
+        }
+        if (this.onHealthChange) this.onHealthChange(stats.health, active);
+      },
+    });
+    if (typeof window !== 'undefined') {
+      window.__combatSystem = this.combat;
+    }
+
     this._onMouseDown = (e) => {
       if (e.button !== 0) return;
       if (this.cameraLocked || this._isMissionModalOpen()) return;
@@ -127,32 +149,55 @@ export class PlayerController {
       if (!document.pointerLockElement && target && target.closest?.('button, a, input, select, #emote-wheel-overlay, [data-mission-modal]')) {
         return;
       }
-      this._pendingMousePunch = true;
+      if (this.combat.currentSlot === 1) {
+        this._pendingMousePunch = true;
+      }
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('mousedown', this._onMouseDown);
     }
   }
 
-  setWorldContext({ crowd, physicsWorld, worldFoley, policeSystem, knockables } = {}) {
+  setWorldContext({ crowd, physicsWorld, worldFoley, policeSystem, traffic, knockables } = {}) {
     if (crowd !== undefined) this.crowd = crowd;
     if (physicsWorld !== undefined) this.physicsWorld = physicsWorld;
     if (worldFoley !== undefined) this.worldFoley = worldFoley;
     if (policeSystem !== undefined) this.policeSystem = policeSystem;
+    if (traffic !== undefined) this.traffic = traffic;
     if (knockables !== undefined) this.knockables = knockables;
+    this.combat.setWorldRefs({
+      crowd: this.crowd,
+      wanted: this.policeSystem,
+      traffic: this.traffic,
+      physicsWorld: this.physicsWorld,
+      occluders: this.occluders,
+      boxObstacles: this.boxObstacles,
+      obstacles: this.obstacles,
+    });
   }
 
+  /**
+   * Locks Marcus as the single playable Main Character.
+   * Any secondary protagonist registration (e.g. Lucia) is ignored as playable MC
+   * because Lucia now lives persistently in the world as a Story NPC.
+   */
   registerProtagonist(key, rig, { displayName, spawn, accentColor }) {
+    if (key === 'female' || isLuciaCharacterRig(rig) || /lucia/i.test(displayName || '')) {
+      // Single Playable MC is Marcus only; Lucia is spawned by CrowdManager as a Story NPC.
+      return;
+    }
+
     const animator = new CharacterAnimator(rig.pivot, rig.clips);
     rig.pivot.position.set(spawn.x, spawn.y, spawn.z);
     rig.pivot.rotation.y = spawn.yaw;
-    rig.pivot.name = `Protagonist_${key}`;
+    rig.pivot.name = 'Protagonist_Marcus';
     this.scene.add(rig.pivot);
 
+    this.activeKey = key;
     this.characters[key] = {
       key,
-      displayName,
-      accentColor,
+      displayName: displayName || 'Marcus',
+      accentColor: accentColor || '#ff9a45',
       rig,
       pivot: rig.pivot,
       animator,
@@ -165,19 +210,24 @@ export class PlayerController {
       _waterStepDist: 0,
       speed: 0,
       health: 100,
+      armor: 100,
       stamina: 100,
+      energy: 100,
       inVehicle: false,
       emoting: false,
       isMoving: false,
     };
+
+    this.combat.attachToCharacter(this.characters[key]);
   }
 
   getActive() {
-    return this.characters[this.activeKey];
+    return this.characters[this.activeKey] || Object.values(this.characters)[0] || null;
   }
 
   getAll() {
-    return Object.values(this.characters);
+    const active = this.getActive();
+    return active ? [active] : [];
   }
 
   _isMissionModalOpen() {
@@ -227,36 +277,11 @@ export class PlayerController {
     ch.pivot.updateMatrixWorld(true);
   }
 
+  /**
+   * Single-MC architecture: Marcus is locked as the sole playable protagonist.
+   */
   switchCharacter() {
-    const keys = Object.keys(this.characters);
-    if (keys.length < 2) return null;
-
-    const current = this.getActive();
-    if (current && current.inVehicle) {
-      return current;
-    }
-
-    const nextKey = keys[(keys.indexOf(this.activeKey) + 1) % keys.length];
-    const next = this.characters[nextKey];
-    if (!next) return current;
-
-    this.punchState.active = false;
-    this.painRecoil.active = false;
-    this._resetUpperBodyRig(current);
-    this._resetUpperBodyRig(next);
-
-    this.switchAnim.fromPos.copy(this.camera.position);
-    this.switchAnim.fromLook.copy(this.camLook);
-    this.camYaw = next.yaw + Math.PI;
-    const goal = this._computeCameraGoal(next.pivot.position, false);
-    this.switchAnim.toPos.copy(goal.desiredPos);
-    this.switchAnim.toLook.copy(goal.lookAt);
-    this.switchAnim.elapsed = 0;
-    this.switchAnim.active = true;
-
-    this.activeKey = nextKey;
-    if (this.onCharacterSwitch) this.onCharacterSwitch(next);
-    return next;
+    return this.getActive();
   }
 
   _getAudioContext() {
@@ -271,12 +296,11 @@ export class PlayerController {
     return this._audioCtx;
   }
 
-  _playKnucklePainSounds(isFemale = false) {
+  _playKnucklePainSounds() {
     const ctx = this._getAudioContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Heavy concrete knuckle impact thud
     const thudOsc = ctx.createOscillator();
     const thudGain = ctx.createGain();
     thudOsc.type = 'triangle';
@@ -288,7 +312,6 @@ export class PlayerController {
     thudOsc.start(now);
     thudOsc.stop(now + 0.14);
 
-    // 2. Concrete grit crack burst
     const bufLen = Math.floor(ctx.sampleRate * 0.09);
     const noiseBuf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
@@ -307,16 +330,15 @@ export class PlayerController {
     noiseSrc.connect(bp).connect(noiseGain).connect(ctx.destination);
     noiseSrc.start(now);
 
-    // 3. Human pain grunt ("Ugh!")
     const gruntOsc = ctx.createOscillator();
     const gruntFilter = ctx.createBiquadFilter();
     const gruntGain = ctx.createGain();
-    const baseFreq = isFemale ? 235 : 138;
+    const baseFreq = 138;
     gruntOsc.type = 'sawtooth';
     gruntOsc.frequency.setValueAtTime(baseFreq, now + 0.03);
     gruntOsc.frequency.exponentialRampToValueAtTime(baseFreq * 0.68, now + 0.24);
     gruntFilter.type = 'lowpass';
-    gruntFilter.frequency.setValueAtTime(isFemale ? 860 : 540, now + 0.03);
+    gruntFilter.frequency.setValueAtTime(540, now + 0.03);
     gruntFilter.frequency.exponentialRampToValueAtTime(240, now + 0.24);
     gruntGain.gain.setValueAtTime(0.001, now + 0.02);
     gruntGain.gain.linearRampToValueAtTime(0.24, now + 0.06);
@@ -403,7 +425,6 @@ export class PlayerController {
   _emitWallImpactParticles(hitPos, hitNormal) {
     const normal = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 0.3, 1);
 
-    // 16 flying concrete / rock chips
     for (let i = 0; i < 16; i++) {
       const chip = new THREE.Mesh(this._chipGeo, this._chipMat);
       chip.position.copy(hitPos).addScaledVector(normal, 0.04);
@@ -428,7 +449,6 @@ export class PlayerController {
       });
     }
 
-    // 7 expanding concrete dust puffs
     for (let i = 0; i < 7; i++) {
       const mat = this._dustMat.clone();
       const puff = new THREE.Mesh(this._dustGeo, mat);
@@ -491,7 +511,6 @@ export class PlayerController {
       let tMax = maxDist;
       const hitNormal = new THREE.Vector3();
 
-      // X slab
       if (Math.abs(dir.x) < 1e-6) {
         if (origin.x < b.minX || origin.x > b.maxX) continue;
       } else {
@@ -505,7 +524,6 @@ export class PlayerController {
         if (tMin > tMax) continue;
       }
 
-      // Z slab
       if (Math.abs(dir.z) < 1e-6) {
         if (origin.z < b.minZ || origin.z > b.maxZ) continue;
       } else {
@@ -538,12 +556,11 @@ export class PlayerController {
       ch.pivot.position.z
     );
 
-    // 1. Check NPCs within 1.25m in front fist cone
     const crowd = this.crowd || (typeof window !== 'undefined' ? window.__crowdManager : null);
     const npcs = crowd?.npcs || [];
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
-      if (!npc?.pivot) continue;
+      if (!npc?.pivot || npc.dead) continue;
       const toNpc = new THREE.Vector3().subVectors(npc.pivot.position, ch.pivot.position);
       toNpc.y = 0;
       const dist = toNpc.length();
@@ -551,18 +568,19 @@ export class PlayerController {
         const dirToNpc = toNpc.clone().divideScalar(dist);
         if (dirToNpc.dot(forward) > 0.32) {
           this._playFleshHitSound();
-          // Physical knockback & staggered reaction
           npc.pivot.position.addScaledVector(forward, 0.55);
           if (npc.vel) npc.vel.addScaledVector(forward, 4.8);
           npc.knockbackVel = forward.clone().multiplyScalar(5.2);
           npc.staggerTimer = 1.15;
-          if (npc.body?.applyImpulse) {
-            npc.body.applyImpulse(new CANNON.Vec3(forward.x * 320, 90, forward.z * 320));
+          npc.hp = (npc.hp ?? 100) - 24;
+          if (npc.hp <= 0) {
+            npc.dead = true;
+            npc.pausedTimer = 15.0;
+            npc.pivot.rotation.x = -Math.PI * 0.48;
           }
-          // Alert nearby VCPD police
           const police = this.policeSystem || (typeof window !== 'undefined' ? window.__policeSystem : null);
           police?.reportCrime?.('assault', ch.pivot.position);
-          police?.addHeat?.(1);
+          if (police && police.stars < 1) police.setWantedLevel?.(1);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('vcpd-crime', { detail: { type: 'assault', position: ch.pivot.position.clone() } }));
           }
@@ -571,7 +589,6 @@ export class PlayerController {
       }
     }
 
-    // 2. Check knockable Cannon-es dynamic props within 1.2m
     const pWorld = this.physicsWorld || (typeof window !== 'undefined' ? window.__physicsWorld : null);
     if (pWorld?.bodies) {
       const targetPt = fistOrigin.clone().addScaledVector(forward, 0.95);
@@ -589,7 +606,6 @@ export class PlayerController {
       }
     }
 
-    // 3. Raycast 1.2m forward at fist height against concrete/brick/metal walls (occluders + AABBs)
     let wallHit = null;
     if (this.occluders.length > 0) {
       this.raycaster.set(fistOrigin, forward);
@@ -613,19 +629,13 @@ export class PlayerController {
     }
 
     if (wallHit) {
-      // Concrete/Brick/Metal Wall Hit: knuckle thud + pain grunt + recoil + micro-shake + -5 HP + concrete chips & dust
-      this._playKnucklePainSounds(ch.key === 'female');
+      this._playKnucklePainSounds();
       this.painRecoil.active = true;
       this.painRecoil.elapsed = 0;
       this.cameraShake = 0.22;
 
-      ch.health = Math.max(0, (ch.health ?? 100) - 5);
-      ch.stamina = Math.max(0, (ch.stamina ?? 100) - 10);
-      if (this.onHealthChange) this.onHealthChange(ch.health, ch);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('player-health-change', { detail: { character: ch.key, health: ch.health, delta: -5 } }));
-      }
-
+      this.combat.applyDamage(5);
+      this.combat.stamina = Math.max(0, this.combat.stamina - 10);
       this._emitWallImpactParticles(wallHit.point, wallHit.normal);
     }
   }
@@ -688,7 +698,6 @@ export class PlayerController {
     if (this.punchState.active) {
       const p = this.punchState.elapsed / this.punchState.duration;
       if (p < 0.36) {
-        // Wind-up: twist torso right & chamber right fist
         const w = p / 0.36;
         this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.12, 0.25 * w, 0.96), 0.85 * w);
         this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(-0.35, 0.72, -0.22), 0.9 * w);
@@ -696,7 +705,6 @@ export class PlayerController {
         this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.55, -0.32, -0.58), 0.8 * w);
         this._aimBoneToward(bm.leftLowerArm, bm.leftHand, this._composeDir(0.68, 0.35, 0.65), 0.8 * w);
       } else if (p < 0.64) {
-        // Weighted right-hook strike with torso twist left
         const s = (p - 0.36) / 0.28;
         const snap = Math.sin(s * Math.PI * 0.5);
         this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.24 * snap, -0.32 * snap, 0.92), 0.92);
@@ -704,7 +712,6 @@ export class PlayerController {
         this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.85, -0.52 * snap, 0.12), 0.96);
         this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.45, -0.45, -0.62), 0.78);
       } else {
-        // Follow-through & release
         const r = 1 - (p - 0.64) / 0.36;
         this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.14, -0.2, 0.96), 0.75 * r);
         this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.68, -0.1, -0.15), 0.8 * r);
@@ -717,7 +724,6 @@ export class PlayerController {
       const t = this.painRecoil.elapsed;
       const env = Math.sin((t / this.painRecoil.duration) * Math.PI);
       const shake = Math.sin(t * 36.0) * 0.24;
-      // Flinch torso forward, tilt head down, cradle & shake injured right hand
       this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.28, -0.12, 0.95), 0.82 * env);
       this._aimBoneToward(bm.neck, bm.head, this._composeDir(0.35, 0.08, 0.92), 0.78 * env);
       this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.42, 0.25, -0.82), 0.92 * env);
@@ -725,8 +731,25 @@ export class PlayerController {
       return;
     }
 
+    // Armed weapon aim / ready stance for slots 2-5
+    if (this.combat.currentSlot > 1) {
+      const aimWeight = this.combat.isAiming ? 0.96 : 0.72;
+      const pitchUp = THREE.MathUtils.clamp(-this.camPitch * 0.75, -0.45, 0.55);
+      if (this.combat.currentSlot === 2) {
+        // Pistol aim
+        this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.88, 0.12, 0.18 + pitchUp), aimWeight);
+        this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.96, -0.05, 0.12 + pitchUp), aimWeight);
+      } else {
+        // Two-handed shotgun / carbine / sniper stance
+        this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.74, 0.24, -0.25 + pitchUp * 0.6), aimWeight);
+        this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.92, -0.28, 0.22 + pitchUp), aimWeight);
+        this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.82, -0.28, -0.2 + pitchUp * 0.6), aimWeight);
+        this._aimBoneToward(bm.leftLowerArm, bm.leftHand, this._composeDir(0.88, 0.36, 0.22 + pitchUp), aimWeight);
+      }
+      return;
+    }
+
     if (!ch.grounded) {
-      // Subtle athletic jump pose while airborne
       this._aimBoneToward(bm.leftUpperLeg, bm.leftLowerLeg, this._composeDir(0.45, -0.12, -0.88), 0.65);
       this._aimBoneToward(bm.rightUpperLeg, bm.rightLowerLeg, this._composeDir(0.22, 0.12, -0.96), 0.55);
       this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.32, -0.42, -0.65), 0.48);
@@ -752,30 +775,41 @@ export class PlayerController {
       this._pendingMousePunch = false;
     }
 
+    const sprinting = !driving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && this.combat.stamina > 2;
+
+    this.combat.update(dt, {
+      character: active,
+      driving,
+      sprinting,
+      menuLocked,
+    });
+
     if (!menuLocked) {
       const { dx, dy } = input.consumeMouseDelta();
-      const sens = input.isPointerLocked ? 0.0024 : 0.0046;
+      const aimSensScale = this.combat.isAiming ? 0.52 : 1.0;
+      const sens = (input.isPointerLocked ? 0.0024 : 0.0046) * aimSensScale;
       if (dx !== 0 || dy !== 0) {
         this.camYaw -= dx * sens;
-        this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.18, 1.05);
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.25, 1.05);
       }
 
       const wheel = input.consumeWheelDelta();
       if (wheel !== 0) {
         this.targetDistance = THREE.MathUtils.clamp(
           this.targetDistance + wheel * 0.65,
-          driving ? 4.8 : 2.8,
+          driving ? 4.8 : 2.6,
           driving ? 13.0 : 9.5
         );
       }
-      this.camDistance = THREE.MathUtils.lerp(this.camDistance, this.targetDistance, Math.min(1, dt * 8));
+      const desiredDist = this.combat.isAiming ? 2.45 : this.targetDistance;
+      this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, dt * 10));
 
       if (!driving) {
-        // Trigger weighted right-hook melee punch on Left-Click or V
         const punchPressed =
-          this._pendingMousePunch ||
-          Boolean(input.consumePress?.('Mouse0')) ||
-          Boolean(input.consumePress?.('KeyV'));
+          this.combat.currentSlot === 1 &&
+          (this._pendingMousePunch ||
+            Boolean(input.consumePress?.('Mouse0')) ||
+            Boolean(input.consumePress?.('KeyV')));
         this._pendingMousePunch = false;
 
         if (punchPressed && !this.punchState.active) {
@@ -786,7 +820,7 @@ export class PlayerController {
           active.emoting = false;
         }
 
-        this._updateOnFoot(active, dt, input);
+        this._updateOnFoot(active, dt, input, sprinting);
       } else {
         active.vel.set(0, 0, 0);
         active.vy = 0;
@@ -809,17 +843,8 @@ export class PlayerController {
       active.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
     }
 
-    for (const ch of Object.values(this.characters)) {
-      if (ch !== active) {
-        ch.vel.multiplyScalar(Math.max(0, 1 - dt * 6));
-        ch.speed = ch.vel.length();
-        ch.isMoving = false;
-        ch.animator.play(ch.emoting ? 'dance' : 'idle', { fadeDuration: 0.25, timeScale: 1 });
-      }
-      ch.animator.update(dt);
-    }
+    active.animator.update(dt);
 
-    // Apply punch / knuckle pain recoil / airborne procedural bones after mixer update
     if (!driving) {
       if (this.punchState.active) {
         this.punchState.elapsed += dt;
@@ -844,46 +869,28 @@ export class PlayerController {
       return;
     }
 
-    if (this.switchAnim.active) {
-      this.switchAnim.elapsed += dt;
-      const t = Math.min(1, this.switchAnim.elapsed / this.switchAnim.duration);
-      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const targetPos = driving
+      ? vehicle.getPosition(this._tmpVecA)
+      : active.pivot.position;
+    const goal = this._computeCameraGoal(targetPos, driving);
+    const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, dt);
 
-      const arcHeight = Math.sin(t * Math.PI) * 9.0;
-      this.camPos.lerpVectors(this.switchAnim.fromPos, this.switchAnim.toPos, ease);
-      this.camPos.y += arcHeight;
-      this.camLook.lerpVectors(this.switchAnim.fromLook, this.switchAnim.toLook, ease);
+    const followRate = driving ? 10 : this.combat.isAiming ? 22 : 13;
+    this.camPos.lerp(obstructedPos, Math.min(1, dt * followRate));
+    this.camLook.lerp(goal.lookAt, Math.min(1, dt * 18));
 
-      this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.camLook);
-
-      if (t >= 1) {
-        this.switchAnim.active = false;
-      }
-    } else {
-      const targetPos = driving
-        ? vehicle.getPosition(this._tmpVecA)
-        : active.pivot.position;
-      const goal = this._computeCameraGoal(targetPos, driving);
-      const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, dt);
-
-      const followRate = driving ? 10 : 12;
-      this.camPos.lerp(obstructedPos, Math.min(1, dt * followRate));
-      this.camLook.lerp(goal.lookAt, Math.min(1, dt * 16));
-
-      this.camera.position.copy(this.camPos);
-      if (this.cameraShake > 0.001) {
-        this.camera.position.x += (Math.random() - 0.5) * this.cameraShake;
-        this.camera.position.y += (Math.random() - 0.5) * this.cameraShake;
-        this.cameraShake = Math.max(0, this.cameraShake - dt * 0.82);
-      }
-      this.camera.lookAt(this.camLook);
+    this.camera.position.copy(this.camPos);
+    const totalShake = this.cameraShake + this.combat.recoilAmount * 0.035;
+    if (totalShake > 0.001) {
+      this.camera.position.x += (Math.random() - 0.5) * totalShake;
+      this.camera.position.y += (Math.random() - 0.5) * totalShake;
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 0.82);
     }
+    this.camera.lookAt(this.camLook);
   }
 
-  _updateOnFoot(ch, dt, input) {
+  _updateOnFoot(ch, dt, input, sprinting) {
     const { forward, right } = input.getMoveAxes();
-    const sprinting = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
 
     const camForward = this._tmpVecA.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const camRight = this._tmpVecB.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
@@ -901,7 +908,7 @@ export class PlayerController {
 
     const walkSpeed = ch.inWater ? 2.4 : 3.2;
     const runSpeed = ch.inWater ? 4.4 : 6.8;
-    const targetSpeed = hasInput ? (sprinting ? runSpeed : walkSpeed) : 0;
+    const targetSpeed = hasInput ? (sprinting && !this.combat.isAiming ? runSpeed : walkSpeed) : 0;
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
@@ -911,7 +918,12 @@ export class PlayerController {
 
     ch.speed = Math.hypot(ch.vel.x, ch.vel.z);
 
-    if (hasInput) {
+    if (this.combat.isAiming) {
+      // Face camera forward while over-the-shoulder aiming
+      const aimYaw = normalizeAngle(this.camYaw + Math.PI);
+      const diff = normalizeAngle(aimYaw - ch.yaw);
+      ch.yaw += diff * Math.min(1, dt * 16.0);
+    } else if (hasInput) {
       const targetYaw = Math.atan2(moveDir.x, moveDir.z);
       const diff = normalizeAngle(targetYaw - ch.yaw);
       ch.yaw += diff * Math.min(1, dt * 11.0);
@@ -964,7 +976,6 @@ export class PlayerController {
     nx = THREE.MathUtils.clamp(nx, this.bounds.minX, this.bounds.maxX);
     nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
-    // Space Jump + Knee-deep Water Wading (-0.35m)
     const rawGroundY = this.groundSampler(nx, nz);
     const shorelineX = WORLD.beachShoreline ?? (WORLD.boardwalkOuterX + 14.8);
     const inShallowWater = nx > shorelineX && rawGroundY < 0.25;
@@ -979,10 +990,11 @@ export class PlayerController {
     const jumpPressed = Boolean(input.consumePress?.('Space')) || (spaceDown && !ch._prevSpace);
     ch._prevSpace = spaceDown;
 
-    if (jumpPressed && ch.grounded) {
+    if (jumpPressed && ch.grounded && this.combat.stamina > 8) {
       ch.vy = 6.2;
       ch.grounded = false;
       ch.emoting = false;
+      this.combat.stamina = Math.max(0, this.combat.stamina - 8);
     }
 
     let nextY;
@@ -1006,7 +1018,6 @@ export class PlayerController {
       ch.grounded = true;
     }
 
-    // Subtle wading water splashes while walking/running knee-deep in ocean
     if (inShallowWater && ch.grounded && ch.speed > 0.45) {
       ch._waterStepDist += ch.speed * dt;
       if (ch._waterStepDist >= 0.95) {
@@ -1033,18 +1044,19 @@ export class PlayerController {
 
   _computeCameraGoal(targetPos, driving) {
     const dist = driving ? Math.max(this.camDistance, 7.2) : this.camDistance;
-    const height = driving ? 2.35 : 1.62;
-    const shoulder = driving ? 0.0 : this.camShoulder;
+    const height = driving ? 2.35 : (this.combat.isAiming ? 1.54 : 1.62);
+    const shoulder = driving ? 0.0 : (this.combat.isAiming ? 0.62 : this.camShoulder);
 
     const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92, targetPos.z);
     const rightVec = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
     lookAt.addScaledVector(rightVec, shoulder);
 
-    const horiz = Math.cos(this.camPitch) * dist;
-    const vert = Math.sin(this.camPitch) * dist;
+    const pitch = this.camPitch - (this.combat.recoilPitchOffset || 0);
+    const horiz = Math.cos(pitch) * dist;
+    const vert = Math.sin(pitch) * dist;
     const desiredPos = new THREE.Vector3(
       lookAt.x + Math.sin(this.camYaw) * horiz,
-      Math.max(0.45, lookAt.y + vert + (driving ? 0.6 : 0.25)),
+      Math.max(0.45, lookAt.y + vert + (driving ? 0.6 : this.combat.isAiming ? 0.04 : 0.25)),
       lookAt.z + Math.cos(this.camYaw) * horiz
     );
 
@@ -1066,7 +1078,7 @@ export class PlayerController {
 
     let allowedDist = maxDist;
     if (hits.length > 0) {
-      allowedDist = Math.max(1.2, hits[0].distance - 0.35);
+      allowedDist = Math.max(1.1, hits[0].distance - 0.35);
     }
 
     const speed = allowedDist < this.smoothCamDistance ? 20 : 6;
@@ -1083,6 +1095,7 @@ export class PlayerController {
     if (typeof window !== 'undefined') {
       window.removeEventListener('mousedown', this._onMouseDown);
     }
+    this.combat?.dispose();
     for (const p of this._particles) {
       this.scene.remove(p.mesh);
       if (p.disposeMat) p.mesh.material.dispose();

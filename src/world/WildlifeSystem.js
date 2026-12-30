@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import { WORLD } from './WorldLayout.js';
 
@@ -13,567 +12,455 @@ function mulberry32(seed) {
   };
 }
 
-function mergeSimpleGeometries(geometries) {
-  const nonIndexed = geometries.map((g) => (g.index ? g.toNonIndexed() : g));
-  let totalVerts = 0;
-  for (const g of nonIndexed) {
-    totalVerts += g.attributes.position.count;
-  }
-
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-
-  let offset = 0;
-  for (const g of nonIndexed) {
-    g.computeVertexNormals();
-    const pos = g.attributes.position.array;
-    const norm = g.attributes.normal.array;
-    positions.set(pos, offset * 3);
-    normals.set(norm, offset * 3);
-    offset += g.attributes.position.count;
-  }
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  for (const g of geometries) g.dispose();
-  for (const g of nonIndexed) g.dispose();
-  return merged;
-}
-
 /**
- * Lightweight InstancedMesh coastal & urban micro-ecosystem:
- * - Scurrying alley & dock rats near dumpsters, service lanes, and Vice Harbor piers
- * - Beach & marina seagulls that peck on sand/docks and take flight into the sunset sky when approached
- * - Shoreline sand crabs that scuttle sideways along wet sand and dart away from footsteps
+ * Populates ambient wildlife across all 5 Leonida open-world regions:
+ * - Scurrying Alley & Dock Rats (Ocean Drive alleys, Vice Harbor piers, Route 66 diner)
+ * - Soaring & Foraging Beach Seagulls (Lummus Beach & Vice Harbor)
+ * - Scuttling Beach Sand Crabs (waterline foam)
+ * - Sprint-darting Desert Roadrunners & Coyotes (Redrock Mojave Desert & Route 66)
+ * - High-altitude Mountain Eagles (Mount Leonida peaks & canyon gorge)
  */
 export class WildlifeSystem {
-  constructor(scene) {
+  constructor(scene, { groundSampler = null } = {}) {
     this.scene = scene;
+    this.groundSampler = groundSampler;
+
     this.group = new THREE.Group();
-    this.group.name = 'ViceWildlifeEcosystem';
+    this.group.name = 'LeonidaWildlife';
     this.scene.add(this.group);
 
-    this._dummy = new THREE.Object3D();
-    this._wingDummy = new THREE.Object3D();
+    this.rats = [];
+    this.gulls = [];
+    this.crabs = [];
+    this.roadrunners = [];
+    this.coyotes = [];
+    this.eagles = [];
+
     this._disposables = [];
 
-    this._rats = [];
-    this._ratMesh = null;
-
-    this._gulls = [];
-    this._gullBodyMesh = null;
-    this._gullLeftWingMesh = null;
-    this._gullRightWingMesh = null;
-
-    this._crabs = [];
-    this._crabMesh = null;
-
-    this._initRats(26);
-    this._initSeagulls(22);
-    this._initSandCrabs(30);
+    this._buildAlleyAndDockRats();
+    this._buildBeachSeagulls();
+    this._buildSandCrabs();
+    this._buildDesertRoadrunnersAndCoyotes();
+    this._buildMountainEagles();
   }
 
-  _buildRatGeometry() {
-    const parts = [];
+  setGroundSampler(fn) {
+    this.groundSampler = fn;
+  }
 
-    const body = new THREE.SphereGeometry(0.11, 8, 6);
-    body.scale(0.85, 0.72, 1.55);
-    body.translate(0, 0.08, 0);
-    parts.push(body);
-
-    const head = new THREE.ConeGeometry(0.065, 0.14, 7);
-    head.rotateX(Math.PI / 2);
-    head.translate(0, 0.085, 0.19);
-    parts.push(head);
-
-    for (const side of [-1, 1]) {
-      const ear = new THREE.SphereGeometry(0.026, 6, 5);
-      ear.scale(0.5, 1.0, 0.8);
-      ear.translate(side * 0.042, 0.135, 0.13);
-      parts.push(ear);
+  _sampleY(x, z, fallback = 0) {
+    if (typeof this.groundSampler === 'function') {
+      return this.groundSampler(x, z);
     }
-
-    const tail = new THREE.CylinderGeometry(0.008, 0.016, 0.28, 5);
-    tail.rotateX(Math.PI / 2 - 0.16);
-    tail.translate(0, 0.055, -0.26);
-    parts.push(tail);
-
-    return mergeSimpleGeometries(parts);
+    return fallback;
   }
 
-  _buildSeagullGeometries() {
-    const parts = [];
-
-    const torso = new THREE.SphereGeometry(0.13, 8, 7);
-    torso.scale(0.82, 0.76, 1.75);
-    torso.translate(0, 0.24, 0);
-    parts.push(torso);
-
-    const neck = new THREE.CylinderGeometry(0.055, 0.075, 0.14, 7);
-    neck.rotateX(0.32);
-    neck.translate(0, 0.34, 0.16);
-    parts.push(neck);
-
-    const head = new THREE.SphereGeometry(0.068, 7, 6);
-    head.scale(0.92, 0.9, 1.15);
-    head.translate(0, 0.41, 0.21);
-    parts.push(head);
-
-    const beak = new THREE.ConeGeometry(0.022, 0.11, 6);
-    beak.rotateX(Math.PI / 2);
-    beak.translate(0, 0.4, 0.31);
-    parts.push(beak);
-
-    const tailFan = new THREE.BoxGeometry(0.14, 0.025, 0.18);
-    tailFan.rotateX(0.12);
-    tailFan.translate(0, 0.26, -0.24);
-    parts.push(tailFan);
-
-    const bodyGeo = mergeSimpleGeometries(parts);
-
-    // Tapered left and right wing geometries pivoting at x = 0 (shoulder)
-    const wingShape = (dir) => {
-      const inner = new THREE.BoxGeometry(0.28, 0.022, 0.16);
-      inner.translate(dir * 0.14, 0, -0.01);
-      const outer = new THREE.BoxGeometry(0.24, 0.018, 0.1);
-      outer.rotateY(dir * -0.22);
-      outer.translate(dir * 0.38, -0.01, -0.05);
-      return mergeSimpleGeometries([inner, outer]);
-    };
-
-    return {
-      bodyGeo,
-      leftWingGeo: wingShape(1),
-      rightWingGeo: wingShape(-1),
-    };
-  }
-
-  _buildCrabGeometry() {
-    const parts = [];
-
-    const shell = new THREE.SphereGeometry(0.11, 8, 6);
-    shell.scale(1.25, 0.46, 0.95);
-    shell.translate(0, 0.065, 0);
-    parts.push(shell);
-
-    for (const side of [-1, 1]) {
-      const clawArm = new THREE.BoxGeometry(0.08, 0.032, 0.045);
-      clawArm.rotateY(side * -0.45);
-      clawArm.translate(side * 0.13, 0.075, 0.08);
-      parts.push(clawArm);
-
-      for (let l = 0; l < 3; l++) {
-        const leg = new THREE.BoxGeometry(0.11, 0.018, 0.022);
-        leg.rotateZ(side * -0.35);
-        leg.rotateY(side * (l - 1) * 0.28);
-        leg.translate(side * 0.14, 0.04, -0.02 + (l - 1) * 0.045);
-        parts.push(leg);
-      }
-    }
-
-    return mergeSimpleGeometries(parts);
-  }
-
-  _sampleBeachY(x) {
-    const shorelineX = WORLD.waterlineX - 3.0;
-    const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
-    const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
-    return Math.max(-0.22, 0.22 - t * 0.44);
-  }
-
-  _initRats(count) {
-    const rand = mulberry32(1986);
-    const ratGeo = this._buildRatGeometry();
-    const ratMat = new THREE.MeshStandardMaterial({
-      color: '#5a534c',
-      roughness: 0.85,
-      metalness: 0.05,
-    });
-
-    this._ratMesh = new THREE.InstancedMesh(ratGeo, ratMat, count);
-    this._ratMesh.castShadow = true;
-    this._ratMesh.frustumCulled = false;
-    this.group.add(this._ratMesh);
-    this._disposables.push(ratGeo, ratMat);
+  _buildAlleyAndDockRats() {
+    const rand = mulberry32(10101);
+    const furMat = new THREE.MeshStandardMaterial({ color: '#4c443f', roughness: 0.9 });
+    const tailMat = new THREE.MeshStandardMaterial({ color: '#b58d86', roughness: 0.75 });
+    const bodyGeo = new THREE.CapsuleGeometry(0.08, 0.2, 4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+    const headGeo = new THREE.SphereGeometry(0.065, 6, 6);
+    const tailGeo = new THREE.CylinderGeometry(0.012, 0.022, 0.34, 5);
+    tailGeo.rotateX(Math.PI / 2);
+    this._disposables.push(furMat, tailMat, bodyGeo, headGeo, tailGeo);
 
     const anchors = [
-      // Hotel rear service alleys & side bins
-      { x: -30.5, z: -88, y: 0.02, r: 5.5 },
-      { x: -29.5, z: -56, y: 0.02, r: 5.5 },
-      { x: -31.0, z: -26, y: 0.02, r: 5.5 },
-      { x: -29.0, z: 25, y: 0.02, r: 5.5 },
-      { x: -31.5, z: 56, y: 0.02, r: 5.5 },
-      { x: -30.0, z: 88, y: 0.02, r: 5.5 },
-      { x: -10.8, z: -44, y: WORLD.curbHeight, r: 2.6 },
-      { x: -10.8, z: 44, y: WORLD.curbHeight, r: 2.6 },
-      // Vice Harbor docks & pier edges
-      { x: 42.0, z: -168, y: 0.28, r: 4.5 },
-      { x: 46.0, z: -195, y: 0.28, r: 4.5 },
-      { x: 44.0, z: -222, y: 0.28, r: 4.5 },
-      { x: 64.0, z: -168, y: 0.42, r: 2.2 },
-      { x: 76.0, z: -222, y: 0.42, r: 2.2 },
+      { x: -30, z: -88, y: 0.02 },
+      { x: -32, z: -48, y: 0.02 },
+      { x: -30, z: -2, y: 0.02 },
+      { x: -32, z: 46, y: 0.02 },
+      { x: -30, z: 88, y: 0.02 },
+      { x: 36, z: -176, y: 0.28 },
+      { x: 64, z: -195, y: 0.42 },
+      { x: 74, z: 682, y: 0.06 },
     ];
 
-    for (let i = 0; i < count; i++) {
-      const anchor = anchors[i % anchors.length];
-      const ang = rand() * Math.PI * 2;
-      const dist = rand() * anchor.r;
-      const x = anchor.x + Math.cos(ang) * dist;
-      const z = anchor.z + Math.sin(ang) * dist;
+    for (let i = 0; i < 16; i++) {
+      const a = anchors[i % anchors.length];
+      const rat = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, furMat);
+      body.position.y = 0.09;
+      const head = new THREE.Mesh(headGeo, furMat);
+      head.position.set(0, 0.1, 0.17);
+      const tail = new THREE.Mesh(tailGeo, tailMat);
+      tail.position.set(0, 0.08, -0.24);
+      rat.add(body, head, tail);
 
-      this._rats.push({
-        anchor,
-        x,
-        y: anchor.y,
-        z,
-        tx: x + (rand() - 0.5) * 2.5,
-        tz: z + (rand() - 0.5) * 2.5,
+      const rx = a.x + (rand() - 0.5) * 4;
+      const rz = a.z + (rand() - 0.5) * 4;
+      rat.position.set(rx, a.y, rz);
+      this.group.add(rat);
+
+      this.rats.push({
+        mesh: rat,
+        tail,
+        anchorX: a.x,
+        anchorZ: a.z,
+        baseY: a.y,
         yaw: rand() * Math.PI * 2,
-        speed: 1.5 + rand() * 0.9,
-        pauseTimer: rand() * 1.6,
-        scatterTimer: 0,
+        speed: 2.1 + rand() * 1.4,
         phase: rand() * Math.PI * 2,
-        scale: 0.85 + rand() * 0.35,
       });
     }
   }
 
-  _initSeagulls(count) {
-    const rand = mulberry32(4040);
-    const { bodyGeo, leftWingGeo, rightWingGeo } = this._buildSeagullGeometries();
+  _buildBeachSeagulls() {
+    const rand = mulberry32(20202);
+    const whiteMat = new THREE.MeshStandardMaterial({ color: '#f5f5f8', roughness: 0.7 });
+    const wingTipMat = new THREE.MeshStandardMaterial({ color: '#5b6673', roughness: 0.7 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: '#f5a623', roughness: 0.5 });
 
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: '#f4f6f8',
-      roughness: 0.72,
-      metalness: 0.04,
-    });
-    const wingMat = new THREE.MeshStandardMaterial({
-      color: '#dbe2ea',
-      roughness: 0.68,
-      metalness: 0.05,
-    });
+    const bodyGeo = new THREE.CapsuleGeometry(0.11, 0.24, 4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+    const wingGeo = new THREE.BoxGeometry(0.58, 0.03, 0.18);
+    const beakGeo = new THREE.ConeGeometry(0.035, 0.12, 5);
+    beakGeo.rotateX(Math.PI / 2);
+    this._disposables.push(whiteMat, wingTipMat, beakMat, bodyGeo, wingGeo, beakGeo);
 
-    this._gullBodyMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, count);
-    this._gullLeftWingMesh = new THREE.InstancedMesh(leftWingGeo, wingMat, count);
-    this._gullRightWingMesh = new THREE.InstancedMesh(rightWingGeo, wingMat, count);
+    for (let i = 0; i < 18; i++) {
+      const gull = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, whiteMat);
+      const beak = new THREE.Mesh(beakGeo, beakMat);
+      beak.position.set(0, 0.02, 0.24);
 
-    for (const m of [this._gullBodyMesh, this._gullLeftWingMesh, this._gullRightWingMesh]) {
-      m.castShadow = true;
-      m.frustumCulled = false;
-      this.group.add(m);
-    }
-    this._disposables.push(bodyGeo, leftWingGeo, rightWingGeo, bodyMat, wingMat);
+      const leftWing = new THREE.Group();
+      const lwMesh = new THREE.Mesh(wingGeo, wingTipMat);
+      lwMesh.position.x = -0.28;
+      leftWing.add(lwMesh);
 
-    for (let i = 0; i < count; i++) {
-      const onPier = i >= count - 5;
-      const x = onPier ? 62 + rand() * 68 : WORLD.boardwalkOuterX + 5 + rand() * 24;
-      const z = onPier ? [-168, -195, -222, -249][i % 4] + (rand() - 0.5) * 3.2 : -106 + rand() * 212;
-      const baseY = onPier ? 0.42 : this._sampleBeachY(x);
-      const startFlying = i % 5 === 0;
+      const rightWing = new THREE.Group();
+      const rwMesh = new THREE.Mesh(wingGeo, wingTipMat);
+      rwMesh.position.x = 0.28;
+      rightWing.add(rwMesh);
 
-      this._gulls.push({
-        x,
-        y: startFlying ? 12 + rand() * 8 : baseY,
-        z,
-        homeX: x,
-        homeZ: z,
-        baseY,
-        yaw: rand() * Math.PI * 2,
-        state: startFlying ? 'soar' : 'peck',
-        stateTimer: 2.0 + rand() * 6.0,
-        peckPhase: rand() * Math.PI * 2,
-        flapPhase: rand() * Math.PI * 2,
-        circleDir: rand() > 0.5 ? 1 : -1,
-        targetAlt: 13 + rand() * 11,
-        scale: 0.9 + rand() * 0.25,
-      });
-    }
-  }
+      gull.add(body, beak, leftWing, rightWing);
+      this.group.add(gull);
 
-  _initSandCrabs(count) {
-    const rand = mulberry32(7331);
-    const crabGeo = this._buildCrabGeometry();
-    const crabMat = new THREE.MeshStandardMaterial({
-      color: '#d97b54',
-      roughness: 0.65,
-      metalness: 0.08,
-    });
-
-    this._crabMesh = new THREE.InstancedMesh(crabGeo, crabMat, count);
-    this._crabMesh.castShadow = true;
-    this._crabMesh.frustumCulled = false;
-    this.group.add(this._crabMesh);
-    this._disposables.push(crabGeo, crabMat);
-
-    for (let i = 0; i < count; i++) {
-      const x = WORLD.waterlineX - 11 + rand() * 9.5;
-      const z = -110 + rand() * 220;
-      this._crabs.push({
-        homeX: x,
-        homeZ: z,
-        x,
-        z,
-        yaw: rand() * Math.PI * 2,
-        scuttleDir: rand() > 0.5 ? 1 : -1,
-        pauseTimer: rand() * 1.4,
-        dartTimer: 0,
+      const isSoaring = i < 12;
+      this.gulls.push({
+        mesh: gull,
+        leftWing,
+        rightWing,
+        isSoaring,
+        centerX: 50 + rand() * 35,
+        centerZ: -160 + rand() * 320,
+        radius: 14 + rand() * 26,
+        altitude: isSoaring ? 14 + rand() * 18 : 0.18,
+        angularSpeed: (0.28 + rand() * 0.22) * (rand() > 0.5 ? 1 : -1),
         phase: rand() * Math.PI * 2,
-        scale: 0.8 + rand() * 0.45,
       });
     }
   }
 
-  _updateRats(dt, elapsed, playerPos, carPos) {
-    for (let i = 0; i < this._rats.length; i++) {
-      const r = this._rats[i];
+  _buildSandCrabs() {
+    const rand = mulberry32(30303);
+    const crabMat = new THREE.MeshStandardMaterial({ color: '#d9603b', roughness: 0.65 });
+    const shellGeo = new THREE.SphereGeometry(0.14, 7, 6);
+    shellGeo.scale(1.3, 0.55, 1.0);
+    const clawGeo = new THREE.BoxGeometry(0.08, 0.05, 0.1);
+    this._disposables.push(crabMat, shellGeo, clawGeo);
 
-      // Check threat proximity (player or car)
-      let threatX = 0;
-      let threatZ = 0;
-      let threatened = false;
-      for (const actor of [playerPos, carPos]) {
-        if (!actor) continue;
-        const dx = r.x - actor.x;
-        const dz = r.z - actor.z;
-        if (dx * dx + dz * dz < 49 && Math.abs(r.y - actor.y) < 3.5) {
-          threatened = true;
-          threatX = dx;
-          threatZ = dz;
-          break;
-        }
-      }
+    for (let i = 0; i < 14; i++) {
+      const crab = new THREE.Group();
+      const shell = new THREE.Mesh(shellGeo, crabMat);
+      shell.position.y = 0.08;
+      const clawL = new THREE.Mesh(clawGeo, crabMat);
+      clawL.position.set(-0.15, 0.08, 0.11);
+      const clawR = new THREE.Mesh(clawGeo, crabMat);
+      clawR.position.set(0.15, 0.08, 0.11);
+      crab.add(shell, clawL, clawR);
 
-      if (threatened) {
-        r.scatterTimer = 1.65;
-        const d = Math.max(0.1, Math.hypot(threatX, threatZ));
-        r.tx = r.anchor.x + (threatX / d) * r.anchor.r * 1.15;
-        r.tz = r.anchor.z + (threatZ / d) * r.anchor.r * 1.15;
-        r.pauseTimer = 0;
-      }
+      const cz = -105 + rand() * 210;
+      const cx = WORLD.waterlineX - 5.5 + (rand() - 0.5) * 3.0;
+      crab.position.set(cx, 0.0, cz);
+      this.group.add(crab);
 
-      if (r.scatterTimer > 0) {
-        r.scatterTimer -= dt;
-      }
-
-      if (r.pauseTimer > 0 && r.scatterTimer <= 0) {
-        r.pauseTimer -= dt;
-      } else {
-        const dx = r.tx - r.x;
-        const dz = r.tz - r.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 0.28) {
-          r.pauseTimer = r.scatterTimer > 0 ? 0.1 : 0.6 + ((i * 37) % 10) * 0.16;
-          const ang = elapsed * 2.1 + i * 1.7;
-          r.tx = r.anchor.x + Math.cos(ang) * r.anchor.r;
-          r.tz = r.anchor.z + Math.sin(ang) * r.anchor.r;
-        } else {
-          const spd = r.scatterTimer > 0 ? 6.4 : r.speed;
-          const vx = dx / dist;
-          const vz = dz / dist;
-          r.x += vx * spd * dt;
-          r.z += vz * spd * dt;
-          r.yaw = Math.atan2(vx, vz);
-        }
-      }
-
-      const scurryHop = r.pauseTimer <= 0 ? Math.abs(Math.sin(elapsed * 24 + r.phase)) * 0.025 : 0;
-      this._dummy.position.set(r.x, r.y + scurryHop, r.z);
-      this._dummy.rotation.set(0, r.yaw, 0);
-      this._dummy.scale.setScalar(r.scale);
-      this._dummy.updateMatrix();
-      this._ratMesh.setMatrixAt(i, this._dummy.matrix);
+      this.crabs.push({
+        mesh: crab,
+        baseX: cx,
+        baseZ: cz,
+        phase: rand() * Math.PI * 2,
+        speed: 1.5 + rand() * 1.4,
+      });
     }
-    this._ratMesh.instanceMatrix.needsUpdate = true;
   }
 
-  _updateSeagulls(dt, elapsed, playerPos, carPos) {
-    for (let i = 0; i < this._gulls.length; i++) {
-      const g = this._gulls[i];
+  _buildDesertRoadrunnersAndCoyotes() {
+    const rand = mulberry32(40404);
 
-      let scared = false;
-      for (const actor of [playerPos, carPos]) {
-        if (!actor) continue;
-        const d2 = (g.x - actor.x) ** 2 + (g.z - actor.z) ** 2;
-        const rad = actor === carPos ? 144 : 72;
-        if (d2 < rad && Math.abs(g.y - actor.y) < 5.5) {
-          scared = true;
-          break;
-        }
-      }
+    // Roadrunners
+    const birdMat = new THREE.MeshStandardMaterial({ color: '#6b5c4c', roughness: 0.85 });
+    const crestMat = new THREE.MeshStandardMaterial({ color: '#3b4a5e', roughness: 0.8 });
+    const bodyGeo = new THREE.CapsuleGeometry(0.11, 0.25, 4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+    const tailGeo = new THREE.BoxGeometry(0.08, 0.04, 0.42);
+    const legGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.28, 5);
+    this._disposables.push(birdMat, crestMat, bodyGeo, tailGeo, legGeo);
 
-      if (scared && g.state === 'peck') {
-        g.state = 'takeoff';
-        g.stateTimer = 7.5 + (i % 5) * 1.4;
-        if (playerPos) {
-          g.yaw = Math.atan2(g.x - playerPos.x, g.z - playerPos.z);
-        }
-      }
+    for (let i = 0; i < 12; i++) {
+      const rr = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, birdMat);
+      body.position.y = 0.34;
+      const crest = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 5), crestMat);
+      crest.position.set(0, 0.52, 0.16);
+      crest.rotation.x = -0.35;
+      const tail = new THREE.Mesh(tailGeo, birdMat);
+      tail.position.set(0, 0.4, -0.3);
+      tail.rotation.x = 0.28;
+      const legL = new THREE.Mesh(legGeo, birdMat);
+      legL.position.set(-0.06, 0.14, 0);
+      const legR = new THREE.Mesh(legGeo, birdMat);
+      legR.position.set(0.06, 0.14, 0);
+      rr.add(body, crest, tail, legL, legR);
 
-      let bodyPitch = 0;
-      let bodyRoll = 0;
-      let flapAngle = 0.08;
+      const rx = -650 + rand() * 1200;
+      const rz = 440 + rand() * 520;
+      rr.position.set(rx, this._sampleY(rx, rz, 0.5), rz);
+      this.group.add(rr);
 
-      if (g.state === 'peck') {
-        g.stateTimer -= dt;
-        const peck = Math.max(0, Math.sin(elapsed * 4.2 + g.peckPhase));
-        bodyPitch = peck > 0.72 ? 0.42 * (peck - 0.72) * 3.5 : 0;
-        g.y = g.baseY;
-        if (g.stateTimer <= 0) {
-          // Occasional short hop or spontaneous flight
-          g.yaw += (Math.sin(elapsed + i) > 0 ? 1 : -1) * 0.45;
-          g.stateTimer = 3.0 + (i % 4) * 1.5;
-        }
-      } else if (g.state === 'takeoff') {
-        g.stateTimer -= dt;
-        g.flapPhase += dt * 15.5;
-        flapAngle = Math.sin(g.flapPhase) * 0.72;
-        bodyPitch = -0.22;
-        const spd = 8.4;
-        g.x += Math.sin(g.yaw) * spd * dt;
-        g.z += Math.cos(g.yaw) * spd * dt;
-        g.y += 4.2 * dt;
-        g.yaw += g.circleDir * 0.42 * dt;
-        if (g.y >= g.targetAlt) {
-          g.state = 'soar';
-        }
-      } else if (g.state === 'soar') {
-        g.stateTimer -= dt;
-        g.flapPhase += dt * 4.8;
-        const glideMix = Math.sin(elapsed * 0.65 + i) > 0.15 ? 0.15 : 1.0;
-        flapAngle = Math.sin(g.flapPhase) * 0.45 * glideMix + 0.12 * (1 - glideMix);
-        g.yaw += g.circleDir * 0.36 * dt;
-        const spd = 9.5;
-        g.x += Math.sin(g.yaw) * spd * dt;
-        g.z += Math.cos(g.yaw) * spd * dt;
-        g.y = g.targetAlt + Math.sin(elapsed * 0.9 + g.peckPhase) * 1.4;
-        bodyRoll = -g.circleDir * 0.24;
-
-        // Keep soaring gulls over ocean/beach/harbor corridor
-        if (g.x < 12 || g.x > 135 || Math.abs(g.z) > 250) {
-          const toCenter = Math.atan2(58 - g.x, -40 - g.z);
-          g.yaw = THREE.MathUtils.lerp(g.yaw, toCenter, dt * 1.8);
-        }
-
-        if (g.stateTimer <= 0 && !scared) {
-          g.state = 'land';
-        }
-      } else if (g.state === 'land') {
-        const dx = g.homeX - g.x;
-        const dz = g.homeZ - g.z;
-        const dist = Math.hypot(dx, dz);
-        g.flapPhase += dt * 9.0;
-        flapAngle = Math.sin(g.flapPhase) * 0.42;
-        if (dist > 1.2) {
-          const targetYaw = Math.atan2(dx, dz);
-          let diff = targetYaw - g.yaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          g.yaw += diff * Math.min(1, dt * 2.5);
-          const spd = Math.min(8.5, Math.max(3.5, dist * 0.55));
-          g.x += Math.sin(g.yaw) * spd * dt;
-          g.z += Math.cos(g.yaw) * spd * dt;
-        }
-        g.y = THREE.MathUtils.lerp(g.y, g.baseY, Math.min(1, dt * 1.6));
-        bodyPitch = 0.14;
-        if (Math.abs(g.y - g.baseY) < 0.15 && dist < 2.2) {
-          g.y = g.baseY;
-          g.state = 'peck';
-          g.stateTimer = 5.0 + (i % 6) * 1.5;
-        }
-      }
-
-      this._dummy.position.set(g.x, g.y, g.z);
-      this._dummy.rotation.order = 'YXZ';
-      this._dummy.rotation.set(bodyPitch, g.yaw, bodyRoll);
-      this._dummy.scale.setScalar(g.scale);
-      this._dummy.updateMatrix();
-      this._gullBodyMesh.setMatrixAt(i, this._dummy.matrix);
-
-      // Left wing anchored at shoulder offset in gull local frame
-      this._wingDummy.position.set(0.06, 0.27, 0.02);
-      this._wingDummy.rotation.set(0, 0, flapAngle);
-      this._wingDummy.scale.setScalar(1);
-      this._wingDummy.updateMatrix();
-      this._wingDummy.matrix.premultiply(this._dummy.matrix);
-      this._gullLeftWingMesh.setMatrixAt(i, this._wingDummy.matrix);
-
-      // Right wing mirrored
-      this._wingDummy.position.set(-0.06, 0.27, 0.02);
-      this._wingDummy.rotation.set(0, 0, -flapAngle);
-      this._wingDummy.scale.setScalar(1);
-      this._wingDummy.updateMatrix();
-      this._wingDummy.matrix.premultiply(this._dummy.matrix);
-      this._gullRightWingMesh.setMatrixAt(i, this._wingDummy.matrix);
+      this.roadrunners.push({
+        mesh: rr,
+        legL,
+        legR,
+        anchorX: rx,
+        anchorZ: rz,
+        yaw: rand() * Math.PI * 2,
+        speed: 4.8 + rand() * 2.5,
+        phase: rand() * Math.PI * 2,
+      });
     }
 
-    this._gullBodyMesh.instanceMatrix.needsUpdate = true;
-    this._gullLeftWingMesh.instanceMatrix.needsUpdate = true;
-    this._gullRightWingMesh.instanceMatrix.needsUpdate = true;
-  }
+    // Desert Coyotes
+    const coyoteMat = new THREE.MeshStandardMaterial({ color: '#9c8164', roughness: 0.92 });
+    const cBodyGeo = new THREE.CapsuleGeometry(0.22, 0.65, 4, 7);
+    cBodyGeo.rotateX(Math.PI / 2);
+    const cHeadGeo = new THREE.ConeGeometry(0.16, 0.36, 6);
+    cHeadGeo.rotateX(Math.PI / 2);
+    const cLegGeo = new THREE.CylinderGeometry(0.045, 0.035, 0.48, 5);
+    this._disposables.push(coyoteMat, cBodyGeo, cHeadGeo, cLegGeo);
 
-  _updateCrabs(dt, elapsed, playerPos) {
-    for (let i = 0; i < this._crabs.length; i++) {
-      const c = this._crabs[i];
+    for (let i = 0; i < 8; i++) {
+      const coy = new THREE.Group();
+      const body = new THREE.Mesh(cBodyGeo, coyoteMat);
+      body.position.y = 0.56;
+      const head = new THREE.Mesh(cHeadGeo, coyoteMat);
+      head.position.set(0, 0.72, 0.52);
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 0.45, 5), coyoteMat);
+      tail.position.set(0, 0.5, -0.5);
+      tail.rotation.x = -0.65;
 
-      let scared = false;
-      if (playerPos) {
-        const dx = c.x - playerPos.x;
-        const dz = c.z - playerPos.z;
-        if (dx * dx + dz * dz < 30.25 && Math.abs(playerPos.y - this._sampleBeachY(c.x)) < 3.0) {
-          scared = true;
-          c.dartTimer = 1.3;
-          // Face perpendicular to flee sideways toward wet surf/sand
-          c.yaw = Math.atan2(dx, dz) + Math.PI * 0.5;
+      const legs = [];
+      for (const lx of [-0.14, 0.14]) {
+        for (const lz of [-0.26, 0.26]) {
+          const leg = new THREE.Mesh(cLegGeo, coyoteMat);
+          leg.position.set(lx, 0.24, lz);
+          coy.add(leg);
+          legs.push(leg);
         }
       }
+      coy.add(body, head, tail);
 
-      if (c.dartTimer > 0) c.dartTimer -= dt;
+      const cx = -740 + rand() * 1350;
+      const cz = 480 + rand() * 540;
+      coy.position.set(cx, this._sampleY(cx, cz, 1.0), cz);
+      this.group.add(coy);
 
-      if (c.pauseTimer > 0 && !scared && c.dartTimer <= 0) {
-        c.pauseTimer -= dt;
-      } else {
-        const spd = c.dartTimer > 0 ? 3.8 : 0.95;
-        // Sideways crab scuttle along local X axis
-        const sideX = Math.cos(c.yaw) * c.scuttleDir;
-        const sideZ = -Math.sin(c.yaw) * c.scuttleDir;
-        c.x += sideX * spd * dt;
-        c.z += sideZ * spd * dt;
-
-        // Keep within wet shoreline strip
-        if (c.x < WORLD.boardwalkOuterX + 10 || c.x > WORLD.waterlineX - 0.8) {
-          c.scuttleDir *= -1;
-          c.x = THREE.MathUtils.clamp(c.x, WORLD.boardwalkOuterX + 10, WORLD.waterlineX - 0.8);
-        }
-        if (Math.abs(c.z - c.homeZ) > 9.0) {
-          c.scuttleDir *= -1;
-        }
-        if (c.dartTimer <= 0 && Math.sin(elapsed * 2.3 + c.phase) > 0.92) {
-          c.pauseTimer = 0.5 + (i % 5) * 0.25;
-          c.scuttleDir *= Math.sin(elapsed + i) > 0 ? 1 : -1;
-        }
-      }
-
-      const y = this._sampleBeachY(c.x);
-      const wiggle = Math.sin(elapsed * 18 + c.phase) * 0.08;
-      this._dummy.position.set(c.x, y, c.z);
-      this._dummy.rotation.set(0, c.yaw, wiggle);
-      this._dummy.scale.setScalar(c.scale);
-      this._dummy.updateMatrix();
-      this._crabMesh.setMatrixAt(i, this._dummy.matrix);
+      this.coyotes.push({
+        mesh: coy,
+        legs,
+        anchorX: cx,
+        anchorZ: cz,
+        yaw: rand() * Math.PI * 2,
+        speed: 3.4 + rand() * 2.0,
+        phase: rand() * Math.PI * 2,
+      });
     }
-    this._crabMesh.instanceMatrix.needsUpdate = true;
   }
 
-  update(dt, elapsed, { playerPos = null, carPos = null } = {}) {
+  _buildMountainEagles() {
+    const rand = mulberry32(50505);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#3b2b20', roughness: 0.8 });
+    const headMat = new THREE.MeshStandardMaterial({ color: '#f2f0ea', roughness: 0.7 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: '#f5b82e', roughness: 0.5 });
+
+    const bodyGeo = new THREE.CapsuleGeometry(0.2, 0.52, 4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+    const wingGeo = new THREE.BoxGeometry(1.45, 0.05, 0.42);
+    const headGeo = new THREE.SphereGeometry(0.16, 7, 7);
+    this._disposables.push(bodyMat, headMat, beakMat, bodyGeo, wingGeo, headGeo);
+
+    for (let i = 0; i < 10; i++) {
+      const eagle = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.set(0, 0.08, 0.36);
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 5), beakMat);
+      beak.rotation.x = Math.PI / 2;
+      beak.position.set(0, 0.06, 0.52);
+
+      const leftWing = new THREE.Group();
+      const lw = new THREE.Mesh(wingGeo, bodyMat);
+      lw.position.x = -0.72;
+      leftWing.add(lw);
+
+      const rightWing = new THREE.Group();
+      const rw = new THREE.Mesh(wingGeo, bodyMat);
+      rw.position.x = 0.72;
+      rightWing.add(rw);
+
+      eagle.add(body, head, beak, leftWing, rightWing);
+      this.group.add(eagle);
+
+      this.eagles.push({
+        mesh: eagle,
+        leftWing,
+        rightWing,
+        centerX: -760 + (rand() - 0.5) * 420,
+        centerZ: -780 + (rand() - 0.5) * 420,
+        radius: 55 + rand() * 75,
+        altitude: 58 + rand() * 42,
+        angularSpeed: (0.16 + rand() * 0.12) * (rand() > 0.5 ? 1 : -1),
+        phase: rand() * Math.PI * 2,
+      });
+    }
+  }
+
+  update(dt, elapsed, context = {}) {
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
-    this._updateRats(safeDt, elapsed, playerPos, carPos);
-    this._updateSeagulls(safeDt, elapsed, playerPos, carPos);
-    this._updateCrabs(safeDt, elapsed, playerPos);
+    const playerPos = context?.playerPos || null;
+    const sampler = context?.sampleGroundHeight || this.groundSampler;
+    const getY = (x, z, fallback = 0) => (typeof sampler === 'function' ? sampler(x, z) : fallback);
+
+    // 1. Alley & Dock Rats
+    for (const r of this.rats) {
+      let spd = r.speed;
+      if (playerPos) {
+        const dx = r.mesh.position.x - playerPos.x;
+        const dz = r.mesh.position.z - playerPos.z;
+        if (dx * dx + dz * dz < 49) {
+          r.yaw = Math.atan2(dx, dz);
+          spd *= 1.85;
+        }
+      }
+      if (Math.hypot(r.mesh.position.x - r.anchorX, r.mesh.position.z - r.anchorZ) > 7.5) {
+        r.yaw = Math.atan2(r.anchorX - r.mesh.position.x, r.anchorZ - r.mesh.position.z);
+      } else {
+        r.yaw += Math.sin(elapsed * 2.1 + r.phase) * 0.9 * safeDt;
+      }
+      r.mesh.position.x += Math.sin(r.yaw) * spd * safeDt;
+      r.mesh.position.z += Math.cos(r.yaw) * spd * safeDt;
+      r.mesh.position.y = r.baseY;
+      r.mesh.rotation.y = r.yaw;
+      r.tail.rotation.y = Math.sin(elapsed * 14 + r.phase) * 0.35;
+    }
+
+    // 2. Beach Seagulls
+    for (const g of this.gulls) {
+      if (g.isSoaring) {
+        const ang = elapsed * g.angularSpeed + g.phase;
+        const gx = g.centerX + Math.cos(ang) * g.radius;
+        const gz = g.centerZ + Math.sin(ang) * g.radius;
+        const gy = g.altitude + Math.sin(elapsed * 0.9 + g.phase) * 1.8;
+        g.mesh.position.set(gx, gy, gz);
+        g.mesh.rotation.y = -ang + (g.angularSpeed > 0 ? Math.PI : 0);
+        g.mesh.rotation.z = g.angularSpeed > 0 ? 0.22 : -0.22;
+        const flap = Math.sin(elapsed * 7.5 + g.phase) * 0.42;
+        g.leftWing.rotation.z = flap;
+        g.rightWing.rotation.z = -flap;
+      } else {
+        const hop = Math.abs(Math.sin(elapsed * 4.5 + g.phase)) * 0.14;
+        const x = g.centerX - 18 + Math.sin(elapsed * 0.45 + g.phase) * 3.5;
+        const z = g.centerZ + Math.cos(elapsed * 0.45 + g.phase) * 3.5;
+        g.mesh.position.set(x, getY(x, z, 0.1) + 0.14 + hop, z);
+        g.mesh.rotation.y = elapsed * 0.45 + g.phase;
+        g.leftWing.rotation.z = -0.35;
+        g.rightWing.rotation.z = 0.35;
+      }
+    }
+
+    // 3. Sand Crabs
+    for (const c of this.crabs) {
+      const scuttle = Math.sin(elapsed * c.speed + c.phase) * 1.8;
+      c.mesh.position.x = c.baseX + Math.cos(elapsed * 0.6 + c.phase) * 0.65;
+      c.mesh.position.z = c.baseZ + scuttle;
+      c.mesh.position.y = getY(c.mesh.position.x, c.mesh.position.z, 0.0);
+    }
+
+    // 4. Desert Roadrunners
+    for (const rr of this.roadrunners) {
+      let spd = rr.speed;
+      if (playerPos) {
+        const dx = rr.mesh.position.x - playerPos.x;
+        const dz = rr.mesh.position.z - playerPos.z;
+        if (dx * dx + dz * dz < 144) {
+          rr.yaw = Math.atan2(dx, dz);
+          spd *= 1.9;
+        }
+      }
+      if (Math.hypot(rr.mesh.position.x - rr.anchorX, rr.mesh.position.z - rr.anchorZ) > 36) {
+        rr.yaw = Math.atan2(rr.anchorX - rr.mesh.position.x, rr.anchorZ - rr.mesh.position.z);
+      } else {
+        rr.yaw += Math.sin(elapsed * 1.8 + rr.phase) * 1.4 * safeDt;
+      }
+      rr.mesh.position.x += Math.sin(rr.yaw) * spd * safeDt;
+      rr.mesh.position.z += Math.cos(rr.yaw) * spd * safeDt;
+      rr.mesh.position.y = getY(rr.mesh.position.x, rr.mesh.position.z, 0.5);
+      rr.mesh.rotation.y = rr.yaw;
+      const stride = Math.sin(elapsed * 18 + rr.phase) * 0.65;
+      rr.legL.rotation.x = stride;
+      rr.legR.rotation.x = -stride;
+    }
+
+    // 5. Desert Coyotes
+    for (const coy of this.coyotes) {
+      let spd = coy.speed;
+      if (playerPos) {
+        const dx = coy.mesh.position.x - playerPos.x;
+        const dz = coy.mesh.position.z - playerPos.z;
+        if (dx * dx + dz * dz < 225) {
+          coy.yaw = Math.atan2(dx, dz);
+          spd *= 1.85;
+        }
+      }
+      if (Math.hypot(coy.mesh.position.x - coy.anchorX, coy.mesh.position.z - coy.anchorZ) > 48) {
+        coy.yaw = Math.atan2(coy.anchorX - coy.mesh.position.x, coy.anchorZ - coy.mesh.position.z);
+      } else {
+        coy.yaw += Math.sin(elapsed * 0.9 + coy.phase) * 0.7 * safeDt;
+      }
+      coy.mesh.position.x += Math.sin(coy.yaw) * spd * safeDt;
+      coy.mesh.position.z += Math.cos(coy.yaw) * spd * safeDt;
+      coy.mesh.position.y = getY(coy.mesh.position.x, coy.mesh.position.z, 0.8);
+      coy.mesh.rotation.y = coy.yaw;
+      const trot = Math.sin(elapsed * 10 + coy.phase) * 0.45;
+      coy.legs[0].rotation.x = trot;
+      coy.legs[1].rotation.x = -trot;
+      coy.legs[2].rotation.x = -trot;
+      coy.legs[3].rotation.x = trot;
+    }
+
+    // 6. Mountain Eagles
+    for (const e of this.eagles) {
+      const ang = elapsed * e.angularSpeed + e.phase;
+      const ex = e.centerX + Math.cos(ang) * e.radius;
+      const ez = e.centerZ + Math.sin(ang) * e.radius;
+      const ey = e.altitude + Math.sin(elapsed * 0.45 + e.phase) * 4.5;
+      e.mesh.position.set(ex, ey, ez);
+      e.mesh.rotation.y = -ang + (e.angularSpeed > 0 ? Math.PI : 0);
+      e.mesh.rotation.z = e.angularSpeed > 0 ? 0.28 : -0.28;
+      const wingBeat = Math.sin(elapsed * 2.4 + e.phase) * 0.22;
+      e.leftWing.rotation.z = wingBeat;
+      e.rightWing.rotation.z = -wingBeat;
+    }
   }
 
   dispose() {
     for (const d of this._disposables) d.dispose?.();
+    this.group.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose?.();
+    });
     this.scene.remove(this.group);
   }
 }

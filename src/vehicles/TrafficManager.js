@@ -1,39 +1,99 @@
-// src/vehicles/TrafficManager.js
 import * as THREE from 'three';
 import { instantiateCarAsset, loadCarAsset } from './CarAssetLoader.js';
 
 const MIN_BUMPER_DIST = 9.0;
 const SLOW_DIST = 17.5;
 
+const DEFAULT_FLEET_PAINTS = [
+  '#d42b3c',
+  '#1982c4',
+  '#f4a261',
+  '#e9eef2',
+  '#2a9d8f',
+  '#343a40',
+  '#8338ec',
+  '#e76f51',
+];
+
+const REGION_PARKING_SPOTS = [
+  { x: -16.5, z: -38.0, yaw: 0.0 },        // Oceanfront Strip
+  { x: -62.0, z: -14.0, yaw: Math.PI / 2 }, // City Center
+  { x: -96.0, z: 98.0, yaw: 0.0 },         // Highway Plaza
+  { x: -168.0, z: -148.0, yaw: 0.8 },      // Mountain Trailhead
+  { x: -188.0, z: 72.0, yaw: -0.4 },       // Desert Outskirts
+  { x: -12.0, z: 62.0, yaw: Math.PI },     // South Boardwalk
+];
+
 /**
- * Spawns and updates lane-following traffic from textured GLB vehicle assets.
+ * Spawns and updates all 6 real .glb car models across city streets, highways,
+ * mountain trails, and desert roads with spinning wheels, working headlights/brake lights,
+ * suspension bounce, and [F] hijack/enter support for both traffic & parked vehicles.
  */
 export class TrafficManager {
   constructor(scene, loops = []) {
     this.scene = scene;
-    this.loops = loops;
+    this.loops = loops && loops.length > 0 ? loops : this._buildDefaultMultiRegionLoops();
     this.group = new THREE.Group();
     this.group.name = 'ViceTrafficCars';
     this.scene.add(this.group);
 
     this.vehicles = [];
+    this.parkedVehicles = [];
     this.carAssets = [];
+    this.carUrls = [];
     this.modelsLoaded = false;
+    this._elapsed = 0;
+  }
+
+  _buildDefaultMultiRegionLoops() {
+    return [
+      // City Ocean Drive
+      [
+        { x: -4.2, z: -135 },
+        { x: -4.2, z: 135 },
+        { x: 4.2, z: 135 },
+        { x: 4.2, z: -135 },
+      ],
+      // Highway & City West Loop
+      [
+        { x: -125, z: -125 },
+        { x: -48, z: -125 },
+        { x: -48, z: 125 },
+        { x: -125, z: 125 },
+      ],
+      // Mountain Trails & Desert Perimeter Loop
+      [
+        { x: -215, z: -180 },
+        { x: -145, z: -180 },
+        { x: -145, z: 160 },
+        { x: -215, z: 160 },
+      ],
+    ];
   }
 
   async loadModels(urls) {
-    this.carAssets = await Promise.all(urls.map((url) => loadCarAsset(url)));
+    this.carUrls = Array.isArray(urls) ? urls.filter(Boolean) : [];
+    const results = await Promise.allSettled(this.carUrls.map((url) => loadCarAsset(url)));
+    this.carAssets = results
+      .filter((r) => r.status === 'fulfilled' && r.value)
+      .map((r) => r.value);
     this.modelsLoaded = this.carAssets.length > 0;
-    this._spawnTraffic(8);
+    if (this.modelsLoaded) {
+      const fleetCount = Math.max(10, this.carAssets.length * 2);
+      this._spawnTraffic(fleetCount);
+      this._spawnParkedFleet();
+    }
     return this.carAssets.length;
   }
 
   _buildCarMesh(index) {
-    return instantiateCarAsset(this.carAssets[index % this.carAssets.length], 4.4);
+    const asset = this.carAssets[index % this.carAssets.length];
+    const paint = DEFAULT_FLEET_PAINTS[index % DEFAULT_FLEET_PAINTS.length];
+    return instantiateCarAsset(asset, 4.4, { paintColor: paint });
   }
 
   _spawnTraffic(count) {
-    if (!this.loops.length) return;
+    if (!this.loops.length || !this.carAssets.length) return;
     const perLoopCounts = new Array(this.loops.length).fill(0);
     const totalPerLoop = this.loops.map((_, idx) =>
       Math.max(1, Math.floor(count / this.loops.length) + (idx < count % this.loops.length ? 1 : 0))
@@ -57,27 +117,92 @@ export class TrafficManager {
       const z = p0.z + (p1.z - p0.z) * tOffset;
       const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
 
-      const { root, wheels } = this._buildCarMesh(i);
-      root.position.set(x, 0, z);
-      root.rotation.y = yaw;
-      this.group.add(root);
+      const built = this._buildCarMesh(i);
+      built.root.position.set(x, 0, z);
+      built.root.rotation.y = yaw;
+      this.group.add(built.root);
 
       this.vehicles.push({
-        root,
-        wheels,
+        ...built,
         loop,
         wpIndex: nextWp,
         yaw,
-        cruiseSpeed: 11.6 + (i % 3) * 1.1,
+        cruiseSpeed: 12.2 + (i % 4) * 1.3,
         speed: 9.5,
+        prevSpeed: 9.5,
         waitTime: 0,
         creepTimer: 0,
+        bouncePhase: i * 1.37,
+        isTraffic: true,
       });
     }
   }
 
+  _spawnParkedFleet() {
+    if (!this.carAssets.length) return;
+    for (let i = 0; i < REGION_PARKING_SPOTS.length; i++) {
+      const spot = REGION_PARKING_SPOTS[i];
+      const built = this._buildCarMesh(i + 1);
+      built.root.position.set(spot.x, 0, spot.z);
+      built.root.rotation.y = spot.yaw;
+      for (const hm of built.headlightMats) hm.emissiveIntensity = 0.25;
+      for (const tm of built.taillightMats) tm.emissiveIntensity = 0.4;
+      this.group.add(built.root);
+
+      this.parkedVehicles.push({
+        ...built,
+        yaw: spot.yaw,
+        speed: 0,
+        isTraffic: false,
+      });
+    }
+  }
+
+  /**
+   * Finds the nearest parked or moving traffic .glb vehicle within maxDist
+   * so Marcus can press [F] to hijack or enter any car in the city.
+   */
+  findNearestHijackable(pos, maxDist = 4.6) {
+    if (!pos) return null;
+    let best = null;
+    let bestD2 = maxDist * maxDist;
+
+    const scan = (list) => {
+      for (let i = 0; i < list.length; i++) {
+        const car = list[i];
+        if (!car?.root?.visible) continue;
+        const cp = car.root.position;
+        const dx = cp.x - pos.x;
+        const dz = cp.z - pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = car;
+        }
+      }
+    };
+    scan(this.parkedVehicles);
+    scan(this.vehicles);
+    return best;
+  }
+
+  consumeVehicleForHijack(car) {
+    if (!car) return null;
+    const info = {
+      url: car.url,
+      position: car.root.position.clone(),
+      yaw: car.yaw ?? car.root.rotation.y,
+    };
+    this.group.remove(car.root);
+    car.dispose?.();
+    this.vehicles = this.vehicles.filter((v) => v !== car);
+    this.parkedVehicles = this.parkedVehicles.filter((v) => v !== car);
+    return info;
+  }
+
   update(dt, { crosswalkGreen = false, playerCarPos = null, playerPos = null } = {}) {
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    this._elapsed += safeDt;
 
     for (let i = 0; i < this.vehicles.length; i++) {
       const car = this.vehicles[i];
@@ -107,7 +232,6 @@ export class TrafficManager {
         car.creepTimer = Math.max(0, car.creepTimer - safeDt);
       }
 
-      // Yield cleanly at crosswalks only when player is actively crossing nearby
       if (crosswalkGreen && playerPos && Math.abs(car.root.position.x) < 9.5 && Math.abs(playerPos.x) < 13.0) {
         for (const cz of [-68, 0, 68]) {
           if (Math.abs(playerPos.z - cz) > 6.5) continue;
@@ -135,8 +259,6 @@ export class TrafficManager {
           const headingDot = fwdX * otherFwdX + fwdZ * otherFwdZ;
           const isCrossing = headingDot < 0.45;
 
-          // Crossing intersection priority: lower-index or faster-moving car clears first,
-          // and deadlock-recovery creep prevents multi-way stalls.
           if (isCrossing) {
             if (car.creepTimer > 0) return;
             const otherSeesMe = (-ox * otherFwdX - oz * otherFwdZ) > 0.25;
@@ -188,6 +310,7 @@ export class TrafficManager {
         car.waitTime = Math.max(0, car.waitTime - safeDt * 2.0);
       }
 
+      car.prevSpeed = car.speed;
       const accelRate = emergencyStop ? 15.0 : targetSpeed < car.speed ? 7.2 : 3.6;
       car.speed = THREE.MathUtils.lerp(car.speed, targetSpeed, 1 - Math.exp(-accelRate * safeDt));
       if (emergencyStop && car.speed < 0.8) car.speed = 0;
@@ -196,6 +319,31 @@ export class TrafficManager {
       car.root.position.z += fwdZ * car.speed * safeDt;
       car.root.rotation.y = car.yaw;
 
+      // Suspension bounce & braking pitch
+      const isBraking = car.speed < car.prevSpeed - 0.04 || targetSpeed < 1.0;
+      if (car.bodyBounceGroup) {
+        const bounce = Math.sin(this._elapsed * 7.5 + car.bouncePhase) * Math.min(0.025, car.speed * 0.0018);
+        car.bodyBounceGroup.position.y = bounce;
+        car.bodyBounceGroup.rotation.x = THREE.MathUtils.lerp(
+          car.bodyBounceGroup.rotation.x,
+          isBraking ? 0.022 : -0.008 * Math.min(1, car.speed / 12),
+          Math.min(1, safeDt * 8)
+        );
+      }
+
+      // Brake lights & headlights
+      if (car.taillightMats) {
+        for (const tm of car.taillightMats) {
+          tm.emissiveIntensity = isBraking ? 6.5 : 1.4;
+        }
+      }
+      if (car.headlightMats) {
+        for (const hm of car.headlightMats) {
+          hm.emissiveIntensity = 3.2;
+        }
+      }
+
+      // Spinning wheels
       const spin = (car.speed * safeDt) / 0.34;
       for (const w of car.wheels) {
         w.rotation.x += spin;
@@ -204,6 +352,10 @@ export class TrafficManager {
   }
 
   dispose() {
+    for (const v of this.vehicles) v.dispose?.();
+    for (const p of this.parkedVehicles) p.dispose?.();
+    this.vehicles = [];
+    this.parkedVehicles = [];
     this.scene.remove(this.group);
   }
 }

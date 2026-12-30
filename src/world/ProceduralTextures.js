@@ -163,17 +163,21 @@ function createRainRipples(size, count, seed) {
  * - High-frequency crushed-stone aggregate & micro-grain normal map
  * - Natural road depressions (wheel ruts + gutter troughs) where water physically settles
  * - Double-yellow centerlines & dashed lane lines with thermoplastic thickness & tire wear
+ * - Includes `puddleMaskMap` for real-time dynamic wetness & rain-ripple flooding via `applyDynamicWetnessShader`.
  * Use with material.roughness = 1.0 so roughnessMap drives dry aggregate (0.91) vs mirror water (0.03).
  */
 export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const size = 1024;
   const albedoC = makeCanvas(size, size);
   const roughC = makeCanvas(size, size);
+  const puddleC = makeCanvas(size, size);
   const aCtx = albedoC.getContext('2d');
   const rCtx = roughC.getContext('2d');
+  const pCtx = puddleC.getContext('2d');
 
   const aImg = aCtx.createImageData(size, size);
   const rImg = rCtx.createImageData(size, size);
+  const pImg = pCtx.createImageData(size, size);
   const heights = new Float32Array(size * size);
 
   const depressionNoise = createTileNoise(5, 101, 4);
@@ -228,6 +232,9 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       const puddle = smoothstep(-0.008, 0.016, depth);
       const dampHalo = smoothstep(-0.055, 0.005, depth);
 
+      // Normalized depression height (0 = deepest rut/gutter puddle, 1 = crown dry stone)
+      const depressionMask = Math.max(0, Math.min(1, (macroElevation - 0.25) / 0.42));
+
       const painted = isPainted(x, y);
       const paintWear = painted ? smoothstep(0.18, 0.42, stone + 0.5) : 0;
 
@@ -254,6 +261,7 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       const dryRough = painted ? PAINT_ROUGH + (1 - paintWear) * 0.22 : DRY_ROUGH + stone * 0.06;
       const rough = Math.max(0.02, Math.min(0.98, dryRough * (1 - puddle) + PUDDLE_ROUGH * puddle));
       const rByte = Math.round(rough * 255);
+      const dByte = Math.round(depressionMask * 255);
 
       const idx1 = y * size + x;
       const dryHeight =
@@ -274,11 +282,17 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       rImg.data[idx + 1] = rByte;
       rImg.data[idx + 2] = rByte;
       rImg.data[idx + 3] = 255;
+
+      pImg.data[idx] = dByte;
+      pImg.data[idx + 1] = Math.round(puddle * 255);
+      pImg.data[idx + 2] = Math.round((stone + 0.5) * 255);
+      pImg.data[idx + 3] = 255;
     }
   }
 
   aCtx.putImageData(aImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
+  pCtx.putImageData(pImg, 0, 0);
 
   aCtx.strokeStyle = 'rgba(12, 13, 16, 0.42)';
   aCtx.lineWidth = 2;
@@ -297,10 +311,166 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
 
   const map = setupTexture(albedoC, { isColor: true, repeatX: 1, repeatY: 14, anisotropy: maxAnisotropy });
   const roughnessMap = setupTexture(roughC, { isColor: false, repeatX: 1, repeatY: 14, anisotropy: maxAnisotropy });
+  const puddleMaskMap = setupTexture(puddleC, { isColor: false, repeatX: 1, repeatY: 14, anisotropy: maxAnisotropy });
   const normalMap = heightToNormalTexture(heights, size, 4.4, 1, 14);
   normalMap.anisotropy = maxAnisotropy;
 
-  return { map, roughnessMap, normalMap };
+  return { map, roughnessMap, normalMap, puddleMaskMap };
+}
+
+/**
+ * Injects Rockstar RAGE-style real-time surface wetness, expanding flood puddles,
+ * porous albedo darkening, and animated raindrop ripple normals into any MeshStandardMaterial
+ * (or MeshPhysicalMaterial) driven by `WeatherTimeSystem.sharedUniforms`.
+ *
+ * @param {THREE.MeshStandardMaterial} material
+ * @param {{ uWetness: { value: number }, uRainIntensity: { value: number }, uTime: { value: number } }} sharedUniforms
+ * @param {THREE.Texture | null} puddleMaskMap Optional RGB mask from createWetAsphaltTextures()
+ */
+export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMap = null) {
+  if (!material || !sharedUniforms) return material;
+
+  material.userData.wetnessUniforms = sharedUniforms;
+  material.customProgramCacheKey = () => (puddleMaskMap ? 'vc_dynamic_wet_masked' : 'vc_dynamic_wet');
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = sharedUniforms.uWetness;
+    shader.uniforms.uRainIntensity = sharedUniforms.uRainIntensity;
+    shader.uniforms.uTime = sharedUniforms.uTime;
+    shader.uniforms.uPuddleMask = { value: puddleMaskMap };
+    shader.uniforms.uHasPuddleMask = { value: puddleMaskMap ? 1.0 : 0.0 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vWetWorldPos;
+        varying vec2 vWetUv;
+        `
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        vWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vWetUv = uv;
+        `
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform float uWetness;
+        uniform float uRainIntensity;
+        uniform float uTime;
+        uniform sampler2D uPuddleMask;
+        uniform float uHasPuddleMask;
+        varying vec3 vWetWorldPos;
+        varying vec2 vWetUv;
+
+        float vcRippleHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        vec2 vcRainRippleGradient(vec2 worldXZ, float t) {
+          vec2 grad = vec2(0.0);
+          vec2 cell = floor(worldXZ * 1.45);
+          vec2 f = fract(worldXZ * 1.45);
+
+          for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+              vec2 g = vec2(float(i), float(j));
+              vec2 cId = cell + g;
+              float rnd = vcRippleHash(cId);
+              vec2 center = g + vec2(0.2 + 0.6 * rnd, 0.2 + 0.6 * fract(rnd * 17.3)) - f;
+              float phase = fract(t * (1.25 + 0.55 * rnd) + rnd * 13.7);
+              float dist = length(center);
+              float radius = phase * 0.62;
+              float ring = dist - radius;
+              float mask = smoothstep(0.14, 0.0, abs(ring)) * (1.0 - phase) * smoothstep(0.85, 0.98, rnd);
+              if (dist > 0.0001) {
+                grad += (center / dist) * sin(ring * 42.0) * mask;
+              }
+            }
+          }
+          return grad;
+        }
+        `
+      )
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `
+        #include <color_fragment>
+        float vcWet = clamp(uWetness, 0.0, 1.0);
+        float vcElev = uHasPuddleMask > 0.5
+          ? texture2D(uPuddleMask, vWetUv * vec2(1.0, 14.0)).r
+          : clamp(roughnessFactor, 0.0, 1.0);
+        float vcWaterLevel = mix(-0.08, 1.08, vcWet);
+        float vcPuddleMask = smoothstep(vcWaterLevel - 0.16, vcWaterLevel + 0.06, 1.0 - vcElev);
+        float vcDampMask = clamp(vcWet * 1.35, 0.0, 1.0);
+
+        // Wet porous asphalt darkens & gains rich contrast
+        diffuseColor.rgb *= mix(1.0, 0.54, vcDampMask * 0.78 + vcPuddleMask * 0.22);
+        `
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        #include <roughnessmap_fragment>
+        // Dry aggregate roughness (~0.88) transitions to damp (~0.36) and mirror-flat storm puddles (0.025)
+        float vcDryRough = mix(roughnessFactor, 0.88, 1.0 - vcWet);
+        float vcDampRough = mix(vcDryRough, 0.34, vcWet * 0.85);
+        roughnessFactor = mix(vcDampRough, 0.025, vcPuddleMask);
+        `
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #include <normal_fragment_maps>
+        // Flatten micro-stone normals inside flooded puddles & add animated raindrop rings
+        normal = normalize(mix(normal, normalize(vNormal), vcPuddleMask * 0.92));
+        if (uRainIntensity > 0.04 && vcPuddleMask > 0.08) {
+          vec2 ripGrad = vcRainRippleGradient(vWetWorldPos.xz, uTime) * uRainIntensity * vcPuddleMask * 0.42;
+          normal = normalize(normal + vec3(ripGrad.x, 0.0, ripGrad.y));
+        }
+        `
+      );
+  };
+
+  material.needsUpdate = true;
+  return material;
+}
+
+/**
+ * Convenience builder for a road asphalt MeshStandardMaterial wired to WeatherTimeSystem wetness.
+ */
+export function createDynamicWetAsphaltMaterial(
+  sharedUniforms,
+  { maxAnisotropy = 8, repeatX = 1, repeatY = 14 } = {}
+) {
+  const textures = createWetAsphaltTextures(maxAnisotropy);
+  textures.map.repeat.set(repeatX, repeatY);
+  textures.roughnessMap.repeat.set(repeatX, repeatY);
+  textures.normalMap.repeat.set(repeatX, repeatY);
+  textures.puddleMaskMap.repeat.set(repeatX, repeatY);
+
+  const material = new THREE.MeshStandardMaterial({
+    map: textures.map,
+    roughnessMap: textures.roughnessMap,
+    normalMap: textures.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 1.0,
+    metalness: 0.06,
+    envMapIntensity: 1.35,
+  });
+
+  if (sharedUniforms) {
+    applyDynamicWetnessShader(material, sharedUniforms, textures.puddleMaskMap);
+  }
+  return { material, textures };
 }
 
 /**
@@ -618,7 +788,7 @@ export function createSandTextures(maxAnisotropy = 8) {
 }
 
 /**
- * Art Deco window facade texture pair (albedo + emissive sunset interior lights + roughness).
+ * Art Deco window facade texture pair (albedo + emissive sunset/night interior lights + roughness).
  */
 export function createFacadeWindowTextures({
   cols = 6,

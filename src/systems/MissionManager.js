@@ -1,65 +1,61 @@
-// src/systems/MissionManager.js
 import * as THREE from 'three';
-
-const CAMPAIGN_MISSIONS = [
-  {
-    id: 1,
-    title: '1. Sunset Pickup',
-    district: 'VICE HARBOR',
-    reward: 500,
-    summary: 'Drive north to Vice Harbor & recover the encrypted ledger from Pier 2.',
-  },
-  {
-    id: 2,
-    title: '2. Midnight Express',
-    district: 'DOWNTOWN PLAZA',
-    reward: 1000,
-    summary: 'Beat the 75s clock & deliver the ledger to the Downtown Plaza fountain square.',
-  },
-  {
-    id: 3,
-    title: '3. Heat on Ocean Drive',
-    district: 'OCEAN DRIVE -> GARAGE',
-    reward: 1500,
-    summary: 'Lose the 3-Star VCPD ambush and reach the Downtown Parking Garage.',
-  },
-  {
-    id: 4,
-    title: '4. Duo Heist Switch',
-    district: 'DOWNTOWN -> OCEAN DRIVE',
-    reward: 5000,
-    summary: 'Crack the Plaza vault as Marcus, press [Tab] for Lucia & extract to Ocean Drive.',
-  },
-];
+import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
 /**
- * 4-Mission "Neon Tide" Story Campaign Manager:
- * - Visible Pier 2 glowing beacon at y = 1.5m with generous 6m trigger radius
- * - Mission 2 beacon aligned directly onto the grounded Downtown Plaza fountain square
- *   at (-170, 0.16, 0) with full untruncated HUD objective bar text
- * - Mission 2 timeout fail banner + [R] Retry state & Credits payouts
+ * 50-Mission "Neon Tide" Story Campaign Manager:
+ * - 5 Acts x 10 Missions across all 5 regions
+ * - Supports Waypoint Navigation, Timed Street Races, Armed Gunfight Elimination,
+ *   Vehicle Hijack/Delivery, 5-Star Wanted Helicopter Escape & Live Phone Triggers
+ * - Clamps/samples coordinates safely to active playable world bounds & terrain height
  */
 export class MissionManager {
-  constructor(scene, { player, vehicle, dialogue, wanted, districts, onCreditsAwarded = null } = {}) {
+  constructor(scene, options = {}) {
     this.scene = scene;
-    this.player = player;
-    this.vehicle = vehicle;
-    this.dialogue = dialogue;
-    this.wanted = wanted;
-    this.districts = districts;
-    this.onCreditsAwarded = onCreditsAwarded;
+    this.player = options.player || null;
+    this.vehicle = options.vehicle || null;
+    this.dialogue = options.dialogue || null;
+    this.wanted = options.wanted || null;
+    this.districts = options.districts || null;
+    this.combat = options.combat || null;
+    this.onCreditsAwarded = options.onCreditsAwarded || null;
+    this.onWeaponUnlocked = options.onWeaponUnlocked || null;
 
     this.completed = new Set();
     this.activeMission = null;
     this.failedMissionId = null;
     this.menuOpen = false;
+    this.selectedAct = 1;
     this.beaconPulse = 0;
     this._lastObjectiveKey = '';
+
+    // Dynamic 3D mission entities (combat targets & hijack target car)
+    this.targetGroup = new THREE.Group();
+    this.scene.add(this.targetGroup);
+    this.combatTargets = [];
+    this.hijackTarget = null;
+    this._hijackStolen = false;
 
     this._createBeacon();
     this._buildUI();
 
     this.startMission(1, { silentIntro: false });
+  }
+
+  _resolveWorldPos(x, z) {
+    const b = this.districts?.bounds;
+    let cx = x;
+    let cz = z;
+    if (b) {
+      const margin = 12;
+      const minX = (b.minX ?? -255) + margin;
+      const maxX = (b.maxX ?? 255) - margin;
+      const minZ = (b.minZ ?? -255) + margin;
+      const maxZ = (b.maxZ ?? 255) - margin;
+      cx = Math.max(minX, Math.min(maxX, x));
+      cz = Math.max(minZ, Math.min(maxZ, z));
+    }
+    const gy = this.districts?.sampleGroundHeight?.(cx, cz) ?? 0;
+    return new THREE.Vector3(cx, Math.max(0.15, gy + 0.16), cz);
   }
 
   _createBeacon() {
@@ -161,8 +157,8 @@ export class MissionManager {
       transform: 'translate(-50%, -50%)',
       padding: '18px 32px',
       borderRadius: '6px',
-      background: 'rgba(10, 12, 16, 0.86)',
-      border: '1px solid rgba(255, 255, 255, 0.12)',
+      background: 'rgba(10, 12, 16, 0.88)',
+      border: '1px solid rgba(255, 255, 255, 0.14)',
       color: '#eef0f4',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       textAlign: 'center',
@@ -183,7 +179,7 @@ export class MissionManager {
       display: 'none',
       alignItems: 'center',
       justifyContent: 'center',
-      background: 'rgba(8, 10, 14, 0.72)',
+      background: 'rgba(8, 10, 14, 0.76)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
       zIndex: '65',
@@ -192,32 +188,46 @@ export class MissionManager {
 
     const card = document.createElement('div');
     Object.assign(card.style, {
-      width: 'min(540px, calc(100vw - 32px))',
+      width: 'min(680px, calc(100vw - 32px))',
+      maxHeight: '82vh',
+      display: 'flex',
+      flexDirection: 'column',
       padding: '22px',
       borderRadius: '8px',
-      background: 'rgba(10, 12, 16, 0.92)',
-      border: '1px solid rgba(255, 255, 255, 0.08)',
+      background: 'rgba(10, 12, 16, 0.94)',
+      border: '1px solid rgba(255, 255, 255, 0.1)',
       boxShadow: '0 18px 50px rgba(0,0,0,0.75)',
       color: '#eef0f4',
     });
 
     const header = document.createElement('div');
     header.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
         <div>
-          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">NEON TIDE CAMPAIGN</div>
-          <div style="font-size:18px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin-top:3px;">Vice City Missions</div>
+          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">NEON TIDE · 50-MISSION STORY CAMPAIGN</div>
+          <div style="font-size:18px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin-top:3px;">Vice City Operations (<span id="mission-done-count">0</span>/50)</div>
         </div>
         <button id="close-mission-menu" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#eef0f4;padding:6px 12px;border-radius:4px;cursor:pointer;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">[M] Close</button>
       </div>
     `;
     card.appendChild(header);
 
+    this.actTabsEl = document.createElement('div');
+    Object.assign(this.actTabsEl.style, {
+      display: 'flex',
+      gap: '6px',
+      marginBottom: '12px',
+      flexWrap: 'wrap',
+    });
+    card.appendChild(this.actTabsEl);
+
     this.menuList = document.createElement('div');
     Object.assign(this.menuList.style, {
       display: 'flex',
       flexDirection: 'column',
-      gap: '10px',
+      gap: '8px',
+      overflowY: 'auto',
+      paddingRight: '4px',
     });
     card.appendChild(this.menuList);
     this.menu.appendChild(card);
@@ -235,20 +245,59 @@ export class MissionManager {
   setMenuOpen(open) {
     this.menuOpen = Boolean(open);
     this.menu.style.display = this.menuOpen ? 'flex' : 'none';
-    if (this.menuOpen) this._renderMenuList();
+    if (this.menuOpen) {
+      if (this.activeMission) this.selectedAct = this.activeMission.act;
+      this._renderMenuList();
+    }
   }
 
   _renderMenuList() {
+    const doneEl = this.menu.querySelector('#mission-done-count');
+    if (doneEl) doneEl.textContent = String(this.completed.size);
+
+    this.actTabsEl.innerHTML = '';
+    for (const act of STORY_ACTS) {
+      const active = this.selectedAct === act.act;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = `ACT ${act.act} · ${act.region.split('&')[0].trim()}`;
+      Object.assign(btn.style, {
+        padding: '6px 10px',
+        borderRadius: '4px',
+        border: `1px solid ${active ? 'rgba(212,178,106,0.65)' : 'rgba(255,255,255,0.1)'}`,
+        background: active ? 'rgba(212,178,106,0.2)' : 'rgba(255,255,255,0.04)',
+        color: active ? '#d4b26a' : 'rgba(238,240,244,0.72)',
+        fontSize: '10px',
+        fontWeight: '600',
+        letterSpacing: '0.1em',
+        cursor: 'pointer',
+      });
+      btn.addEventListener('click', () => {
+        this.selectedAct = act.act;
+        this._renderMenuList();
+      });
+      this.actTabsEl.appendChild(btn);
+    }
+
     this.menuList.innerHTML = '';
-    for (const m of CAMPAIGN_MISSIONS) {
+    const actMeta = STORY_ACTS.find((a) => a.act === this.selectedAct);
+    if (actMeta) {
+      const desc = document.createElement('div');
+      desc.style.cssText = 'font-size:11px;color:rgba(238,240,244,0.66);margin-bottom:4px;';
+      desc.textContent = `${actMeta.title} — ${actMeta.summary}`;
+      this.menuList.appendChild(desc);
+    }
+
+    const list = MISSIONS_50.filter((m) => m.act === this.selectedAct);
+    for (const m of list) {
       const isDone = this.completed.has(m.id);
       const isActive = this.activeMission?.id === m.id;
       const row = document.createElement('div');
       Object.assign(row.style, {
-        padding: '12px 14px',
+        padding: '11px 13px',
         borderRadius: '6px',
-        background: isActive ? 'rgba(212, 178, 106, 0.08)' : 'rgba(255,255,255,0.03)',
-        border: `1px solid ${isActive ? 'rgba(212, 178, 106, 0.45)' : 'rgba(255,255,255,0.08)'}`,
+        background: isActive ? 'rgba(212, 178, 106, 0.1)' : 'rgba(255,255,255,0.03)',
+        border: `1px solid ${isActive ? 'rgba(212, 178, 106, 0.48)' : 'rgba(255,255,255,0.08)'}`,
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
@@ -256,11 +305,13 @@ export class MissionManager {
       });
       row.innerHTML = `
         <div>
-          <div style="font-size:13px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${m.title}</div>
-          <div style="font-size:10px;letter-spacing:0.14em;color:rgba(238,240,244,0.55);margin-top:3px;">${m.district} · +$${m.reward.toLocaleString('en-US')}${isDone ? ' · COMPLETED' : ''}</div>
-          <div style="font-size:12px;color:rgba(238,240,244,0.78);margin-top:4px;">${m.summary}</div>
+          <div style="font-size:12.5px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${m.code} · ${m.title}</div>
+          <div style="font-size:10px;letter-spacing:0.12em;color:rgba(238,240,244,0.55);margin-top:2px;">
+            ${m.region} · ${m.type.toUpperCase()} · +$${m.reward.toLocaleString('en-US')}${m.weaponUnlock ? ` · UNLOCKS ${m.weaponUnlock.toUpperCase()}` : ''}${isDone ? ' · COMPLETED' : ''}
+          </div>
+          <div style="font-size:11.5px;color:rgba(238,240,244,0.78);margin-top:4px;">${m.summary}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:8px 14px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);font-weight:600;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;cursor:pointer;background:${isActive ? 'rgba(212,178,106,0.22)' : 'rgba(255,255,255,0.06)'};color:#eef0f4;">
+        <button type="button" style="flex-shrink:0;padding:8px 13px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);font-weight:600;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;cursor:pointer;background:${isActive ? 'rgba(212,178,106,0.22)' : 'rgba(255,255,255,0.06)'};color:#eef0f4;">
           ${isActive ? 'RESTART' : isDone ? 'REPLAY' : 'START'}
         </button>
       `;
@@ -272,12 +323,86 @@ export class MissionManager {
     }
   }
 
+  _clearDynamicEntities() {
+    while (this.targetGroup.children.length > 0) {
+      const child = this.targetGroup.children[0];
+      this.targetGroup.remove(child);
+    }
+    this.combatTargets = [];
+    this.hijackTarget = null;
+    this._hijackStolen = false;
+  }
+
+  _spawnCombatTargets(step) {
+    this._clearDynamicEntities();
+    const count = step.count || 4;
+    const center = this._resolveWorldPos(step.x ?? 0, step.z ?? 0);
+
+    const bodyGeo = new THREE.CapsuleGeometry(0.36, 0.95, 4, 8);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#d94858', emissive: '#5a121b', roughness: 0.45 });
+    const markerGeo = new THREE.OctahedronGeometry(0.26, 0);
+    const markerMat = new THREE.MeshBasicMaterial({ color: '#ff5268' });
+
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2;
+      const dist = 4.5 + (i % 3) * 3.2;
+      const tx = center.x + Math.cos(angle) * dist;
+      const tz = center.z + Math.sin(angle) * dist;
+      const p = this._resolveWorldPos(tx, tz);
+
+      const g = new THREE.Group();
+      g.position.set(p.x, p.y - 0.16, p.z);
+
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.position.y = 0.85;
+      const marker = new THREE.Mesh(markerGeo, markerMat);
+      marker.position.y = 2.15;
+
+      g.add(body, marker);
+      this.targetGroup.add(g);
+
+      this.combatTargets.push({
+        group: g,
+        marker,
+        hp: 100,
+        alive: true,
+        baseX: p.x,
+        baseZ: p.z,
+        phase: i * 1.1,
+      });
+    }
+  }
+
+  _spawnHijackTarget(step) {
+    this._clearDynamicEntities();
+    const p = this._resolveWorldPos(step.x ?? 0, step.z ?? 0);
+
+    const g = new THREE.Group();
+    g.position.set(p.x, p.y - 0.16, p.z);
+
+    const chassis = new THREE.Mesh(
+      new THREE.BoxGeometry(1.95, 0.72, 4.35),
+      new THREE.MeshStandardMaterial({ color: '#d4b26a', metalness: 0.65, roughness: 0.25 })
+    );
+    chassis.position.y = 0.62;
+    const cabin = new THREE.Mesh(
+      new THREE.BoxGeometry(1.65, 0.56, 2.0),
+      new THREE.MeshStandardMaterial({ color: '#141822', metalness: 0.8, roughness: 0.15 })
+    );
+    cabin.position.set(0, 1.15, -0.15);
+    g.add(chassis, cabin);
+
+    this.targetGroup.add(g);
+    this.hijackTarget = g;
+    this._hijackStolen = false;
+  }
+
   _showBanner(title, subtitle, accent = '#d4b26a', { persistent = false, showRetry = false } = {}) {
     this.banner.style.borderColor = `${accent}88`;
     this.banner.innerHTML = `
-      <div style="font-size:10px;letter-spacing:0.2em;color:${accent};font-weight:600;text-transform:uppercase;">NEON TIDE</div>
+      <div style="font-size:10px;letter-spacing:0.2em;color:${accent};font-weight:600;text-transform:uppercase;">NEON TIDE CAMPAIGN</div>
       <div style="font-size:22px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;margin:6px 0;">${title}</div>
-      <div style="font-size:12px;letter-spacing:0.04em;color:rgba(238,240,244,0.75);">${subtitle}</div>
+      <div style="font-size:12px;letter-spacing:0.04em;color:rgba(238,240,244,0.78);">${subtitle}</div>
       ${showRetry ? '<button id="retry-mission-btn" type="button" style="margin-top:12px;padding:7px 16px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#eef0f4;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;">[R] Retry Mission</button>' : ''}
     `;
     this.banner.style.display = 'block';
@@ -303,156 +428,178 @@ export class MissionManager {
     return true;
   }
 
+  getNextUnfinishedMissionId() {
+    for (const m of MISSIONS_50) {
+      if (!this.completed.has(m.id)) return m.id;
+    }
+    return 1;
+  }
+
   startMission(id, { silentIntro = false } = {}) {
+    const def = MISSIONS_50.find((m) => m.id === id) || MISSIONS_50[0];
     this.failedMissionId = null;
     clearTimeout(this._bannerTimeout);
     this.banner.style.display = 'none';
+    this._clearDynamicEntities();
 
-    if (this.wanted && id !== 3) {
-      this.wanted.setWantedLevel(0);
+    if (this.wanted) {
+      this.wanted.setWantedLevel(def.wantedLevel || 0);
     }
 
-    if (id === 1) {
-      this.activeMission = {
-        id: 1,
-        step: 0,
-        timer: null,
-        waypoint: new THREE.Vector3(118, 0.42, -195),
-        radius: 6.0,
-        tag: 'M1',
-        label: 'GO TO VICE HARBOR PIER 2',
-      };
-      if (!silentIntro && this.dialogue) {
-        const active = this.player?.getActive();
-        const pos = active?.pivot.position || new THREE.Vector3(0, 0, 0);
-        this.dialogue.startSequence([
-          {
-            speaker: 'RAFAEL',
-            text: "Marcus, the ledger's waiting on Pier 2 at Vice Harbor. Grab the supercar and move before sunset clears.",
-          },
-          {
-            speaker: 'MARCUS',
-            text: 'Copy that. Heading north up Ocean Drive to the Marina right now.',
-            cameraPos: new THREE.Vector3(pos.x + 2.4, pos.y + 1.85, pos.z + 2.6),
-            cameraLook: new THREE.Vector3(pos.x, pos.y + 1.5, pos.z),
-          },
-        ]);
-      }
-    } else if (id === 2) {
-      this.activeMission = {
-        id: 2,
-        step: 0,
-        timer: 75,
-        waypoint: new THREE.Vector3(-170, 0.16, 0),
-        radius: 6.0,
-        tag: 'M2',
-        label: 'REACH DOWNTOWN PLAZA FOUNTAIN',
-      };
-      if (this.dialogue) {
-        this.dialogue.startSequence([
-          {
-            speaker: 'LUCIA',
-            text: "We've got 75 seconds before the Plaza buyers walk! Floor it west to the Downtown Plaza fountain square!",
-          },
-        ]);
-      }
-    } else if (id === 3) {
-      this.activeMission = {
-        id: 3,
-        step: 0,
-        timer: null,
-        waypoint: new THREE.Vector3(-112, 0.44, -96),
-        radius: 7.5,
-        tag: 'M3',
-        label: 'LOSE 3-STAR VCPD HEAT',
-      };
-      this.wanted?.setWantedLevel(3);
-      if (this.dialogue) {
-        this.dialogue.startSequence([
-          {
-            speaker: 'DISPATCH',
-            text: 'All VCPD units, suspect spotted in a high-performance coupe! Intercept and box them in!',
-          },
-          {
-            speaker: 'MARCUS',
-            text: 'Ambush! Shake the cruisers first, then stash the car inside the Downtown Parking Garage!',
-          },
-        ]);
-      }
-    } else if (id === 4) {
-      this.activeMission = {
-        id: 4,
-        step: 0,
-        timer: null,
-        waypoint: new THREE.Vector3(-182, 0.16, 15.5),
-        radius: 6.0,
-        tag: 'M4',
-        label: 'BREACH PLAZA VAULT AS MARCUS',
-      };
-      if (this.dialogue) {
-        this.dialogue.startSequence([
-          {
-            speaker: 'MARCUS',
-            text: "I'll breach the Plaza Vault terminal. Lucia, stay ready to hit [Tab] and bring the getaway car!",
-          },
-        ]);
-      }
+    this.activeMission = {
+      id: def.id,
+      act: def.act,
+      code: def.code,
+      title: def.title,
+      type: def.type,
+      region: def.region,
+      reward: def.reward,
+      weaponUnlock: def.weaponUnlock || null,
+      objectives: def.objectives,
+      outroDialogue: def.outroDialogue || [],
+      stepIndex: 0,
+      timer: def.timeLimit ?? null,
+      waypoint: null,
+      radius: 6.5,
+      tag: def.code,
+      label: '',
+    };
+
+    this._activateCurrentStep();
+
+    if (!silentIntro && def.introDialogue?.length && this.dialogue) {
+      this.dialogue.startSequence(def.introDialogue, { autoAdvanceMs: 4200 });
+    }
+  }
+
+  _activateCurrentStep() {
+    const m = this.activeMission;
+    if (!m) return;
+    const step = m.objectives[m.stepIndex];
+    if (!step) {
+      this._completeMission(m.id);
+      return;
+    }
+
+    this._clearDynamicEntities();
+    m.label = step.label;
+    m.radius = step.radius || 7.0;
+
+    if (step.x !== undefined && step.z !== undefined) {
+      m.waypoint = this._resolveWorldPos(step.x, step.z);
+    } else {
+      m.waypoint = null;
+    }
+
+    if (step.type === 'combat') {
+      this._spawnCombatTargets(step);
+    } else if (step.type === 'hijack') {
+      this._spawnHijackTarget(step);
     }
 
     this._syncBeacon();
     this._refreshUI();
   }
 
-  onCharacterSwitch(nextChar) {
-    if (!this.activeMission || this.activeMission.id !== 4) return;
-    if (this.activeMission.step === 1 && nextChar?.key === 'female') {
-      this.activeMission.step = 2;
-      this.activeMission.waypoint.set(-152, 0.0, 22);
-      this.activeMission.radius = 6.5;
-      this.activeMission.label = 'EXTRACT MARCUS AT PLAZA';
-      this._syncBeacon();
-      this._refreshUI();
-      this.dialogue?.startSequence([
-        {
-          speaker: 'LUCIA',
-          text: 'On my way, Marcus! Heading to the Plaza Extraction point now!',
-        },
-      ]);
+  _advanceStep() {
+    const m = this.activeMission;
+    if (!m) return;
+    m.stepIndex += 1;
+    if (m.stepIndex >= m.objectives.length) {
+      this._completeMission(m.id);
+    } else {
+      this._activateCurrentStep();
     }
   }
 
+  onCharacterSwitch(nextChar) {
+    const m = this.activeMission;
+    if (!m) return;
+    const step = m.objectives[m.stepIndex];
+    if (step?.type === 'switch') {
+      if (step.targetChar === 'any' || nextChar?.key === step.targetChar) {
+        this._advanceStep();
+      }
+    }
+  }
+
+  onPhoneCall(contactId) {
+    const m = this.activeMission;
+    if (!m) return;
+    const step = m.objectives[m.stepIndex];
+    if (step?.type === 'phone') {
+      if (!step.contactId || step.contactId === contactId) {
+        this._advanceStep();
+      }
+    }
+  }
+
+  registerPlayerAttack(attackerPos, range = 6.5, damage = 55) {
+    if (!this.combatTargets.length || !attackerPos) return 0;
+    let hits = 0;
+    for (const t of this.combatTargets) {
+      if (!t.alive) continue;
+      const d = Math.hypot(t.group.position.x - attackerPos.x, t.group.position.z - attackerPos.z);
+      if (d <= range) {
+        t.hp -= damage;
+        hits++;
+        if (t.hp <= 0) {
+          t.alive = false;
+          t.group.visible = false;
+        }
+      }
+    }
+    return hits;
+  }
+
   _completeMission(id) {
+    const m = this.activeMission;
     const firstClear = !this.completed.has(id);
     this.completed.add(id);
-    const meta = CAMPAIGN_MISSIONS.find((m) => m.id === id);
-    const payout = meta ? (firstClear ? meta.reward : Math.round(meta.reward * 0.4)) : 500;
+
+    const def = MISSIONS_50.find((x) => x.id === id);
+    const baseReward = def?.reward || m?.reward || 500;
+    const payout = firstClear ? baseReward : Math.round(baseReward * 0.45);
     this.onCreditsAwarded?.(payout, id);
 
-    const nextId = id < 4 ? id + 1 : null;
+    if (def?.weaponUnlock) {
+      this.onWeaponUnlocked?.(def.weaponUnlock);
+    }
+
+    if (this.wanted && this.wanted.stars > 0 && def?.type !== 'escape') {
+      this.wanted.setWantedLevel(0);
+    }
+
+    const outro = def?.outroDialogue || [];
+    this._clearDynamicEntities();
     this.activeMission = null;
     this._syncBeacon();
     this._refreshUI();
 
-    const titles = {
-      1: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · Sunset Pickup complete · Starting Midnight Express…`],
-      2: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · Midnight Express delivered · Brace for Heat on Ocean Drive!`],
-      3: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · VCPD shaken · Ready for the Duo Heist Switch!`],
-      4: ['CAMPAIGN COMPLETE', `+$${payout.toLocaleString('en-US')} · Neon Tide conquered · Marcus & Lucia own Vice City!`],
-    };
-    const [head, sub] = titles[id] || ['MISSION PASSED', `+$${payout.toLocaleString('en-US')}`];
-    this._showBanner(head, sub, '#d4b26a');
+    if (outro.length && this.dialogue) {
+      this.dialogue.startSequence(outro, { autoAdvanceMs: 3600 });
+    }
+
+    const unlockText = def?.weaponUnlock ? ` · Unlocked ${def.weaponUnlock}` : '';
+    const nextId = id < 50 ? id + 1 : null;
+    this._showBanner(
+      id === 50 ? 'NEON TIDE CONQUERED' : `${def?.code || 'MISSION'} PASSED`,
+      `+$${payout.toLocaleString('en-US')}${unlockText}${nextId ? ` · Next: M${String(nextId).padStart(2, '0')} ready` : ' · All 50 Missions Complete!'}`,
+      '#d4b26a'
+    );
 
     if (nextId) {
       setTimeout(() => {
         if (!this.activeMission && !this.failedMissionId) {
           this.startMission(nextId, { silentIntro: false });
         }
-      }, 2600);
+      }, 3200);
     }
   }
 
   _failMission(reason) {
     const failedId = this.activeMission?.id || 1;
+    this._clearDynamicEntities();
     this.activeMission = null;
     this.failedMissionId = failedId;
     this._syncBeacon();
@@ -476,15 +623,24 @@ export class MissionManager {
 
   _refreshUI() {
     let tag = 'FREE ROAM';
-    let text = 'PRESS [M] FOR MISSIONS';
+    let text = 'PRESS [M] FOR 50 MISSIONS · [P] PHONE';
 
     if (this.failedMissionId) {
       tag = 'FAILED';
       text = 'PRESS [R] TO RETRY';
     } else if (this.activeMission) {
       const m = this.activeMission;
-      tag = m.timer !== null ? `${m.tag} · ${Math.ceil(Math.max(0, m.timer))}S` : m.tag;
-      text = m.label;
+      const timerStr = m.timer !== null ? ` · ${Math.ceil(Math.max(0, m.timer))}S` : '';
+      let extra = '';
+      const step = m.objectives[m.stepIndex];
+      if (step?.type === 'combat' && this.combatTargets.length) {
+        const alive = this.combatTargets.filter((t) => t.alive).length;
+        extra = ` (${this.combatTargets.length - alive}/${this.combatTargets.length})`;
+      } else if (m.objectives.length > 1) {
+        extra = ` (${m.stepIndex + 1}/${m.objectives.length})`;
+      }
+      tag = `${m.tag}${timerStr}`;
+      text = `${m.label}${extra}`;
     }
 
     const key = `${tag}|${text}`;
@@ -524,74 +680,84 @@ export class MissionManager {
       return;
     }
 
-    if (!this.activeMission || this.dialogue?.isActive()) return;
+    const m = this.activeMission;
+    if (!m) return;
 
-    if (this.activeMission.timer !== null) {
-      this.activeMission.timer -= dt;
+    if (m.timer !== null && !this.dialogue?.isCutsceneLocked()) {
+      m.timer -= dt;
       this._refreshUI();
-      if (this.activeMission.timer <= 0) {
-        this._failMission('Time expired before reaching Downtown Plaza');
+      if (m.timer <= 0) {
+        this._failMission('Time expired before completing the objective');
         return;
       }
     }
 
     const activeChar = this.player?.getActive();
     if (!activeChar) return;
-    const driving = this.vehicle?.state === 'driving';
+    const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
     const playerPos = driving ? this.vehicle.getPosition() : activeChar.pivot.position;
-    const dist = Math.hypot(
-      playerPos.x - this.activeMission.waypoint.x,
-      playerPos.z - this.activeMission.waypoint.z
-    );
 
-    const m = this.activeMission;
-    if (m.id === 1 && dist < m.radius) {
-      this.dialogue?.startSequence([
-        {
-          speaker: 'MARCUS',
-          text: 'Got the encrypted ledger right by the yacht pier. Lucia, prepping the Midnight Express run!',
-          cameraPos: new THREE.Vector3(playerPos.x - 3.2, playerPos.y + 2.0, playerPos.z + 3.2),
-          cameraLook: new THREE.Vector3(playerPos.x, playerPos.y + 1.4, playerPos.z),
-        },
-      ], { onComplete: () => this._completeMission(1) });
-    } else if (m.id === 2 && dist < m.radius) {
-      this._completeMission(2);
-    } else if (m.id === 3) {
-      if (m.step === 0 && this.wanted && this.wanted.stars === 0) {
-        m.step = 1;
-        m.label = 'PARK AT DOWNTOWN GARAGE';
-        this._refreshUI();
-      } else if (m.step === 1 && dist < m.radius) {
-        this._completeMission(3);
+    const step = m.objectives[m.stepIndex];
+    if (!step) return;
+
+    if (step.type === 'waypoint') {
+      if (step.requireChar && activeChar.key !== step.requireChar) return;
+      if (m.waypoint) {
+        const dist = Math.hypot(playerPos.x - m.waypoint.x, playerPos.z - m.waypoint.z);
+        if (dist < m.radius) {
+          this._advanceStep();
+        }
       }
-    } else if (m.id === 4) {
-      if (m.step === 0 && activeChar.key === 'male' && dist < m.radius) {
-        m.step = 1;
-        m.label = 'PRESS [TAB] FOR LUCIA';
-        this._refreshUI();
-        this.dialogue?.startSequence([
-          {
-            speaker: 'MARCUS',
-            text: "Vault's cracked! Press [Tab] and bring Lucia in for the pickup!",
-          },
-        ]);
-      } else if (m.step === 2 && activeChar.key === 'female' && dist < m.radius) {
-        m.step = 3;
-        m.waypoint.set(4, 0.0, -32);
-        m.radius = 7.0;
-        m.label = 'ESCAPE TO OCEAN DRIVE';
-        this._syncBeacon();
-        this._refreshUI();
-        this.wanted?.setWantedLevel(2);
-      } else if (m.step === 3 && dist < m.radius) {
-        this.wanted?.setWantedLevel(0);
-        this._completeMission(4);
+    } else if (step.type === 'combat') {
+      // Animate targets & allow proximity/ramming or player attack hits
+      let aliveCount = 0;
+      for (const t of this.combatTargets) {
+        if (!t.alive) continue;
+        aliveCount++;
+        t.phase += dt * 2.2;
+        t.group.position.x = t.baseX + Math.sin(t.phase) * 1.4;
+        t.group.position.z = t.baseZ + Math.cos(t.phase * 0.85) * 1.4;
+        t.marker.rotation.y += dt * 2.6;
+
+        const d = Math.hypot(t.group.position.x - playerPos.x, t.group.position.z - playerPos.z);
+        // Vehicle ramming knockdown
+        if (driving && d < 3.2 && (this.vehicle?.speedKmh || 0) > 16) {
+          t.hp = 0;
+          t.alive = false;
+          t.group.visible = false;
+        } else if (input?.isDown?.('Mouse0') && d < 8.5) {
+          t.hp -= 120 * dt;
+          if (t.hp <= 0) {
+            t.alive = false;
+            t.group.visible = false;
+          }
+        }
+      }
+      this._refreshUI();
+      if (aliveCount === 0) {
+        this._advanceStep();
+      }
+    } else if (step.type === 'hijack') {
+      if (this.hijackTarget) {
+        const d = Math.hypot(
+          this.hijackTarget.position.x - playerPos.x,
+          this.hijackTarget.position.z - playerPos.z
+        );
+        if (d < (step.radius || 6.5)) {
+          this._advanceStep();
+        }
+      }
+    } else if (step.type === 'escape') {
+      if (!this.wanted || this.wanted.stars === 0) {
+        this._advanceStep();
       }
     }
   }
 
   dispose() {
     clearTimeout(this._bannerTimeout);
+    this._clearDynamicEntities();
+    this.scene.remove(this.targetGroup);
     this.scene.remove(this.beacon);
     if (!this.dockedBar) this.objBar?.remove();
     this.banner?.remove();

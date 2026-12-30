@@ -1,43 +1,202 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
-const loader = new GLTFLoader();
+let loader = null;
+function getLoader() {
+  if (!loader) {
+    loader = new GLTFLoader();
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('/draco/gltf/');
+    draco.preload();
+    loader.setDRACOLoader(draco);
+    loader.setMeshoptDecoder(MeshoptDecoder);
+  }
+  return loader;
+}
+
 const cache = new Map();
 
 export function loadCarAsset(url) {
-  if (!cache.has(url)) cache.set(url, loader.loadAsync(url).then((gltf) => gltf.scene));
+  if (!cache.has(url)) {
+    cache.set(
+      url,
+      getLoader().loadAsync(url).then((gltf) => ({
+        scene: gltf.scene,
+        url,
+      }))
+    );
+  }
   return cache.get(url);
 }
 
-export function instantiateCarAsset(asset, targetLength = 4.4) {
+/**
+ * Instantiates any real CC0 / Ferrari .glb vehicle model normalized to targetLength,
+ * configures PBR paint/glass/headlight/taillight materials, centers wheel pivots
+ * so wheel spin never wobbles, and returns { root, model, wheels, headlightMats, taillightMats, url, bounds }.
+ */
+export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
+  paintColor = null,
+  isPolice = false,
+} = {}) {
+  const asset = assetRecord?.scene || assetRecord;
+  const sourceUrl = assetRecord?.url || '';
   if (!asset) throw new Error('A real vehicle GLB must be loaded before spawning a car.');
+
   const root = new THREE.Group();
-  root.name = 'RiggedOrDetailedVehicle';
+  root.name = isPolice ? 'VCPDInterceptorVehicle' : 'TrafficOrParkedVehicle';
+
+  const bodyBounceGroup = new THREE.Group();
+  bodyBounceGroup.name = 'ChassisBounceGroup';
+
   const model = asset.clone(true);
   model.updateMatrixWorld(true);
+
   const originalBounds = new THREE.Box3().setFromObject(model);
   const originalSize = originalBounds.getSize(new THREE.Vector3());
   const sourceLength = Math.max(originalSize.x, originalSize.z);
-  if (!Number.isFinite(sourceLength) || sourceLength < 0.1) throw new Error('Vehicle GLB has empty or invalid bounds.');
+  if (!Number.isFinite(sourceLength) || sourceLength < 0.1) {
+    throw new Error(`Vehicle GLB has empty or invalid bounds: ${sourceUrl}`);
+  }
+
+  if (originalSize.x > originalSize.z * 1.15) {
+    model.rotation.y = Math.PI * 0.5;
+  }
 
   model.scale.multiplyScalar(targetLength / sourceLength);
   model.updateMatrixWorld(true);
+
   const bounds = new THREE.Box3().setFromObject(model);
   const center = bounds.getCenter(new THREE.Vector3());
   model.position.x -= center.x;
   model.position.y -= bounds.min.y;
   model.position.z -= center.z;
+  model.updateMatrixWorld(true);
 
   const wheels = [];
+  const headlightMats = [];
+  const taillightMats = [];
+  const disposableMats = [];
+
+  const candidateWheels = [];
   model.traverse((object) => {
     if (object.isMesh) {
       object.castShadow = true;
       object.receiveShadow = true;
+
+      const mats = Array.isArray(object.material) ? object.material : [object.material];
+      const nextMats = mats.map((srcMat) => {
+        if (!srcMat) return srcMat;
+        const mName = srcMat.name || '';
+        const oName = object.name || '';
+        const tag = `${mName} ${oName}`;
+
+        if (/taillight|brake|rear_?light|lights_red/i.test(tag)) {
+          const mat = srcMat.clone();
+          mat.emissive = new THREE.Color('#ff1426');
+          mat.emissiveIntensity = 1.4;
+          taillightMats.push(mat);
+          disposableMats.push(mat);
+          return mat;
+        }
+
+        if (/headlight|projector|front_?light|turn_?signal|^leds?$|^lights$/i.test(tag)) {
+          const mat = srcMat.clone();
+          mat.emissive = new THREE.Color('#eef6ff');
+          mat.emissiveIntensity = 2.8;
+          headlightMats.push(mat);
+          disposableMats.push(mat);
+          return mat;
+        }
+
+        if (/glass|window|windshield/i.test(tag)) {
+          const mat = new THREE.MeshPhysicalMaterial({
+            name: mName,
+            color: '#0c141c',
+            metalness: 0.15,
+            roughness: 0.04,
+            clearcoat: 1.0,
+            transparent: true,
+            opacity: 0.66,
+            depthWrite: false,
+          });
+          disposableMats.push(mat);
+          return mat;
+        }
+
+        if (paintColor && (/body_?color|paint|carpaint|chassis/i.test(tag) || /^body$/i.test(oName))) {
+          const mat = srcMat.clone();
+          if (mat.color) mat.color.set(paintColor);
+          if (mat.metalness !== undefined) mat.metalness = Math.max(mat.metalness, 0.55);
+          if (mat.roughness !== undefined) mat.roughness = Math.min(mat.roughness, 0.3);
+          disposableMats.push(mat);
+          return mat;
+        }
+
+        return srcMat;
+      });
+      object.material = Array.isArray(object.material) ? nextMats : nextMats[0];
     }
+
     if (/(wheel|tire|tyre)/i.test(object.name || '') && !/(wheel|tire|tyre)/i.test(object.parent?.name || '')) {
-      wheels.push(object);
+      candidateWheels.push(object);
     }
   });
-  root.add(model);
-  return { root, wheels };
+
+  // Wrap each wheel in a centered pivot so spinning works cleanly regardless of origin offset
+  const wBox = new THREE.Box3();
+  const wCenter = new THREE.Vector3();
+  for (const w of candidateWheels) {
+    wBox.setFromObject(w);
+    wBox.getCenter(wCenter);
+
+    const pivot = new THREE.Group();
+    pivot.name = `WheelPivot_${w.name}`;
+    const parent = w.parent;
+    const localCenter = parent ? parent.worldToLocal(wCenter.clone()) : wCenter.clone();
+    pivot.position.copy(localCenter);
+
+    if (parent) {
+      parent.add(pivot);
+      pivot.attach(w);
+    }
+    wheels.push(pivot);
+  }
+
+  // Add subtle glowing brake/headlight bulbs if GLB lacked named lamp meshes
+  if (headlightMats.length === 0) {
+    const hlMat = new THREE.MeshBasicMaterial({ color: '#eef6ff' });
+    const tlMat = new THREE.MeshBasicMaterial({ color: '#ff1a2c' });
+    const bulbGeo = new THREE.BoxGeometry(0.22, 0.08, 0.06);
+    for (const sx of [-0.62, 0.62]) {
+      const hl = new THREE.Mesh(bulbGeo, hlMat);
+      hl.position.set(sx, 0.54, targetLength * 0.47);
+      const tl = new THREE.Mesh(bulbGeo, tlMat);
+      tl.position.set(sx, 0.6, -targetLength * 0.47);
+      bodyBounceGroup.add(hl, tl);
+    }
+    headlightMats.push(hlMat);
+    taillightMats.push(tlMat);
+    disposableMats.push(hlMat, tlMat, bulbGeo);
+  }
+
+  bodyBounceGroup.add(model);
+  root.add(bodyBounceGroup);
+
+  const finalBounds = new THREE.Box3().setFromObject(root);
+
+  return {
+    root,
+    bodyBounceGroup,
+    model,
+    wheels,
+    headlightMats,
+    taillightMats,
+    url: sourceUrl,
+    bounds: finalBounds,
+    dispose() {
+      for (const m of disposableMats) m?.dispose?.();
+    },
+  };
 }

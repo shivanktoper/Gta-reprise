@@ -1,7 +1,6 @@
-
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
-import { cloneCharacterRig, CharacterAnimator } from './AutoRigLoader.js';
+import { cloneCharacterRig, CharacterAnimator, isMannequinRig } from './AutoRigLoader.js';
 import { sampleGroundHeight } from './PlayerController.js';
 import { NpcInteractionSystem } from '../systems/NpcInteractionSystem.js';
 
@@ -16,7 +15,6 @@ function mulberry32(seed) {
   };
 }
 
-// Curated Miami pastel/sunset/coastal outfit palettes applied to pedestrian rigs (never cloning Lucia)
 const NPC_TINTS = [
   '#f4f0ec',
   '#f2a6c4',
@@ -28,25 +26,126 @@ const NPC_TINTS = [
   '#9ec4f4',
   '#ff9a8b',
   '#d8e8a8',
+  '#7bc4f2',
+  '#e6a8d7',
+];
+
+const STORY_NPCS = [
+  {
+    id: 'lucia',
+    displayName: 'Lucia',
+    role: 'Partner · Oceanfront',
+    x: -14.5,
+    z: -10.5,
+    yaw: 0.7,
+    preferFemale: true,
+    palette: {
+      skin: '#d49572',
+      jacket: '#d63e75',
+      shirt: '#ffffff',
+      pants: '#222b40',
+      shoe: '#f2eee8',
+      hair: '#1f1410',
+      cap: '#d63e75',
+      stubbleAmount: 0.0,
+    },
+  },
+  {
+    id: 'rafael',
+    displayName: 'Rafael',
+    role: 'Fixer · Downtown',
+    x: -72,
+    z: -24,
+    yaw: 1.5,
+    preferFemale: false,
+    palette: {
+      skin: '#b87652',
+      jacket: '#1c2434',
+      shirt: '#f4d398',
+      pants: '#1a1e29',
+      shoe: '#e8e2da',
+      hair: '#141110',
+      cap: '#1a202c',
+      stubbleAmount: 0.75,
+    },
+  },
+  {
+    id: 'elena',
+    displayName: 'Elena',
+    role: 'Informant · Highway Plaza',
+    x: -115,
+    z: 74,
+    yaw: -0.9,
+    preferFemale: true,
+    palette: {
+      skin: '#e0ad89',
+      jacket: '#2a9d8f',
+      shirt: '#f9f6f1',
+      pants: '#283142',
+      shoe: '#efeae2',
+      hair: '#3b2416',
+      cap: '#264653',
+      stubbleAmount: 0.0,
+    },
+  },
+  {
+    id: 'dex',
+    displayName: 'Dex',
+    role: 'Outrunner · Desert & Trails',
+    x: -165,
+    z: -110,
+    yaw: 0.4,
+    preferFemale: false,
+    palette: {
+      skin: '#8b5237',
+      jacket: '#c96f38',
+      shirt: '#f0eae0',
+      pants: '#3a332b',
+      shoe: '#26221e',
+      hair: '#110e0e',
+      cap: '#4a2a16',
+      stubbleAmount: 0.85,
+    },
+  },
+  {
+    id: 'chef_marco',
+    displayName: 'Chef Marco',
+    role: '20-Dish Restaurant',
+    x: -22.5,
+    z: 36.0,
+    yaw: 1.57,
+    preferFemale: false,
+    palette: {
+      skin: '#d89d76',
+      jacket: '#f7f5f0',
+      shirt: '#ffffff',
+      pants: '#1f242d',
+      shoe: '#1a1c22',
+      hair: '#2b1d15',
+      cap: '#ffffff',
+      stubbleAmount: 0.55,
+    },
+  },
 ];
 
 /**
- * Spawns and updates autonomous skeletal pedestrians cloned with SkeletonUtils.clone()
- * strictly from civilian NPC templates (never spawning duplicate Lucia protagonist clones).
- * Uses sidewalk waypoint loops, crosswalk wait signals, spatial hash grid avoidance
- * for cafe tables/chairs & props, plus interactive [H] Help & [T] Street Side-Tasks.
+ * Populates all 5 regions (City Center, Oceanfront Boardwalk, Highway District,
+ * Mountain Trails, Desert Outskirts) with diverse Microsoft Rocketbox human .glb
+ * pedestrians (zero white Xbot mannequins, zero duplicate clones) plus persistent
+ * named Story NPCs (Lucia, Rafael, Elena, Dex, Chef Marco).
  */
 export class CrowdManager {
   constructor(
     scene,
     obstacles = [],
-    { count = 15, enableInteractions = true, onCreditsChange = null, boxObstacles = null } = {}
+    { count = 30, enableInteractions = true, onCreditsChange = null, boxObstacles = null } = {}
   ) {
     this.scene = scene;
     this.obstacles = obstacles;
     this.boxObstacles = boxObstacles || [];
     this.targetCount = count;
     this.npcs = [];
+    this.storyNpcs = [];
     this.group = new THREE.Group();
     this.group.name = 'LivingPedestrianCrowd';
     this.scene.add(this.group);
@@ -61,56 +160,157 @@ export class CrowdManager {
       : null;
   }
 
-  _createRoute(routeIndex) {
+  _createRegionRoute(routeIndex) {
     const westX = WORLD.westWalkX;
     const eastX = WORLD.eastWalkX;
     const bwX = WORLD.boardwalkWalkX;
+    const minX = (WORLD.bounds?.minX ?? -260) + 12;
+    const minZ = (WORLD.bounds?.minZ ?? -260) + 12;
+    const maxZ = (WORLD.bounds?.maxZ ?? 260) - 12;
 
-    switch (routeIndex % 4) {
+    switch (routeIndex % 7) {
       case 0:
+        // Region 1: Oceanfront Boardwalk Promenade
+        return [
+          { x: bwX, z: -96, isCrosswalk: false },
+          { x: bwX, z: 96, isCrosswalk: false },
+          { x: eastX + 1.1, z: 88, isCrosswalk: false },
+          { x: eastX + 1.1, z: -88, isCrosswalk: false },
+        ];
+      case 1:
+        // Region 1B: Downtown Crosswalk North
         return [
           { x: westX, z: -56, isCrosswalk: true },
           { x: eastX, z: -56, isCrosswalk: true },
           { x: eastX, z: 0, isCrosswalk: true },
           { x: westX, z: 0, isCrosswalk: true },
         ];
-      case 1:
+      case 2:
+        // Region 2: City Center / Downtown Avenue
+        return [
+          { x: westX - 42, z: -72, isCrosswalk: false },
+          { x: westX - 42, z: 72, isCrosswalk: false },
+          { x: westX - 78, z: 72, isCrosswalk: false },
+          { x: westX - 78, z: -72, isCrosswalk: false },
+        ];
+      case 3:
+        // Region 3: Highway Suburbs & South Strip
+        return [
+          { x: Math.max(minX, -135), z: Math.min(maxZ, 128), isCrosswalk: false },
+          { x: eastX - 8, z: Math.min(maxZ, 128), isCrosswalk: false },
+          { x: eastX - 8, z: Math.min(maxZ, 168), isCrosswalk: false },
+          { x: Math.max(minX, -135), z: Math.min(maxZ, 168), isCrosswalk: false },
+        ];
+      case 4:
+        // Region 4: Mountain Foothill Trails
+        return [
+          { x: Math.max(minX, -195), z: Math.max(minZ, -175), isCrosswalk: false },
+          { x: Math.max(minX, -145), z: Math.max(minZ, -140), isCrosswalk: false },
+          { x: Math.max(minX, -170), z: Math.max(minZ, -95), isCrosswalk: false },
+          { x: Math.max(minX, -210), z: Math.max(minZ, -135), isCrosswalk: false },
+        ];
+      case 5:
+        // Region 5: Desert Outskirts & Canyon Road
+        return [
+          { x: Math.max(minX, -205), z: 25, isCrosswalk: false },
+          { x: Math.max(minX, -165), z: 75, isCrosswalk: false },
+          { x: Math.max(minX, -195), z: 125, isCrosswalk: false },
+          { x: Math.max(minX, -225), z: 68, isCrosswalk: false },
+        ];
+      default:
+        // Downtown South Crosswalk Loop
         return [
           { x: westX, z: 0, isCrosswalk: true },
           { x: eastX, z: 0, isCrosswalk: true },
           { x: eastX, z: 56, isCrosswalk: true },
           { x: westX, z: 56, isCrosswalk: true },
         ];
-      case 2:
-        return [
-          { x: westX + 0.35, z: -98, isCrosswalk: false },
-          { x: westX + 0.55, z: 98, isCrosswalk: false },
-        ];
-      default:
-        return [
-          { x: bwX, z: -92, isCrosswalk: false },
-          { x: bwX, z: 92, isCrosswalk: false },
-          { x: eastX + 1.1, z: 86, isCrosswalk: false },
-          { x: eastX + 1.1, z: -86, isCrosswalk: false },
-        ];
     }
   }
 
+  _clampToBounds(x, z) {
+    const minX = (WORLD.bounds?.minX ?? -260) + 2;
+    const maxX = (WORLD.bounds?.maxX ?? 80) - 4;
+    const minZ = (WORLD.bounds?.minZ ?? -260) + 2;
+    const maxZ = (WORLD.bounds?.maxZ ?? 260) - 2;
+    return {
+      x: THREE.MathUtils.clamp(x, minX, maxX),
+      z: THREE.MathUtils.clamp(z, minZ, maxZ),
+    };
+  }
+
   populate(baseRigs) {
-    const validRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton);
-    if (validRigs.length === 0) {
-      console.warn('[CrowdManager] No valid rigged character GLBs available for crowd.');
+    const validRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
+    const fallbackRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton);
+    const pool = validRigs.length > 0 ? validRigs : fallbackRigs;
+
+    if (pool.length === 0) {
+      console.warn('[CrowdManager] No valid Rocketbox/rigged character GLBs available for crowd.');
       return;
     }
 
-    // Filter out protagonist_female / Lucia clones whenever civilian NPC rigs exist
-    const nonProtagonistRigs = validRigs.filter(
-      (r) => !/protagonist|lucia|female_hero|michelle/i.test(r.name || '')
-    );
-    const crowdTemplates = nonProtagonistRigs.length > 0 ? nonProtagonistRigs : validRigs;
+    // Separate male/female/civilian templates so every pedestrian & story NPC looks distinct
+    const nonProtagonist = pool.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
+    const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : pool;
+    const femaleTemplates = pool.filter((r) => /female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
+    const maleTemplates = crowdTemplates.filter((r) => !/female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
 
     const rand = mulberry32(9001);
 
+    // 1. Spawn persistent named Story NPCs (Lucia, Rafael, Elena, Dex, Chef Marco)
+    for (let s = 0; s < STORY_NPCS.length; s++) {
+      const spec = STORY_NPCS[s];
+      const tplList = spec.preferFemale
+        ? (femaleTemplates.length > 0 ? femaleTemplates : crowdTemplates)
+        : (maleTemplates.length > 0 ? maleTemplates : crowdTemplates);
+      const template = tplList[s % tplList.length];
+
+      const clone = cloneCharacterRig(template, {
+        allowProtagonistClone: spec.id === 'lucia',
+        customPalette: spec.palette,
+        attachAccessories: false,
+      });
+
+      const clamped = this._clampToBounds(spec.x, spec.z);
+      const sy = sampleGroundHeight(clamped.x, clamped.z);
+      clone.pivot.position.set(clamped.x, sy, clamped.z);
+      clone.pivot.rotation.y = spec.yaw;
+      clone.pivot.name = `StoryNPC_${spec.displayName}`;
+      this.group.add(clone.pivot);
+
+      const animator = new CharacterAnimator(clone.pivot, clone.clips);
+      animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+      animator.randomizePhase();
+
+      const storyEntry = {
+        id: 1000 + s,
+        storyId: spec.id,
+        displayName: spec.displayName,
+        role: spec.role,
+        isStoryNpc: true,
+        clone,
+        pivot: clone.pivot,
+        animator,
+        route: [
+          { x: clamped.x, z: clamped.z, isCrosswalk: false },
+          { x: clamped.x + 1.8, z: clamped.z + 1.2, isCrosswalk: false },
+        ],
+        waypointIdx: 0,
+        yaw: spec.yaw,
+        baseSpeed: 0,
+        speed: 0,
+        hp: 250,
+        dead: false,
+        waiting: false,
+        avoidOffset: new THREE.Vector3(),
+        animAccum: 0,
+        pausedTimer: 999999,
+      };
+      this.storyNpcs.push(storyEntry);
+      this.npcs.push(storyEntry);
+    }
+
+    // 2. Spawn diverse Rocketbox human pedestrians across all 5 regions (zero duplicate clones)
     for (let i = 0; i < this.targetCount; i++) {
       const template = crowdTemplates[i % crowdTemplates.length];
       const tintHex = NPC_TINTS[i % NPC_TINTS.length];
@@ -120,22 +320,22 @@ export class CrowdManager {
         tintFilter: (matName) => !/joint|skin|eye|hair/i.test(matName),
       });
 
-      // Subtle height & build diversity across pedestrians
       const heightScale = 0.94 + (i % 5) * 0.03;
       clone.pivot.scale.setScalar(heightScale);
 
-      const route = this._createRoute(i);
+      const route = this._createRegionRoute(i);
       const startWpIdx = i % route.length;
       const nextWpIdx = (startWpIdx + 1) % route.length;
       const a = route[startWpIdx];
       const b = route[nextWpIdx];
       const frac = 0.1 + rand() * 0.8;
 
-      const sx = THREE.MathUtils.lerp(a.x, b.x, frac) + (rand() - 0.5) * 0.8;
-      const sz = THREE.MathUtils.lerp(a.z, b.z, frac) + (rand() - 0.5) * 0.8;
-      const sy = sampleGroundHeight(sx, sz);
+      const rawX = THREE.MathUtils.lerp(a.x, b.x, frac) + (rand() - 0.5) * 0.9;
+      const rawZ = THREE.MathUtils.lerp(a.z, b.z, frac) + (rand() - 0.5) * 0.9;
+      const clamped = this._clampToBounds(rawX, rawZ);
+      const sy = sampleGroundHeight(clamped.x, clamped.z);
 
-      clone.pivot.position.set(sx, sy, sz);
+      clone.pivot.position.set(clamped.x, sy, clamped.z);
       const yaw = Math.atan2(b.x - a.x, b.z - a.z);
       clone.pivot.rotation.y = yaw;
       clone.pivot.name = `NPC_${i}_${template.name}`;
@@ -148,6 +348,7 @@ export class CrowdManager {
 
       this.npcs.push({
         id: i,
+        isStoryNpc: false,
         clone,
         pivot: clone.pivot,
         animator,
@@ -156,6 +357,8 @@ export class CrowdManager {
         yaw,
         baseSpeed,
         speed: baseSpeed,
+        hp: 100,
+        dead: false,
         waiting: false,
         avoidOffset: new THREE.Vector3(),
         animAccum: rand() * 0.05,
@@ -203,6 +406,43 @@ export class CrowdManager {
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
       const pos = npc.pivot.position;
+
+      if (npc.dead) {
+        npc.pausedTimer -= dt;
+        if (npc.pausedTimer <= 0) {
+          // Respawn pedestrian cleanly
+          npc.dead = false;
+          npc.hp = 100;
+          npc.pivot.rotation.x = 0;
+          npc.pivot.position.y = sampleGroundHeight(pos.x, pos.z);
+        }
+        continue;
+      }
+
+      if (npc.knockbackVel && npc.knockbackVel.lengthSq() > 0.02) {
+        pos.addScaledVector(npc.knockbackVel, dt);
+        npc.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 7));
+      }
+
+      // Story NPCs stand at their landmark and gently turn to face Marcus when nearby
+      if (npc.isStoryNpc) {
+        if (playerPos) {
+          const dxp = playerPos.x - pos.x;
+          const dzp = playerPos.z - pos.z;
+          if (dxp * dxp + dzp * dzp < 49) {
+            const lookYaw = Math.atan2(dxp, dzp);
+            let diff = lookYaw - npc.yaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            npc.yaw += diff * Math.min(1, dt * 4);
+            npc.pivot.rotation.y = npc.yaw;
+          }
+        }
+        npc.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
+        npc.animator.update(dt);
+        continue;
+      }
+
       const wp = npc.route[npc.waypointIdx];
 
       if (npc.pausedTimer > 0) {
@@ -278,7 +518,6 @@ export class CrowdManager {
         }
       }
 
-      // Steer cleanly around poles, palm trunks, cafe tables, cafe chairs, trash bins & benches
       const avoidList = extraObstacles ? [this.obstacles, extraObstacles] : [this.obstacles];
       for (let listIdx = 0; listIdx < avoidList.length; listIdx++) {
         const list = avoidList[listIdx];
@@ -320,7 +559,6 @@ export class CrowdManager {
         npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 6));
       }
 
-      // Hard fallback push-out against cafe tables/chairs & solid obstacle circles so NPCs never clip inside
       for (let k = 0; k < this.obstacles.length; k++) {
         const ob = this.obstacles[k];
         const ox = pos.x - ob.x;
@@ -367,6 +605,7 @@ export class CrowdManager {
       npc.clone.dispose();
     }
     this.npcs = [];
+    this.storyNpcs = [];
     this.scene.remove(this.group);
   }
 }

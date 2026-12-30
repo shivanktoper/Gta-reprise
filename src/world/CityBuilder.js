@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
@@ -37,12 +36,14 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
 }
 
 /**
- * Builds the Ocean Drive Miami Beachfront district:
+ * Builds the Ocean Drive Miami Beachfront district (Region 1 Core):
  * - Non-tiling rainwater-sheet asphalt shaders, coastal turnaround barriers
- * - Grounded Art Deco hotels with clean fluted facade pilasters, billowing storefronts, lit alleyways
+ * - Grounded Art Deco hotels with clean fluted facade pilasters, 3D mullions, balconies,
+ *   billowing storefronts, lit alleyways
  * - Enterable Club Vice (z=102) & Safehouse Lobby (z=-16) ground-floor interiors
+ * - Boardwalk kiosk shops, beach cabanas, lifeguard tower, shoreline foam & buoy boundary
  * - Gnarled banyan/mangrove oaks & ribbed-bark royal palms with flared roots, leaf canopy clusters & dense undergrowth
- * - WildlifeSystem (alley/dock rats, beach seagulls, sand crabs) & shallow-water swim buoy boundary
+ * - WildlifeSystem & WorldPhysicsFoley integration
  */
 export class CityBuilder {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true } = {}) {
@@ -69,6 +70,7 @@ export class CityBuilder {
     this.trafficSignals = [];
     this.crosswalkPhase = 0;
     this.crosswalkGreen = true;
+    this.groundBody = null;
 
     this.shallowWaterMaxX = WORLD.waterlineX + 10.0;
     this._buoyWarningCooldown = 0;
@@ -115,7 +117,6 @@ export class CityBuilder {
       maxZ: centerZ + halfD,
     });
 
-    // Tight radius on thin walls/railings so long thin railings NEVER turn into giant phantom circles
     const r = Math.max(0.25, Math.min(1.65, Math.min(halfW, halfD)));
     const step = Math.max(0.85, r * 1.9);
 
@@ -152,10 +153,6 @@ export class CityBuilder {
     }
   }
 
-  /**
-   * Smooths asphalt textures into clean damp slate and injects a non-tiling world-space
-   * rainwater sheet shader so puddles never show dark ink blotches or bullseye rings.
-   */
   _smoothPuddleMaps(texBundle) {
     if (!texBundle?.map?.image || !texBundle?.roughnessMap?.image) return;
 
@@ -511,21 +508,27 @@ export class CityBuilder {
     if (studs) this.group.add(studs);
 
     const cityBase = new THREE.Mesh(
-      new THREE.PlaneGeometry(680, 760),
+      new THREE.PlaneGeometry(310, 620),
       new THREE.MeshStandardMaterial({ color: '#343846', roughness: 0.86, metalness: 0.04 })
     );
     cityBase.rotation.x = -Math.PI / 2;
-    cityBase.position.set(-300, -0.05, 0);
+    cityBase.position.set(-165, -0.04, 0);
     cityBase.receiveShadow = true;
     this.group.add(cityBase);
 
-    const groundBody = new CANNON.Body({
+    // Bounded ground body when integrated into larger 5-region open world so negative-Y canyon/ocean beds stay unobstructed
+    this.groundBody = new CANNON.Body({
       mass: 0,
       material: new CANNON.Material('asphalt'),
     });
-    groundBody.addShape(new CANNON.Plane());
-    groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
-    this.physicsWorld.addBody(groundBody);
+    if (this.createPerimeterWalls) {
+      this.groundBody.addShape(new CANNON.Plane());
+      this.groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+    } else {
+      this.groundBody.addShape(new CANNON.Box(new CANNON.Vec3(195, 1.0, 310)));
+      this.groundBody.position.set(-125, -1.0, 0);
+    }
+    this.physicsWorld.addBody(this.groundBody);
   }
 
   _buildCoastalTurnaroundBarrier(zPos, faceDir) {
@@ -740,7 +743,6 @@ export class CityBuilder {
 
       const coreDepth = cfg.d - 0.52;
       if (cfg.enterable) {
-        // Leave ground floor (y = 0..4.4) open so InteriorBuilder constructs the walk-in lobby
         const upperH = cfg.h - 4.4;
         const upperCore = new THREE.Mesh(
           new THREE.BoxGeometry(coreDepth, upperH, cfg.w),
@@ -858,14 +860,12 @@ export class CityBuilder {
         building.add(lobbyGlass);
       }
 
-      // Architectural entrance canopy anchored flush into facade
       const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.36, cfg.w * 0.84), bodyMat);
       canopy.position.set(cfg.d * 0.5 + 1.2, 4.18, 0);
       canopy.castShadow = true;
       canopy.receiveShadow = true;
       building.add(canopy);
 
-      // Wall-mounted storefront cloth awning with steel tie-rods & live global wind billowing
       if (!cfg.enterable) {
         const awningDepth = 2.05;
         const awningLen = cfg.w * 0.68;
@@ -937,7 +937,6 @@ export class CityBuilder {
       canopyNeon.position.set(cfg.d * 0.5 + 2.72, 4.18, 0);
       building.add(canopyNeon);
 
-      // Refined architectural central pilaster (clean travertine stucco, zero solid cyan block artifacts)
       if (!cfg.enterable && (cfg.style === 'tower' || cfg.style === 'streamline')) {
         const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.95, cfg.h + 4.4, 1.35), pierStuccoMat);
         pilaster.position.set(cfg.d * 0.5 + 0.15, (cfg.h + 4.4) * 0.5, 0);
@@ -1014,7 +1013,6 @@ export class CityBuilder {
       this.group.add(building);
 
       if (cfg.enterable) {
-        // Upper floors solid collider above ground-floor walk-in interior (y = 4.4..cfg.h)
         const upperH = cfg.h - 4.4;
         const hBody = new CANNON.Body({ mass: 0 });
         hBody.addShape(new CANNON.Box(new CANNON.Vec3(cfg.d * 0.5, upperH * 0.5, cfg.w * 0.5)));
@@ -1196,6 +1194,53 @@ export class CityBuilder {
       this.group.add(stepRamp);
     }
 
+    // Boardwalk Beachfront Kiosk Shops (Surf Shack, Smoothies, Rentals)
+    const kioskWalls = ['#f4d9c6', '#c9f2e7', '#f7e5b7'];
+    const kioskAwnings = ['#ff4eb8', '#22b8cf', '#ff922b'];
+    const kioskZs = [-68, 4, 72];
+    kioskZs.forEach((kz, i) => {
+      const kx = WORLD.boardwalkInnerX - 1.6;
+      const kiosk = new THREE.Group();
+      kiosk.position.set(kx, WORLD.curbHeight, kz);
+
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6, 2.9, 4.4),
+        new THREE.MeshStandardMaterial({ color: kioskWalls[i % 3], roughness: 0.78 })
+      );
+      box.position.y = 1.45;
+      box.castShadow = true;
+      kiosk.add(box);
+
+      const counter = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 1.0, 3.6),
+        new THREE.MeshStandardMaterial({ color: '#8c5a37', roughness: 0.7 })
+      );
+      counter.position.set(1.35, 0.5, 0);
+      kiosk.add(counter);
+
+      const awning = new THREE.Mesh(
+        new THREE.BoxGeometry(1.6, 0.14, 4.6),
+        new THREE.MeshStandardMaterial({ color: kioskAwnings[i % 3], roughness: 0.6 })
+      );
+      awning.position.set(1.9, 2.45, 0);
+      awning.rotation.z = -0.22;
+      kiosk.add(awning);
+
+      const neonStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 0.12, 4.5),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(kioskAwnings[i % 3]).multiplyScalar(1.25) })
+      );
+      neonStrip.position.set(2.65, 2.28, 0);
+      kiosk.add(neonStrip);
+
+      this.group.add(kiosk);
+      this._registerBoxCollider(kx, kz, 1.45, 2.3);
+      const kBody = new CANNON.Body({ mass: 0 });
+      kBody.addShape(new CANNON.Box(new CANNON.Vec3(1.45, 1.5, 2.3)));
+      kBody.position.set(kx, WORLD.curbHeight + 1.5, kz);
+      this.physicsWorld.addBody(kBody);
+    });
+
     const benchWood = new THREE.MeshStandardMaterial({ color: '#8c5e3c', roughness: 0.72 });
     const benchMetal = new THREE.MeshStandardMaterial({ color: '#2b333d', roughness: 0.35, metalness: 0.8 });
     for (let z = -96; z <= 96; z += 24) {
@@ -1251,48 +1296,51 @@ export class CityBuilder {
     beach.receiveShadow = true;
     this.group.add(beach);
 
-    const tower = new THREE.Group();
-    tower.name = 'LifeguardTower';
-    tower.position.set(60, 0.02, -18);
+    // Lifeguard Towers (Central + South Beach)
+    for (const tz of [-18, 92]) {
+      const tower = new THREE.Group();
+      tower.name = `LifeguardTower_${tz}`;
+      tower.position.set(60, 0.02, tz);
 
-    const stiltMat = new THREE.MeshStandardMaterial({ color: '#e8e0d8', roughness: 0.7 });
-    const cabinMat = new THREE.MeshStandardMaterial({ color: '#58c7d4', roughness: 0.55 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: '#ff6e9c', roughness: 0.5 });
+      const stiltMat = new THREE.MeshStandardMaterial({ color: '#e8e0d8', roughness: 0.7 });
+      const cabinMat = new THREE.MeshStandardMaterial({ color: tz < 0 ? '#58c7d4' : '#ff8c42', roughness: 0.55 });
+      const roofMat = new THREE.MeshStandardMaterial({ color: tz < 0 ? '#ff6e9c' : '#3cf2ff', roughness: 0.5 });
 
-    for (const sx of [-1.4, 1.4]) {
-      for (const sz of [-1.4, 1.4]) {
-        const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.8, 0.24), stiltMat);
-        stilt.position.set(sx, 1.4, sz);
-        stilt.castShadow = true;
-        tower.add(stilt);
+      for (const sx of [-1.4, 1.4]) {
+        for (const sz of [-1.4, 1.4]) {
+          const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.8, 0.24), stiltMat);
+          stilt.position.set(sx, 1.4, sz);
+          stilt.castShadow = true;
+          tower.add(stilt);
+        }
       }
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.28, 4.2), stiltMat);
+      deck.position.y = 2.8;
+      deck.castShadow = true;
+      tower.add(deck);
+
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 2.8), cabinMat);
+      cabin.position.y = 4.14;
+      cabin.castShadow = true;
+      tower.add(cabin);
+
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(2.6, 1.15, 4), roofMat);
+      roof.position.y = 5.9;
+      roof.rotation.y = Math.PI / 4;
+      roof.castShadow = true;
+      tower.add(roof);
+
+      const stairs = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.18, 1.2), stiltMat);
+      stairs.position.set(-2.9, 1.45, 0);
+      stairs.rotation.z = 0.72;
+      stairs.castShadow = true;
+      tower.add(stairs);
+      this.group.add(tower);
+      this._registerBoxCollider(60, tz, 2.1, 2.1);
     }
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.28, 4.2), stiltMat);
-    deck.position.y = 2.8;
-    deck.castShadow = true;
-    tower.add(deck);
 
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 2.8), cabinMat);
-    cabin.position.y = 4.14;
-    cabin.castShadow = true;
-    tower.add(cabin);
-
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.6, 1.15, 4), roofMat);
-    roof.position.y = 5.9;
-    roof.rotation.y = Math.PI / 4;
-    roof.castShadow = true;
-    tower.add(roof);
-
-    const stairs = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.18, 1.2), stiltMat);
-    stairs.position.set(-2.9, 1.45, 0);
-    stairs.rotation.z = 0.72;
-    stairs.castShadow = true;
-    tower.add(stairs);
-    this.group.add(tower);
-    this._registerBoxCollider(60, -18, 2.1, 2.1);
-
-    // Expansive Atlantic Ocean + Northern Bay extension (z = -1100..+850)
-    const oceanGeo = new THREE.PlaneGeometry(1400, 1950, 36, 1);
+    // Expansive Atlantic Ocean + Northern Bay extension
+    const oceanGeo = new THREE.PlaneGeometry(1600, 2400, 36, 1);
     oceanGeo.rotateX(-Math.PI / 2);
     const oPos = oceanGeo.attributes.position;
     const oColors = new Float32Array(oPos.count * 3);
@@ -1302,7 +1350,7 @@ export class CityBuilder {
     const tmpTint = new THREE.Color();
 
     for (let i = 0; i < oPos.count; i++) {
-      const t = THREE.MathUtils.clamp((oPos.getX(i) + 700) / 1400, 0, 1);
+      const t = THREE.MathUtils.clamp((oPos.getX(i) + 800) / 1600, 0, 1);
       if (t < 0.1) {
         tmpTint.copy(shallowTint).lerp(midTint, t / 0.1);
       } else {
@@ -1314,10 +1362,10 @@ export class CityBuilder {
     }
     oceanGeo.setAttribute('color', new THREE.BufferAttribute(oColors, 3));
 
-    this.waterNormalMap.repeat.set(34, 68);
+    this.waterNormalMap.repeat.set(38, 76);
     this.waterNormalMap.needsUpdate = true;
     this.waterNormalMap2 = this.waterNormalMap.clone();
-    this.waterNormalMap2.repeat.set(42, 72);
+    this.waterNormalMap2.repeat.set(46, 80);
     this.waterNormalMap2.needsUpdate = true;
 
     const oceanMat = new THREE.MeshPhysicalMaterial({
@@ -1338,7 +1386,7 @@ export class CityBuilder {
       opacity: 0.96,
     });
     this.waterMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    this.waterMesh.position.set(WORLD.waterlineX + 695, -0.22, -125);
+    this.waterMesh.position.set(WORLD.waterlineX + 795, -0.22, -220);
     this.waterMesh.receiveShadow = true;
     this.group.add(this.waterMesh);
 
@@ -1375,7 +1423,6 @@ export class CityBuilder {
     rope.position.set(this.shallowWaterMaxX, -0.16, 0);
     this.group.add(rope);
 
-    // Deep-water Cannon-es collider & obstacle barrier along Ocean Drive (z >= -126)
     this._registerBoxCollider(this.shallowWaterMaxX + 2.0, 45, 2.0, 171);
     const deepWaterBody = new CANNON.Body({ mass: 0 });
     deepWaterBody.addShape(new CANNON.Box(new CANNON.Vec3(2.0, 4.0, 171)));
@@ -1388,12 +1435,9 @@ export class CityBuilder {
     });
   }
 
-  /**
-   * Enforces the shallow-water wade boundary (x > buoyLine) with gentle pushback + swim buoy warning.
-   */
   enforceWaterBoundary(pos, velocity = null) {
     if (!pos) return false;
-    if (pos.z > -126 && pos.x > this.shallowWaterMaxX - 0.35) {
+    if (pos.z > -126 && pos.z < 280 && pos.x > this.shallowWaterMaxX - 0.35) {
       pos.x = this.shallowWaterMaxX - 0.35;
       if (velocity && velocity.x > 0) velocity.x = -Math.min(2.2, velocity.x * 0.4 + 0.6);
       if (this._buoyWarningCooldown <= 0) {
@@ -1411,15 +1455,9 @@ export class CityBuilder {
     return false;
   }
 
-  /**
-   * Builds GTA 6-grade ribbed royal palms with flared surface roots and multi-limbed
-   * gnarled banyan/mangrove oaks with crooked bark-displaced trunks, flared roots,
-   * instanced alpha-cutout leaf clusters catching golden sun backlight, and dense undergrowth.
-   */
   _buildTreesAndUndergrowth() {
     const rand = mulberry32(4242);
 
-    // 1. Ribbed Royal Palm Trunk & Flared Surface Roots Material
     const palmTrunkMat = new THREE.MeshStandardMaterial({
       color: '#7e6958',
       roughness: 0.92,
@@ -1483,7 +1521,6 @@ export class CityBuilder {
     this.palmPlacements = placements;
     const undergrowthBases = [];
 
-    // Build ribbed-bark Royal Palms with flared surface roots
     for (const p of placements) {
       const tree = new THREE.Group();
       tree.position.set(p.x, p.y, p.z);
@@ -1507,7 +1544,6 @@ export class CityBuilder {
         curve.getPointAt(t, center);
         radial.copy(v).sub(center);
 
-        // Ringed royal palm bark ridges + organic flared buttress base
         const ringWave = 1.0 + Math.sin(v.y * 16.5) * 0.085;
         const flare = t < 0.09 ? 1.0 + Math.pow(1.0 - t / 0.09, 2.0) * 0.52 : 1.0;
         const taper = (1.22 - t * 0.54) * ringWave * flare;
@@ -1522,7 +1558,6 @@ export class CityBuilder {
       trunk.receiveShadow = true;
       tree.add(trunk);
 
-      // Flared surface roots gripping the ground/planter
       const rootCount = p.planter ? 4 : 5;
       for (let r = 0; r < rootCount; r++) {
         const rAng = (r / rootCount) * Math.PI * 2 + rand() * 0.5;
@@ -1581,7 +1616,6 @@ export class CityBuilder {
       this.physicsWorld.addBody(pBody);
     }
 
-    // 2. Multi-limbed Gnarled Banyan / Mangrove Oaks with flared surface roots & instanced alpha-cutout leaf clusters
     const oakBarkMat = new THREE.MeshStandardMaterial({
       color: '#5a473a',
       roughness: 0.94,
@@ -1589,7 +1623,6 @@ export class CityBuilder {
     });
 
     const clusterTex = this.foley.createCanopyClusterTextures();
-    // Crossed double-card sprig geometry so canopy volume catches golden sun from every camera angle
     const sprigA = new THREE.PlaneGeometry(2.35, 2.35);
     const sprigB = new THREE.PlaneGeometry(2.35, 2.35);
     sprigB.rotateY(Math.PI * 0.48);
@@ -1666,7 +1699,6 @@ export class CityBuilder {
         dir.copy(v).sub(c);
         const baseR = THREE.MathUtils.lerp(radiusStart, radiusEnd, t);
         const ang = Math.atan2(dir.z, dir.x);
-        // Deep gnarled bark ribs & organic knot swellings
         const barkRib = 1.0 + Math.sin(ang * 5.0 + t * 9.0) * 0.16 + Math.sin(t * 14.0) * 0.08;
         dir.multiplyScalar(baseR * barkRib);
         v.copy(c).add(dir);
@@ -1686,7 +1718,6 @@ export class CityBuilder {
       const leanX = (rand() - 0.5) * 1.4;
       const leanZ = (rand() - 0.5) * 1.4;
 
-      // Gnarled main trunk
       const mainTrunk = buildGnarledTube(
         [
           new THREE.Vector3(0, -0.08, 0),
@@ -1704,7 +1735,6 @@ export class CityBuilder {
       trunkMesh.receiveShadow = true;
       tree.add(trunkMesh);
 
-      // 6 Flared surface roots snaking across the soil/grass
       for (let r = 0; r < 6; r++) {
         const ang = (r / 6) * Math.PI * 2 + (rand() - 0.5) * 0.35;
         const rootLen = 1.65 + rand() * 0.9;
@@ -1725,7 +1755,6 @@ export class CityBuilder {
         tree.add(rMesh);
       }
 
-      // 5 Primary crooked limbs + secondary forks + aerial banyan prop roots + leaf cluster sprays
       const limbStart = mainTrunk.tip;
       const numLimbs = 5;
       for (let l = 0; l < numLimbs; l++) {
@@ -1748,7 +1777,6 @@ export class CityBuilder {
         lMesh.castShadow = true;
         tree.add(lMesh);
 
-        // Occasional hanging banyan aerial root from inner limb down to park soil
         if (l % 2 === 0) {
           const dropGeo = new THREE.CylinderGeometry(0.032, 0.045, midPt.y + 0.1, 5);
           const drop = new THREE.Mesh(dropGeo, oakBarkMat);
@@ -1757,7 +1785,6 @@ export class CityBuilder {
           tree.add(drop);
         }
 
-        // Secondary twig fork
         const subAng = lAng + (rand() > 0.5 ? 0.65 : -0.65);
         const subEnd = new THREE.Vector3(
           midPt.x + Math.cos(subAng) * 1.75,
@@ -1769,7 +1796,6 @@ export class CityBuilder {
         slMesh.castShadow = true;
         tree.add(slMesh);
 
-        // Populate 10-12 crossed alpha-cutout canopy leaf clusters around each limb & fork
         for (const anchor of [endPt, subEnd]) {
           for (let c = 0; c < 6; c++) {
             const cAng = rand() * Math.PI * 2;
@@ -1803,7 +1829,6 @@ export class CityBuilder {
     });
     if (oakCanopies) this.group.add(oakCanopies);
 
-    // Dense ferns, tall grass blades, rock cuts, and fallen twigs around every tree base & park border
     this.foley.spawnTreeUndergrowth(undergrowthBases, {
       parkInnerX: WORLD.parkInnerX,
       parkOuterX: WORLD.parkOuterX,
@@ -1973,7 +1998,6 @@ export class CityBuilder {
       waterlineX: WORLD.waterlineX,
     });
 
-    // Register dynamic cafe tables/chairs/bins/cones into obstacles so CrowdManager NPCs steer around them
     for (const po of this.foley.propObstacles) {
       this.obstacles.push(po);
     }

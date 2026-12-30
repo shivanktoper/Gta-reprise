@@ -1,8 +1,8 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { InteriorBuilder } from './InteriorBuilder.js';
+import { RegionManager } from './RegionManager.js';
 import {
   loadPbrTextureSet,
   createFacadeWindowTextures,
@@ -10,12 +10,13 @@ import {
 } from './ProceduralTextures.js';
 
 /**
- * Expands the 250m Ocean Drive slice into a connected 600m x 600m 3-district world:
- * 1. Ocean Drive Beachfront
- * 2. Downtown Vice Neon Plaza (recessed glass tower lobbies, stepped travertine plinths,
- *    full lit urban ground planes, hollow parking garage, and walk-in Vice City National Bank)
- * 3. Vice Harbor & Yacht Marina (unblocked Pier 2 entrance, panoramic-glass Yacht Club,
- *    waterline yachts, and extended Biscayne Bay northern horizon with misty islands)
+ * Expands the Ocean Drive beachfront slice into a connected 2,400m x 2,400m 5-Region Open World:
+ * 1. Vice Beachfront & Ocean Drive
+ * 2. Downtown Vice Financial & Neon Core (Plaza, Garage, Bank, Helipads, MacArthur Causeway)
+ * 3. Starlight Luxury Residence Hills (Winding roads, retaining walls, infinity-pool mansions, Safehouse Mansion)
+ * 4. Mount Leonida Pine & Canyon Range (Heightfield peaks, canyon river, wooden suspension bridge, overlook tower, pine forests)
+ * 5. Redrock Mojave Desert & Route 66 Outpost (Sandstone arches, saguaros, Route 66 gas/diner, abandoned desert airstrip)
+ * + Vice Harbor & Yacht Marina + Biscayne Bay northern horizon
  */
 export class DistrictExpander {
   constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
@@ -24,14 +25,14 @@ export class DistrictExpander {
     this.maxAnisotropy = maxAnisotropy;
 
     this.group = new THREE.Group();
-    this.group.name = 'DistrictExpander600m';
+    this.group.name = 'DistrictExpander2400m';
     this.scene.add(this.group);
 
     this.bounds = {
-      minX: -285,
-      maxX: 155,
-      minZ: -285,
-      maxZ: 285,
+      minX: -1200,
+      maxX: 1200,
+      minZ: -1200,
+      maxZ: 1200,
     };
 
     this.cameraOccluders = [];
@@ -54,17 +55,49 @@ export class DistrictExpander {
       boxObstacles: this.boxObstacles,
     });
 
+    // Replace any infinite y=0 Cannon Plane from CityBuilder with a bounded urban ground slab
+    // so negative-elevation Canyon River & Ocean terrain in outer regions works seamlessly.
+    this._convertInfinitePlaneToUrbanSlab();
+
     this._buildTextures();
     this._buildRoadGrid();
     this._buildDowntownUrbanGrounds();
     this._buildDowntownVicePlaza();
     this._buildViceHarborMarina();
     this._buildNorthernBayHorizon();
-    this._buildExpandedPerimeterBounds();
 
     // Build walk-in Vice City National Bank facing east onto Downtown Fountain Plaza
     this.bankInterior.buildNationalBank();
     this.cameraOccluders.push(...this.bankInterior.cameraOccluders);
+
+    // Build full 2,400m x 2,400m 5-region open world via RegionManager
+    this.regionManager = new RegionManager(this.scene, this.physicsWorld, {
+      maxAnisotropy: this.maxAnisotropy,
+    });
+    this.cameraOccluders.push(...this.regionManager.cameraOccluders);
+    this.obstacles.push(...this.regionManager.obstacles);
+    this.boxObstacles.push(...this.regionManager.boxObstacles);
+  }
+
+  _convertInfinitePlaneToUrbanSlab() {
+    let replacedPlane = false;
+    for (const b of this.physicsWorld.bodies) {
+      if (b.mass === 0 && b.shapes.length === 1 && b.shapes[0] instanceof CANNON.Plane && Math.abs(b.position.y) < 0.05) {
+        b.position.y = -4.0;
+        replacedPlane = true;
+      }
+    }
+    if (replacedPlane) {
+      const urbanSlab = new CANNON.Body({ mass: 0 });
+      urbanSlab.addShape(new CANNON.Box(new CANNON.Vec3(195, 1.0, 310)));
+      urbanSlab.position.set(-135, -1.0, 0);
+      this.physicsWorld.addBody(urbanSlab);
+
+      const eastOceanSlab = new CANNON.Body({ mass: 0 });
+      eastOceanSlab.addShape(new CANNON.Box(new CANNON.Vec3(550, 1.0, 460)));
+      eastOceanSlab.position.set(610, -1.25, -120);
+      this.physicsWorld.addBody(eastOceanSlab);
+    }
   }
 
   _registerBoxCollider(centerX, centerZ, halfW, halfD) {
@@ -79,7 +112,6 @@ export class DistrictExpander {
       maxZ: centerZ + halfD,
     });
 
-    // Use tight radius along thin boxes so pier railings never spawn giant phantom circle blockers
     const r = Math.max(0.24, Math.min(1.6, Math.min(halfW, halfD)));
     const step = Math.max(0.85, r * 1.9);
 
@@ -322,10 +354,6 @@ export class DistrictExpander {
     this.group.add(harborPad);
   }
 
-  /**
-   * Covers all Downtown outer lots, tower block aprons, bank plaza forecourt, and parking
-   * sub-floor with well-lit urban concrete & paved walkways so zero unlit dark voids exist.
-   */
   _buildDowntownUrbanGrounds() {
     const urbanConcreteMat = new THREE.MeshStandardMaterial({
       color: '#4e5361',
@@ -351,7 +379,6 @@ export class DistrictExpander {
       polygonOffsetUnits: 4,
     });
 
-    // Full Downtown & western urban block ground plane (x = -335..-38, z = -315..315)
     const downtownGround = new THREE.Mesh(new THREE.PlaneGeometry(298, 630), outerLotMat);
     downtownGround.rotation.x = -Math.PI / 2;
     downtownGround.position.set(-187, -0.004, 0);
@@ -446,7 +473,6 @@ export class DistrictExpander {
     plaza.receiveShadow = true;
     this.group.add(plaza);
 
-    // Fountain solidly grounded onto a broad stepped stone base starting at y = 0
     const fountain = new THREE.Group();
     fountain.position.set(-182, 0.0, 0);
     const stoneMat = new THREE.MeshStandardMaterial({ color: '#e6ddd4', roughness: 0.65 });
@@ -530,7 +556,6 @@ export class DistrictExpander {
     fBody.position.set(-182, 0.6, 0);
     this.physicsWorld.addBody(fBody);
 
-    // Skyscraper materials: illuminated glass shafts, travertine plinths & recessed glass lobbies
     const glassTowerMat = new THREE.MeshPhysicalMaterial({
       map: this.towerWinTex.map,
       emissiveMap: this.towerWinTex.emissiveMap,
@@ -582,14 +607,12 @@ export class DistrictExpander {
       const grp = new THREE.Group();
       grp.position.set(tw.x, 0, tw.z);
 
-      // 1. Stepped travertine stone plinth grounded at y = 0..0.95m
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 1.8, 0.95, tw.w + 1.8), travertineMat);
       plinth.position.y = 0.475;
       plinth.castShadow = true;
       plinth.receiveShadow = true;
       grp.add(plinth);
 
-      // 2. Recessed illuminated glass lobby curtain wall (y = 0.95..9.2m)
       const lobbyGlass = new THREE.Mesh(
         new THREE.BoxGeometry(tw.d - 1.2, 8.25, tw.w - 1.2),
         lobbyGlassMat
@@ -599,7 +622,6 @@ export class DistrictExpander {
       lobbyGlass.receiveShadow = true;
       grp.add(lobbyGlass);
 
-      // Corner structural stone columns & lobby canopy cornice at y = 9.4m
       for (const cx of [-1, 1]) {
         for (const cz of [-1, 1]) {
           const col = new THREE.Mesh(new THREE.BoxGeometry(1.5, 9.2, 1.5), travertineMat);
@@ -628,7 +650,6 @@ export class DistrictExpander {
       podiumCornice.castShadow = true;
       grp.add(podiumCornice);
 
-      // 3. Multi-story illuminated glass tower shaft
       const shaft = new THREE.Mesh(new THREE.BoxGeometry(tw.d * 0.86, tw.h - 10, tw.w * 0.86), glassTowerMat);
       shaft.position.y = 10 + (tw.h - 10) * 0.5;
       shaft.castShadow = true;
@@ -636,7 +657,6 @@ export class DistrictExpander {
       grp.add(shaft);
       this.cameraOccluders.push(lobbyGlass, shaft);
 
-      // Architectural setback crown + neon skyline collar
       const crown = new THREE.Mesh(new THREE.BoxGeometry(tw.d * 0.65, 5, tw.w * 0.65), concreteFrameMat);
       crown.position.y = tw.h + 2.5;
       grp.add(crown);
@@ -857,7 +877,6 @@ export class DistrictExpander {
         }
       }
 
-      // Pier edge railings start at x = 56.25 (clear of the promenade junction so Pier 2 west entrance is 100% open)
       for (const side of [-2.86, 2.86]) {
         const railStartX = 56.25;
         const railEndX = 141.75;
@@ -909,7 +928,6 @@ export class DistrictExpander {
       this._registerBoxCollider(141.75, pz, 0.22, 2.86);
     }
 
-    // Promenade waterfront edge railings strictly between pier entrances (zero overlap at Pier 2)
     const sortedPiers = [...pierZs].sort((a, b) => a - b);
     let promCursor = -263;
     const promSegments = [];
@@ -961,7 +979,6 @@ export class DistrictExpander {
     stanchions.instanceMatrix.needsUpdate = true;
     this.group.add(stanchions);
 
-    // Yacht Club upgraded with coastal travertine cladding, colonnade veranda & recessed marina-view glass
     const club = new THREE.Group();
     club.position.set(24, 0.0, -176);
     const plinthStoneMat = new THREE.MeshStandardMaterial({ color: '#ddd4c8', roughness: 0.78 });
@@ -997,7 +1014,6 @@ export class DistrictExpander {
       club.add(step);
     }
 
-    // Recessed panoramic glass core surrounded by travertine veranda columns & upper cornice
     const clubGlassCore = new THREE.Mesh(new THREE.BoxGeometry(14.8, 7.6, 22.8), clubGlassMat);
     clubGlassCore.position.y = 0.9 + 3.8;
     clubGlassCore.castShadow = true;
@@ -1005,7 +1021,6 @@ export class DistrictExpander {
     club.add(clubGlassCore);
     this.cameraOccluders.push(clubGlassCore);
 
-    // Architectural travertine veranda columns along all 4 sides
     for (const cz of [-11.4, -5.7, 0, 5.7, 11.4]) {
       for (const cx of [-7.7, 7.7]) {
         const col = new THREE.Mesh(new THREE.BoxGeometry(0.95, 8.2, 0.95), plinthStoneMat);
@@ -1062,7 +1077,6 @@ export class DistrictExpander {
     cBody.position.set(24, 4.8, -176);
     this.physicsWorld.addBody(cBody);
 
-    // Refined moored yachts with proper waterline hulls
     const { hullGeo, keelGeo } = this._createWaterlineYachtGeometry();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color: '#f5f4f8',
@@ -1153,10 +1167,6 @@ export class DistrictExpander {
     }
   }
 
-  /**
-   * Extends the northern Vice Harbor horizon seamlessly into distant Biscayne Bay water,
-   * misty tropical islands, and a silhouetted bay causeway bridge so zero sharp cutoff exists.
-   */
   _buildNorthernBayHorizon() {
     const bayMat = new THREE.MeshPhysicalMaterial({
       color: '#0e4e7a',
@@ -1167,9 +1177,9 @@ export class DistrictExpander {
       reflectivity: 0.85,
       envMapIntensity: 1.1,
     });
-    const northBay = new THREE.Mesh(new THREE.PlaneGeometry(1400, 920), bayMat);
+    const northBay = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1100), bayMat);
     northBay.rotation.x = -Math.PI / 2;
-    northBay.position.set(160, -0.24, -745);
+    northBay.position.set(340, -0.24, -840);
     this.group.add(northBay);
 
     const islandSandMat = new THREE.MeshStandardMaterial({ color: '#9c8a72', roughness: 0.94 });
@@ -1177,10 +1187,10 @@ export class DistrictExpander {
     const beaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff8f4a').multiplyScalar(1.3) });
 
     const islands = [
-      { x: 115, z: -435, rx: 58, rz: 24, h: 4.5 },
-      { x: -125, z: -490, rx: 72, rz: 28, h: 5.2 },
-      { x: 265, z: -560, rx: 85, rz: 32, h: 6.0 },
-      { x: 20, z: -640, rx: 110, rz: 36, h: 6.8 },
+      { x: 245, z: -565, rx: 58, rz: 24, h: 4.5 },
+      { x: -125, z: -690, rx: 72, rz: 28, h: 5.2 },
+      { x: 485, z: -760, rx: 85, rz: 32, h: 6.0 },
+      { x: 140, z: -890, rx: 110, rz: 36, h: 6.8 },
     ];
 
     for (const isl of islands) {
@@ -1195,35 +1205,20 @@ export class DistrictExpander {
       this.group.add(canopy);
     }
 
-    // Distant illuminated bay causeway silhouette spanning the northern horizon
     const bridgeMat = new THREE.MeshStandardMaterial({ color: '#39404e', roughness: 0.85 });
-    const causeway = new THREE.Mesh(new THREE.BoxGeometry(580, 1.4, 7.5), bridgeMat);
-    causeway.position.set(35, 3.6, -525);
+    const causeway = new THREE.Mesh(new THREE.BoxGeometry(740, 1.4, 7.5), bridgeMat);
+    causeway.position.set(140, 3.6, -725);
     this.group.add(causeway);
 
-    for (let bx = -220; bx <= 290; bx += 28) {
+    for (let bx = -180; bx <= 460; bx += 32) {
       const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 4.2, 5.0), bridgeMat);
-      pier.position.set(bx, 1.6, -525);
+      pier.position.set(bx, 1.6, -725);
       this.group.add(pier);
 
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.42, 6, 6), beaconMat);
-      lamp.position.set(bx, 5.1, -525);
+      lamp.position.set(bx, 5.1, -725);
       this.group.add(lamp);
     }
-  }
-
-  _buildExpandedPerimeterBounds() {
-    const b = this.bounds;
-    const makeWall = (x, y, z, hx, hy, hz) => {
-      const body = new CANNON.Body({ mass: 0 });
-      body.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
-      body.position.set(x, y, z);
-      this.physicsWorld.addBody(body);
-    };
-    makeWall(-60, 4, b.minZ - 2, 260, 4, 2);
-    makeWall(-60, 4, b.maxZ + 2, 260, 4, 2);
-    makeWall(b.maxX + 2, 4, 0, 2, 4, 300);
-    makeWall(b.minX - 2, 4, 0, 2, 4, 300);
   }
 
   sampleGroundHeight(x, z) {
@@ -1235,11 +1230,10 @@ export class DistrictExpander {
     if (x >= -125 && x <= -99 && z >= -116 && z <= -92) {
       return 0.44;
     }
-    // Vice City National Bank lobby & Downtown Plaza
     if (x >= -222 && x <= -159 && z >= -24 && z <= 24) {
       return 0.16;
     }
-    if (z >= -125 && z <= 125) {
+    if (z >= -125 && z <= 125 && x >= -40 && x <= 140) {
       if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
       if (x > WORLD.boardwalkOuterX) {
         const shorelineX = WORLD.waterlineX - 3.0;
@@ -1248,14 +1242,13 @@ export class DistrictExpander {
         return Math.max(-1.25, 0.22 - t * 0.44);
       }
       if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
+      return 0.0;
     }
-    return 0.0;
+    return this.regionManager.sampleGroundHeight(x, z);
   }
 
   getDistrictAt(x, z) {
-    if (x >= 12 && z <= -130) return 'VICE HARBOR';
-    if (x <= -42) return 'DOWNTOWN PLAZA';
-    return 'OCEAN DRIVE';
+    return this.regionManager.getRegionAt(x, z);
   }
 
   getTrafficLoops() {
@@ -1272,13 +1265,14 @@ export class DistrictExpander {
         { x: -140.5, z: 144 },
         { x: -140.5, z: -144 },
       ],
+      // Grand 5-Region Highway Loop connecting Downtown, North Foothills, Starlight Hills & Route 66
       [
-        { x: 32, z: -144 },
-        { x: -226, z: -144 },
-        { x: -226, z: 136 },
-        { x: -149.5, z: 136 },
-        { x: -149.5, z: -136 },
-        { x: 32, z: -136 },
+        { x: -140, z: -475 },
+        { x: -815, z: -475 },
+        { x: -815, z: 635 },
+        { x: 555, z: 635 },
+        { x: 555, z: 325 },
+        { x: -140, z: 325 },
       ],
     ];
   }
@@ -1293,10 +1287,12 @@ export class DistrictExpander {
       this.fountainRing.rotation.z = elapsed * 0.8;
     }
     this.bankInterior.update(dt, elapsed, context || {});
+    this.regionManager.update(dt, elapsed);
   }
 
   dispose() {
     this.bankInterior?.dispose();
+    this.regionManager?.dispose();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

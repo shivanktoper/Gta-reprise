@@ -4,13 +4,17 @@ const SPEAKER_PROFILES = {
   MARCUS: { color: '#d4b26a', badge: 'M', bg: 'rgba(212, 178, 106, 0.14)', pitch: 138 },
   LUCIA: { color: '#e288b4', badge: 'L', bg: 'rgba(226, 136, 180, 0.14)', pitch: 218 },
   RAFAEL: { color: '#d4b26a', badge: 'R', bg: 'rgba(212, 178, 106, 0.14)', pitch: 162 },
+  ELENA: { color: '#5ad1e8', badge: 'E', bg: 'rgba(90, 209, 232, 0.14)', pitch: 232 },
+  DEX: { color: '#86d98a', badge: 'D', bg: 'rgba(134, 217, 138, 0.14)', pitch: 148 },
   DISPATCH: { color: '#d96c75', badge: '911', bg: 'rgba(217, 108, 117, 0.14)', pitch: 310 },
+  VCPD_AIR: { color: '#6ea8fe', badge: 'AIR', bg: 'rgba(110, 168, 254, 0.14)', pitch: 280 },
 };
 
 /**
- * Minimalist bottom-screen cutscene dialogue & subtitle system:
+ * Minimalist bottom-screen cutscene dialogue & phone subtitle system:
  * - Lifted cleanly above the minimap, speedometer & bottom control legend
- * - Manual advance via [SPACE] / [ENTER] / Click (no auto-advance timeout)
+ * - Supports both manual advance ([SPACE] / [ENTER] / Click) and optional
+ *   auto-advance for live phone calls & radio chatter while driving
  * - Smooth cutscene camera close-up framing & subtle Web Audio cadence blips
  */
 export class DialogueSystem {
@@ -19,6 +23,7 @@ export class DialogueSystem {
     this.queue = [];
     this.currentLine = null;
     this.lineElapsed = 0;
+    this.autoAdvanceMs = 0;
     this.onComplete = null;
 
     this.camPosGoal = new THREE.Vector3();
@@ -48,7 +53,7 @@ export class DialogueSystem {
       gap: '14px',
       padding: '13px 16px',
       borderRadius: '6px',
-      background: 'rgba(10, 12, 16, 0.72)',
+      background: 'rgba(10, 12, 16, 0.76)',
       border: '1px solid rgba(255, 255, 255, 0.08)',
       boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
       backdropFilter: 'blur(12px)',
@@ -67,7 +72,7 @@ export class DialogueSystem {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      fontSize: '14px',
+      fontSize: '13px',
       fontWeight: '600',
       letterSpacing: '0.12em',
       flexShrink: '0',
@@ -131,11 +136,11 @@ export class DialogueSystem {
       const now = this._audioCtx.currentTime;
       const osc = this._audioCtx.createOscillator();
       const gain = this._audioCtx.createGain();
-      osc.type = speakerKey === 'DISPATCH' ? 'square' : 'triangle';
+      osc.type = speakerKey === 'DISPATCH' || speakerKey === 'VCPD_AIR' ? 'square' : 'triangle';
       osc.frequency.setValueAtTime(prof.pitch * (0.92 + Math.random() * 0.18), now);
       osc.frequency.exponentialRampToValueAtTime(prof.pitch * 0.85, now + 0.065);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(0.024, now + 0.015);
+      gain.gain.linearRampToValueAtTime(0.022, now + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.075);
       osc.connect(gain);
       gain.connect(this._audioCtx.destination);
@@ -146,13 +151,14 @@ export class DialogueSystem {
     }
   }
 
-  startSequence(lines, { onComplete = null } = {}) {
+  startSequence(lines, { onComplete = null, autoAdvanceMs = 0 } = {}) {
     if (!lines || !lines.length) {
       if (onComplete) onComplete();
       return;
     }
     this.queue = lines.slice();
     this.onComplete = onComplete;
+    this.autoAdvanceMs = autoAdvanceMs || 0;
     this.currentLook.set(0, 1.5, 0);
     this._showNext();
   }
@@ -179,6 +185,7 @@ export class DialogueSystem {
     this.speakerEl.textContent = this.currentLine.speaker;
     this.speakerEl.style.color = sp.color;
     this.subtitleEl.textContent = this.currentLine.text;
+    this.hintEl.textContent = this.autoAdvanceMs > 0 ? 'LIVE COMMS · SPACE TO SKIP' : 'SPACE · CONTINUE';
     this.box.style.display = 'flex';
 
     if (this.currentLine.cameraPos && this.currentLine.cameraLook) {
@@ -211,7 +218,6 @@ export class DialogueSystem {
   update(dt, input) {
     if (!this.currentLine) return;
 
-    // Manual advance only (auto-advance disabled)
     if (input && (input.consumePress('Space') || input.consumePress('Enter'))) {
       this.advance();
       return;
@@ -224,6 +230,11 @@ export class DialogueSystem {
       if (Math.random() > 0.4) {
         this._playVoiceCadence(this.currentLine.speaker);
       }
+    }
+
+    if (this.autoAdvanceMs > 0 && this.lineElapsed * 1000 >= this.autoAdvanceMs) {
+      this.advance();
+      return;
     }
 
     if (this.hasCamOverride) {

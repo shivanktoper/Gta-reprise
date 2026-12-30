@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
@@ -15,9 +14,9 @@ function mulberry32(seed) {
 }
 
 /**
- * Unified world wind, foliage/canopy textures, ground ferns/rocks/twigs undergrowth,
+ * Unified world wind, foliage/canopy textures, ground ferns/rocks/twigs undergrowth across all 5 regions,
  * drifting leaves, knockable Cannon-es dynamic street/beach props, billowing awnings/umbrellas,
- * sprinting dust bursts, 3D water ripples, and splash foley.
+ * multi-surface sprinting dust/gravel/sand/mud footsteps, 3D water ripples, and splash foley.
  */
 export class WorldPhysicsFoley {
   constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
@@ -29,7 +28,6 @@ export class WorldPhysicsFoley {
     this.group.name = 'WorldPhysicsFoley';
     this.scene.add(this.group);
 
-    // Unified global coastal wind vector shared by palm fronds, canopy clusters, awnings, umbrellas & dune grass
     this.windUniforms = {
       uWindTime: { value: 0 },
       uWindStrength: { value: 1.0 },
@@ -43,30 +41,26 @@ export class WorldPhysicsFoley {
     this._sharedPropMats = [];
     this._disposables = [];
 
-    // Drifting leaves state
     this._leafMesh = null;
     this._leaves = [];
     this._leafTextures = null;
 
-    // Dune grass & tree-base undergrowth meshes
     this._grassMesh = null;
     this._fernMesh = null;
     this._rockMesh = null;
     this._twigMesh = null;
 
-    // Sprinting pebble/sand dust burst pool
     this._dustPool = [];
     this._dustMesh = null;
     this._dustCursor = 0;
     this._dustCooldown = 0;
+    this._stepAudioCooldown = 0;
 
-    // 3D expanding water ripples pool
     this._ripplePool = [];
     this._rippleMesh = null;
     this._rippleCursor = 0;
     this._rippleCooldown = 0;
 
-    // 3D droplet splash burst pool
     this._dropletPool = [];
     this._dropletMesh = null;
     this._dropletCursor = 0;
@@ -75,22 +69,21 @@ export class WorldPhysicsFoley {
     this._tmpVec = new THREE.Vector3();
     this._tmpQuat = new THREE.Quaternion();
 
-    // Player foley edge-detection state
     this._wasInWater = false;
     this._prevPlayerPos = new THREE.Vector3();
     this._hasPrevPlayer = false;
 
-    // Web Audio API procedural splash foley
     this._audioCtx = null;
     this._noiseBuffer = null;
     this._audioUnlocked = false;
     this._bindAudioUnlock();
 
     this._leafTextures = this.createLeafTextures();
-    this._initDriftingLeaves(140);
-    this._initDustBurstPool(96);
-    this._initWaterRipplePool(28);
-    this._initDropletSplashPool(72);
+    this._initDriftingLeaves(160);
+    this._initDustBurstPool(112);
+    this._initWaterRipplePool(32);
+    this._initDropletSplashPool(80);
+    this._spawnOuterRegionGroundFoley();
   }
 
   _bindAudioUnlock() {
@@ -132,9 +125,6 @@ export class WorldPhysicsFoley {
     return this._audioCtx;
   }
 
-  /**
-   * Plays a procedural Web Audio API water splash (filtered spray + resonant plunge thump).
-   */
   playWaterSplashSound(intensity = 1.0) {
     const ctx = this._ensureAudioContext();
     if (!ctx || ctx.state !== 'running' || !this._noiseBuffer) return;
@@ -177,10 +167,39 @@ export class WorldPhysicsFoley {
     osc.stop(now + 0.22);
   }
 
-  /**
-   * Attaches the unified global wind vertex shader to palm fronds, banyan canopy clusters,
-   * storefront cloth awnings, beach/bistro umbrellas, or dune grass & ferns.
-   */
+  playFootstepSound(surfaceType = 'asphalt', speedRatio = 1.0) {
+    const ctx = this._ensureAudioContext();
+    if (!ctx || ctx.state !== 'running' || !this._noiseBuffer) return;
+    const now = ctx.currentTime;
+    const vol = THREE.MathUtils.clamp(0.045 * speedRatio, 0.02, 0.08);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this._noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    if (surfaceType === 'sand' || surfaceType === 'desert') {
+      filter.frequency.setValueAtTime(920, now);
+      filter.Q.value = 0.6;
+    } else if (surfaceType === 'mud' || surfaceType === 'grass') {
+      filter.frequency.setValueAtTime(520, now);
+      filter.Q.value = 0.9;
+    } else {
+      filter.frequency.setValueAtTime(1380, now);
+      filter.Q.value = 1.1;
+    }
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.11);
+  }
+
   attachWindShader(
     material,
     { mode = 'frond', swayAmp = 0.22, freq = 1.45, heightStart = 0.15, heightEnd = 3.5 } = {}
@@ -232,7 +251,6 @@ export class WorldPhysicsFoley {
           transformed.y += sin(uWindTime * ${(freq * 1.6).toFixed(2)} + phase) * amp * 0.55;
         `;
       } else if (mode === 'awning') {
-        // Wall mount pinned at negative X, outer valence ripples & billows visibly
         swaySnippet = `
           vec4 wPos = modelMatrix * vec4(position, 1.0);
           float edgeW = smoothstep(${heightStart.toFixed(2)}, ${heightEnd.toFixed(2)}, position.x);
@@ -245,7 +263,6 @@ export class WorldPhysicsFoley {
           transformed.z += uWindDir.y * cos(uWindTime * ${(freq * 1.5).toFixed(2)} + phase) * amp * 0.24;
         `;
       } else if (mode === 'umbrella') {
-        // Umbrella center apex pinned at r = 0, outer scalloped skirt billows & ripples
         swaySnippet = `
           vec4 wPos = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
           float edgeW = smoothstep(${heightStart.toFixed(2)}, ${heightEnd.toFixed(2)}, length(position.xz));
@@ -271,7 +288,6 @@ export class WorldPhysicsFoley {
           transformed.z += uWindDir.y * wave * amp * 0.38;
         `;
       } else {
-        // Dune grass & ground ferns rooted at base (y = 0)
         swaySnippet = `
           #ifdef USE_INSTANCING
             vec4 wOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
@@ -298,9 +314,6 @@ export class WorldPhysicsFoley {
     return material;
   }
 
-  /**
-   * Generates procedural palm/tropical leaf-vein color, alpha mask, and tangent-space normal map.
-   */
   createLeafTextures() {
     const size = 128;
     const colorCanvas = document.createElement('canvas');
@@ -391,10 +404,6 @@ export class WorldPhysicsFoley {
     return { map, alphaMap, normalMap };
   }
 
-  /**
-   * Generates a multi-leaf botanical sprig alpha-cutout texture & normal map for
-   * gnarled banyan/mangrove oak canopy clusters catching sunset backlight.
-   */
   createCanopyClusterTextures() {
     const size = 256;
     const cCanvas = document.createElement('canvas');
@@ -413,7 +422,6 @@ export class WorldPhysicsFoley {
 
     const rand = mulberry32(5150);
 
-    // Draw twig stem
     cCtx.strokeStyle = '#4e3b28';
     cCtx.lineWidth = 4;
     cCtx.beginPath();
@@ -428,7 +436,6 @@ export class WorldPhysicsFoley {
     aCtx.quadraticCurveTo(size * 0.48, size * 0.55, size * 0.52, size * 0.14);
     aCtx.stroke();
 
-    // Paint 28 overlapping sunlit botanical leaves in a lush cluster spray
     for (let i = 0; i < 28; i++) {
       const ang = (i / 28) * Math.PI * 2 + (rand() - 0.5) * 0.45;
       const rad = 18 + rand() * 78;
@@ -531,13 +538,70 @@ export class WorldPhysicsFoley {
   }
 
   /**
-   * Populates dense ground ferns, tall swaying grass blades, mossy coastal rock cuts,
-   * and fallen twigs around every tree base and park edge.
+   * Populates desert sagebrush clumps, desert redrocks, and mountain pine floor twigs
+   * in the outer open-world regions using efficient instancing + wind shaders.
    */
+  _spawnOuterRegionGroundFoley() {
+    const rand = mulberry32(42420);
+    const sageGeo = new THREE.DodecahedronGeometry(0.42, 0);
+    const sageMat = new THREE.MeshStandardMaterial({ color: '#6b7e4c', roughness: 0.88 });
+    this.attachWindShader(sageMat, {
+      mode: 'grass',
+      swayAmp: 0.12,
+      freq: 1.65,
+      heightStart: 0.05,
+      heightEnd: 0.6,
+    });
+
+    const desertRockGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    const desertRockMat = new THREE.MeshStandardMaterial({ color: '#9c4b2e', roughness: 0.93 });
+
+    const sageMats = [];
+    const rockMats = [];
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < 240; i++) {
+      const rx = -1050 + rand() * 1850;
+      const rz = 360 + rand() * 760;
+      if (Math.abs(rz - 640) < 22 || Math.abs(rx + 460) < 200) continue;
+      dummy.position.set(rx, 0.28, rz);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.set(0.75 + rand() * 0.8, 0.65 + rand() * 0.6, 0.75 + rand() * 0.8);
+      dummy.updateMatrix();
+      sageMats.push(dummy.matrix.clone());
+    }
+
+    for (let i = 0; i < 180; i++) {
+      const rx = -1050 + rand() * 1850;
+      const rz = 360 + rand() * 760;
+      if (Math.abs(rz - 640) < 22 || Math.abs(rx + 460) < 190) continue;
+      dummy.position.set(rx, 0.22, rz);
+      dummy.rotation.set(rand() * 2, rand() * 3, rand() * 2);
+      dummy.scale.set(0.7 + rand() * 1.3, 0.45 + rand() * 0.7, 0.7 + rand() * 1.3);
+      dummy.updateMatrix();
+      rockMats.push(dummy.matrix.clone());
+    }
+
+    if (sageMats.length) {
+      const sm = new THREE.InstancedMesh(sageGeo, sageMat, sageMats.length);
+      for (let i = 0; i < sageMats.length; i++) sm.setMatrixAt(i, sageMats[i]);
+      sm.instanceMatrix.needsUpdate = true;
+      this.group.add(sm);
+    }
+    if (rockMats.length) {
+      const rm = new THREE.InstancedMesh(desertRockGeo, desertRockMat, rockMats.length);
+      rm.castShadow = true;
+      rm.receiveShadow = true;
+      for (let i = 0; i < rockMats.length; i++) rm.setMatrixAt(i, rockMats[i]);
+      rm.instanceMatrix.needsUpdate = true;
+      this.group.add(rm);
+    }
+    this._disposables.push(sageGeo, sageMat, desertRockGeo, desertRockMat);
+  }
+
   spawnTreeUndergrowth(treeBases = [], { parkInnerX = 20, parkOuterX = 32, crosswalks = [] } = {}) {
     const rand = mulberry32(8421);
 
-    // 1. Multi-frond Fern Rosette Geometry (single draw call across all tree bases & park edges)
     const fernPositions = [];
     const fernIndices = [];
     let vOff = 0;
@@ -585,14 +649,12 @@ export class WorldPhysicsFoley {
       heightEnd: 0.42,
     });
 
-    // 2. Rock cuts (faceted limestone/basalt chunks) & fallen twigs
     const rockGeo = new THREE.DodecahedronGeometry(0.32, 0);
     const rockMat = new THREE.MeshStandardMaterial({ color: '#7c766d', roughness: 0.92, metalness: 0.03 });
     const twigGeo = new THREE.CylinderGeometry(0.015, 0.025, 0.68, 5);
     twigGeo.rotateZ(Math.PI / 2);
     const twigMat = new THREE.MeshStandardMaterial({ color: '#58412f', roughness: 0.95 });
 
-    // 3. Tall park-edge swaying grass tufts
     const tuftGeo = new THREE.PlaneGeometry(0.1, 0.66, 1, 3);
     tuftGeo.translate(0, 0.33, 0);
     const tPos = tuftGeo.attributes.position;
@@ -669,7 +731,6 @@ export class WorldPhysicsFoley {
       }
     }
 
-    // Lush swaying grass clusters & ferns along coastal park border
     for (let z = -114; z <= 114; z += 4.0) {
       if (crosswalks.some((cw) => Math.abs(cw.z - z) < 4.5)) continue;
       for (const edgeX of [parkInnerX + 0.65, parkOuterX - 0.65]) {
@@ -723,9 +784,6 @@ export class WorldPhysicsFoley {
     this._disposables.push(fernGeo, fernMat, rockGeo, rockMat, twigGeo, twigMat, tuftGeo, tuftMat);
   }
 
-  /**
-   * Populates wind-swaying coastal dune grass clumps along Lummus Beach behind the seawall.
-   */
   spawnDuneGrass({ boardwalkOuterX, crosswalks = [] }) {
     const rand = mulberry32(31415);
     const bladeGeo = new THREE.PlaneGeometry(0.11, 0.78, 1, 4);
@@ -803,10 +861,6 @@ export class WorldPhysicsFoley {
     });
   }
 
-  /**
-   * Spawns knockable Cannon-es dynamic props: sidewalk cafe tables with wind-billowing umbrellas,
-   * chairs, traffic cones, trash bins, beach umbrellas & beach balls.
-   */
   spawnOceanDriveDynamicProps({
     hotelZs = [],
     sidewalkY = 0.15,
@@ -823,7 +877,6 @@ export class WorldPhysicsFoley {
     const chairLegGeo = new THREE.CylinderGeometry(0.04, 0.17, 0.43, 8);
     const chairBackGeo = new THREE.BoxGeometry(0.38, 0.46, 0.05);
     const umbrellaPoleGeo = new THREE.CylinderGeometry(0.032, 0.032, 2.25, 6);
-    // High-subdivision umbrella cone so global wind vertex billowing ripples cleanly
     const umbrellaCapGeo = new THREE.ConeGeometry(1.32, 0.44, 16, 4, true);
 
     const coneBaseGeo = new THREE.BoxGeometry(0.38, 0.045, 0.38);
@@ -924,10 +977,8 @@ export class WorldPhysicsFoley {
       ballTex
     );
 
-    // 1. Knockable sidewalk cafe tables & chairs (keep doorway zones clear for enterable hotels at z=-16 & z=102)
     for (const hz of hotelZs) {
-      const isEnterableHotel = hz === -16 || hz === 102;
-      const offsets = isEnterableHotel ? [-5.4, 5.4] : [-5.2, 5.2];
+      const offsets = [-5.4, 5.4];
       for (const offset of offsets) {
         const tx = -14.8;
         const tz = hz + offset;
@@ -995,7 +1046,6 @@ export class WorldPhysicsFoley {
       }
     }
 
-    // 2. Knockable traffic cones near crosswalk curbs & side-street corners
     const coneCoords = [];
     for (const cw of crosswalks) {
       coneCoords.push({ x: -9.85, z: cw.z - 5.2, y: sidewalkY });
@@ -1005,7 +1055,9 @@ export class WorldPhysicsFoley {
       { x: -11.4, z: -135, y: 0.0 },
       { x: 11.4, z: -135, y: 0.0 },
       { x: -102, z: -90, y: 0.0 },
-      { x: -122, z: -90, y: 0.0 }
+      { x: -122, z: -90, y: 0.0 },
+      { x: 64, z: 656, y: 0.0 },
+      { x: 92, z: 656, y: 0.0 }
     );
 
     for (const cc of coneCoords) {
@@ -1037,7 +1089,6 @@ export class WorldPhysicsFoley {
       this._registerDynamicProp(cone, body, { radius: 0.32 });
     }
 
-    // 3. Knockable sidewalk trash bins
     for (let z = -88; z <= 88; z += 44) {
       if (crosswalks.some((cw) => Math.abs(cw.z - z) < 7.0)) continue;
       for (const bx of [-10.55, 10.55]) {
@@ -1070,7 +1121,6 @@ export class WorldPhysicsFoley {
       }
     }
 
-    // 4. Wind-billowing beach umbrellas along Lummus Beach
     const shorelineX = waterlineX - 3.0;
     const span = Math.max(12, shorelineX - boardwalkOuterX);
     const umbrellaSpots = [
@@ -1096,7 +1146,6 @@ export class WorldPhysicsFoley {
       this.propObstacles.push({ x: us.x, z: us.z, radius: 0.65 });
     });
 
-    // 5. Knockable bouncy beach balls on Lummus Beach sand
     const beachBalls = [
       { x: boardwalkOuterX + 12, z: -48 },
       { x: boardwalkOuterX + 16, z: -12 },
@@ -1158,21 +1207,25 @@ export class WorldPhysicsFoley {
     this._dustMesh.instanceMatrix.needsUpdate = true;
   }
 
-  _spawnDustPuff(x, y, z, moveDirX, moveDirZ, onSand) {
+  _spawnDustPuff(x, y, z, moveDirX, moveDirZ, surface = 'asphalt') {
     const p = this._dustPool[this._dustCursor];
     this._dustCursor = (this._dustCursor + 1) % this._dustPool.length;
     p.active = true;
     p.life = 0;
-    p.maxLife = onSand ? 0.55 : 0.42;
+    p.maxLife = surface === 'desert' || surface === 'sand' ? 0.58 : 0.44;
     p.pos.set(x + (Math.random() - 0.5) * 0.34, y + 0.08, z + (Math.random() - 0.5) * 0.34);
     p.vel.set(
       -moveDirX * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8,
       0.85 + Math.random() * 0.95,
       -moveDirZ * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8
     );
-    p.scale = onSand ? 1.15 : 0.78;
+    p.scale = surface === 'desert' ? 1.25 : surface === 'sand' ? 1.15 : surface === 'mud' ? 0.95 : 0.78;
     if (this._dustMesh) {
-      this._dustMesh.material.color.set(onSand ? '#ead4b4' : '#c6c9d2');
+      if (surface === 'desert') this._dustMesh.material.color.set('#d97848');
+      else if (surface === 'sand') this._dustMesh.material.color.set('#ead4b4');
+      else if (surface === 'mud') this._dustMesh.material.color.set('#6f543b');
+      else if (surface === 'grass') this._dustMesh.material.color.set('#8f9c6d');
+      else this._dustMesh.material.color.set('#c6c9d2');
     }
   }
 
@@ -1209,14 +1262,14 @@ export class WorldPhysicsFoley {
     this._rippleMesh.instanceMatrix.needsUpdate = true;
   }
 
-  spawnWaterRipple(x, z, maxScale = 4.5) {
+  spawnWaterRipple(x, z, maxScale = 4.5, waterY = -0.17) {
     const r = this._ripplePool[this._rippleCursor];
     this._rippleCursor = (this._rippleCursor + 1) % this._ripplePool.length;
     r.active = true;
     r.life = 0;
     r.maxLife = 1.15;
     r.x = x;
-    r.y = -0.17;
+    r.y = waterY;
     r.z = z;
     r.maxScale = maxScale;
   }
@@ -1269,12 +1322,23 @@ export class WorldPhysicsFoley {
     }
   }
 
+  _detectSurface(pos) {
+    if (pos.z > 320) return 'desert';
+    if (pos.x < -330 && pos.z < -290) {
+      return pos.y < 0.8 ? 'mud' : 'grass';
+    }
+    if (pos.x < -330 && pos.z >= -290 && pos.z <= 320) return 'grass';
+    if (pos.z > -130 && pos.z < 280 && pos.x > WORLD.boardwalkOuterX + 0.5) return 'sand';
+    return 'asphalt';
+  }
+
   _updateDriftingLeaves(dt, elapsed, focusPos) {
     if (!this._leafMesh) return;
     const wx = this.windUniforms.uWindDir.value.x * this.windUniforms.uWindStrength.value;
     const wz = this.windUniforms.uWindDir.value.y * this.windUniforms.uWindStrength.value;
-    const anchorX = focusPos ? THREE.MathUtils.clamp(focusPos.x, -40, 50) : 0;
-    const anchorZ = focusPos ? THREE.MathUtils.clamp(focusPos.z, -110, 110) : 0;
+    const anchorX = focusPos ? focusPos.x : 0;
+    const anchorZ = focusPos ? focusPos.z : 0;
+    const anchorY = focusPos ? focusPos.y : 0;
 
     for (let i = 0; i < this._leaves.length; i++) {
       const l = this._leaves[i];
@@ -1287,10 +1351,10 @@ export class WorldPhysicsFoley {
       l.rotY += l.spinY * dt;
       l.rotZ += l.spinZ * dt;
 
-      if (l.y < 0.12 || Math.abs(l.x - anchorX) > 48 || Math.abs(l.z - anchorZ) > 58) {
+      if (l.y < anchorY + 0.1 || Math.abs(l.x - anchorX) > 48 || Math.abs(l.z - anchorZ) > 58) {
         l.x = anchorX + (Math.random() - 0.65) * 65;
         l.z = anchorZ + (Math.random() - 0.6) * 76;
-        l.y = 8.5 + Math.random() * 5.0;
+        l.y = anchorY + 8.5 + Math.random() * 5.0;
       }
 
       this._tmpDummy.position.set(l.x, l.y, l.z);
@@ -1406,7 +1470,7 @@ export class WorldPhysicsFoley {
       if (!d.active) continue;
       dropDirty = true;
       d.life += dt;
-      if (d.life >= d.maxLife || d.pos.y < -0.3) {
+      if (d.life >= d.maxLife || d.pos.y < -1.5) {
         d.active = false;
         this._tmpDummy.position.set(0, -50, 0);
         this._tmpDummy.scale.set(0, 0, 0);
@@ -1448,37 +1512,55 @@ export class WorldPhysicsFoley {
 
     if (playerPos && !context?.inVehicle) {
       const horizSpeed = playerVel ? Math.hypot(playerVel.x, playerVel.z) : 0;
-      const inShallowWater =
+      const inOceanShallow =
         playerPos.z > -130 &&
+        playerPos.z < 280 &&
         playerPos.x >= WORLD.waterlineX - 2.6 &&
         playerPos.y < -0.14;
 
+      const gorgeCenterX = -725 + Math.sin(playerPos.z * 0.012) * 26;
+      const inCanyonRiver =
+        playerPos.z < -530 &&
+        playerPos.z > -1140 &&
+        Math.abs(playerPos.x - gorgeCenterX) < 22 &&
+        playerPos.y < -0.35;
+
+      const inShallowWater = inOceanShallow || inCanyonRiver;
+      const waterSurfaceY = inCanyonRiver ? -0.4 : -0.17;
+
       this._dustCooldown -= safeDt;
-      if (!inShallowWater && horizSpeed > 4.6 && this._dustCooldown <= 0) {
-        const dirX = playerVel.x / Math.max(0.01, horizSpeed);
-        const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
-        const onSand = playerPos.z > -130 && playerPos.x > WORLD.boardwalkOuterX + 0.5;
-        this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, onSand);
-        this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, onSand);
-        this._dustCooldown = 0.085;
+      this._stepAudioCooldown -= safeDt;
+      if (!inShallowWater && horizSpeed > 4.2) {
+        const surface = this._detectSurface(playerPos);
+        if (this._dustCooldown <= 0) {
+          const dirX = playerVel.x / Math.max(0.01, horizSpeed);
+          const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface);
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface);
+          this._dustCooldown = 0.085;
+        }
+        if (this._stepAudioCooldown <= 0) {
+          this.playFootstepSound(surface, horizSpeed / 6.0);
+          this._stepAudioCooldown = horizSpeed > 6.0 ? 0.24 : 0.34;
+        }
       }
 
       const justEnteredWater = inShallowWater && !this._wasInWater;
       const jumpedInWater =
         inShallowWater &&
         (context?.justLandedInWater ||
-          (playerVel && playerVel.y < -2.4 && playerPos.y <= -0.12));
+          (playerVel && playerVel.y < -2.4 && playerPos.y <= waterSurfaceY + 0.08));
 
       if (justEnteredWater || jumpedInWater) {
         const power = jumpedInWater ? 1.15 : 0.78;
-        this.spawnSplashDroplets(playerPos.x, -0.18, playerPos.z, jumpedInWater ? 26 : 16, power);
-        this.spawnWaterRipple(playerPos.x, playerPos.z, 5.8);
+        this.spawnSplashDroplets(playerPos.x, waterSurfaceY, playerPos.z, jumpedInWater ? 26 : 16, power);
+        this.spawnWaterRipple(playerPos.x, playerPos.z, 5.8, waterSurfaceY);
         this.playWaterSplashSound(power);
       }
 
       this._rippleCooldown -= safeDt;
       if (inShallowWater && horizSpeed > 0.7 && this._rippleCooldown <= 0) {
-        this.spawnWaterRipple(playerPos.x, playerPos.z, 3.8 + Math.min(2.0, horizSpeed * 0.35));
+        this.spawnWaterRipple(playerPos.x, playerPos.z, 3.8 + Math.min(2.0, horizSpeed * 0.35), waterSurfaceY);
         this._rippleCooldown = horizSpeed > 3.5 ? 0.19 : 0.34;
       }
 

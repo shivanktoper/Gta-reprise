@@ -1,4 +1,3 @@
-// src/systems/WantedSystem.js
 import * as THREE from 'three';
 import { instantiateCarAsset, loadCarAsset } from '../vehicles/CarAssetLoader.js';
 
@@ -10,11 +9,19 @@ const SPAWN_CORNERS = [
   { x: -145, z: 0 },
 ];
 
+const ROADBLOCK_SITES = [
+  { x: 0, z: -85, yaw: 0 },
+  { x: 0, z: 85, yaw: 0 },
+  { x: -85, z: 0, yaw: Math.PI / 2 },
+];
+
 /**
- * 1-5 Star Wanted & VCPD Interceptor Pursuit System:
+ * 1-5 Star Wanted & VCPD Pursuit System:
  * - G key cycles wanted stars (1..5 -> 0)
- * - Detailed GLB VCPD interceptors with flashing pursuit lights
- * - Grounded on roads/plazas with multi-feeler obstacle avoidance and stuck recovery
+ * - 1★–2★: VCPD Patrol Cruisers pursue with sirens, flashing red/blue lightbars, headlights & roadblocks
+ * - 3★–5★: Spawns a VCPD Attack Helicopter overhead with spinning main/tail rotors,
+ *          sweeping volumetric searchlight beam locking onto Marcus, aerial chopper audio,
+ *          plus heavy SWAT interceptors & multi-cruiser roadblocks
  */
 export class WantedSystem {
   constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
@@ -33,12 +40,47 @@ export class WantedSystem {
     this.isEvading = false;
     this.flashPhase = 0;
     this.cruisers = [];
+    this.roadblocks = [];
     this.onEvaded = null;
 
     this.sirenLight = new THREE.PointLight('#3b82ff', 0, 26, 1.5);
     this.scene.add(this.sirenLight);
 
+    this._sharedGeos = {
+      barBase: new THREE.BoxGeometry(1.18, 0.08, 0.24),
+      lampHalf: new THREE.BoxGeometry(0.54, 0.09, 0.22),
+      coneGeo: new THREE.ConeGeometry(7.2, 42, 24, 1, true),
+    };
+    this._sharedMats = {
+      barHousing: new THREE.MeshStandardMaterial({ color: '#14171f', roughness: 0.35, metalness: 0.7 }),
+      redBar: new THREE.MeshBasicMaterial({ color: '#ff243c' }),
+      blueBar: new THREE.MeshBasicMaterial({ color: '#247bff' }),
+      swatArmor: new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.45, metalness: 0.6 }),
+      heliBody: new THREE.MeshStandardMaterial({ color: '#18202c', roughness: 0.38, metalness: 0.55 }),
+      heliStripe: new THREE.MeshStandardMaterial({ color: '#e6ecf2', roughness: 0.4 }),
+      heliGlass: new THREE.MeshPhysicalMaterial({ color: '#0d1a26', roughness: 0.06, metalness: 0.25, clearcoat: 1.0, transparent: true, opacity: 0.72 }),
+      rotorMat: new THREE.MeshStandardMaterial({ color: '#111317', roughness: 0.5, metalness: 0.7 }),
+      beamMat: new THREE.MeshBasicMaterial({
+        color: '#d8eeff',
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    };
+
     this.carAsset = null;
+    this.heli = this._createPoliceHelicopter();
+    this.heli.root.visible = false;
+    this.scene.add(this.heli.root);
+
+    this._audioCtx = null;
+    this._heliOsc = null;
+    this._heliGain = null;
+    this._sirenOsc = null;
+    this._sirenGain = null;
+
     this._buildHUD();
   }
 
@@ -130,8 +172,152 @@ export class WantedSystem {
     this._refreshHUD();
   }
 
-  _createCruiserMesh() {
-    return instantiateCarAsset(this.carAsset, 4.5);
+  _createCruiserMesh(isSwat = false) {
+    const built = instantiateCarAsset(this.carAsset, isSwat ? 4.85 : 4.5, {
+      paintColor: isSwat ? '#141922' : '#101b2e',
+      isPolice: true,
+    });
+
+    // Roof police lightbar
+    const barGroup = new THREE.Group();
+    barGroup.position.set(0, 1.56, -0.05);
+    const housing = new THREE.Mesh(this._sharedGeos.barBase, this._sharedMats.barHousing);
+    const redHalf = new THREE.Mesh(this._sharedGeos.lampHalf, this._sharedMats.redBar);
+    redHalf.position.x = -0.32;
+    const blueHalf = new THREE.Mesh(this._sharedGeos.lampHalf, this._sharedMats.blueBar);
+    blueHalf.position.x = 0.32;
+    barGroup.add(housing, redHalf, blueHalf);
+    built.root.add(barGroup);
+
+    return built;
+  }
+
+  _createPoliceHelicopter() {
+    const root = new THREE.Group();
+    root.name = 'VCPDAttackHelicopter';
+
+    const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(0.95, 3.4, 6, 12), this._sharedMats.heliBody);
+    fuselage.rotation.x = Math.PI * 0.5;
+    fuselage.scale.set(1.0, 1.0, 1.15);
+    fuselage.castShadow = true;
+
+    const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.92, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), this._sharedMats.heliGlass);
+    canopy.position.set(0, 0.15, 1.25);
+    canopy.rotation.x = Math.PI * 0.32;
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.22, 2.2), this._sharedMats.heliStripe);
+    stripe.position.set(0, -0.05, 0);
+
+    const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.36, 4.6, 8), this._sharedMats.heliBody);
+    tailBoom.rotation.x = Math.PI * 0.5;
+    tailBoom.position.set(0, 0.25, -3.5);
+
+    const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.25, 0.65), this._sharedMats.heliBody);
+    tailFin.position.set(0, 0.72, -5.65);
+
+    // Skids
+    for (const sx of [-0.92, 0.92]) {
+      const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.6, 6), this._sharedMats.rotorMat);
+      skid.rotation.x = Math.PI * 0.5;
+      skid.position.set(sx, -1.18, 0.1);
+      root.add(skid);
+    }
+
+    // Main rotor
+    const mainRotor = new THREE.Group();
+    mainRotor.position.set(0, 1.38, 0);
+    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.05, 0.28), this._sharedMats.rotorMat);
+    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 9.6), this._sharedMats.rotorMat);
+    mainRotor.add(blade1, blade2);
+
+    // Tail rotor
+    const tailRotor = new THREE.Group();
+    tailRotor.position.set(0.22, 0.85, -5.75);
+    const tBlade1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.5, 0.14), this._sharedMats.rotorMat);
+    const tBlade2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 1.5), this._sharedMats.rotorMat);
+    tailRotor.add(tBlade1, tBlade2);
+
+    // Sweeping volumetric searchlight cone + spotlight
+    const searchPivot = new THREE.Group();
+    searchPivot.position.set(0, -0.82, 1.35);
+
+    const spotLight = new THREE.SpotLight('#e2f2ff', 85, 95, Math.PI / 7.5, 0.48, 1.2);
+    spotLight.position.set(0, 0, 0);
+    spotLight.target.position.set(0, -34, 0);
+
+    const beamMesh = new THREE.Mesh(this._sharedGeos.coneGeo, this._sharedMats.beamMat);
+    beamMesh.position.set(0, -21, 0);
+    searchPivot.add(spotLight, spotLight.target, beamMesh);
+
+    root.add(fuselage, canopy, stripe, tailBoom, tailFin, mainRotor, tailRotor, searchPivot);
+
+    return {
+      root,
+      mainRotor,
+      tailRotor,
+      searchPivot,
+      spotLight,
+      beamMesh,
+      orbitAngle: 0,
+      altitude: 34,
+    };
+  }
+
+  _ensurePursuitAudio() {
+    if (typeof window === 'undefined') return;
+    if (!this._audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) this._audioCtx = new Ctx();
+    }
+    const ctx = this._audioCtx;
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    if (!this._sirenOsc) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 680;
+      g.gain.value = 0.0;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1400;
+      osc.connect(lp).connect(g).connect(ctx.destination);
+      osc.start();
+      this._sirenOsc = osc;
+      this._sirenGain = g;
+    }
+
+    if (!this._heliOsc) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = 32;
+      g.gain.value = 0.0;
+      osc.connect(g).connect(ctx.destination);
+      osc.start();
+      this._heliOsc = osc;
+      this._heliGain = g;
+    }
+  }
+
+  _updatePursuitAudio(minDist) {
+    if (!this._audioCtx) return;
+    const now = this._audioCtx.currentTime;
+    if (this._sirenGain && this._sirenOsc) {
+      const proximity = this.stars > 0 ? Math.max(0, 1 - minDist / 110) : 0;
+      this._sirenGain.gain.setTargetAtTime(proximity * 0.032, now, 0.08);
+      const wail = 640 + Math.sin(this.flashPhase * 0.6) * 210;
+      this._sirenOsc.frequency.setTargetAtTime(wail, now, 0.04);
+    }
+    if (this._heliGain && this._heliOsc) {
+      const heliActive = this.stars >= 3 ? 1 : 0;
+      const thump = 28 + Math.sin(this.flashPhase * 3.8) * 9;
+      this._heliOsc.frequency.setTargetAtTime(thump, now, 0.03);
+      this._heliGain.gain.setTargetAtTime(heliActive * 0.045, now, 0.1);
+    }
   }
 
   _sampleFloorHeight(x, z) {
@@ -145,41 +331,83 @@ export class WantedSystem {
     return 0.0;
   }
 
+  registerGunfire(pos) {
+    if (this.stars === 0 && pos) {
+      this.setWantedLevel(1);
+    }
+  }
+
   setWantedLevel(level) {
     const clamped = Math.max(0, Math.min(5, Math.round(level)));
     this.stars = clamped;
     this.evadeTimer = 0;
     this.isEvading = false;
 
-    const targetCruisers = clamped === 0 ? 0 : clamped === 1 ? 1 : clamped === 2 ? 2 : 3;
+    if (clamped > 0) {
+      this._ensurePursuitAudio();
+    }
+
+    const targetCruisers = clamped === 0 ? 0 : clamped === 1 ? 1 : clamped === 2 ? 2 : clamped <= 4 ? 3 : 4;
 
     while (this.cruisers.length > targetCruisers) {
       const c = this.cruisers.pop();
       this.group.remove(c.root);
+      c.dispose?.();
     }
 
-    while (this.cruisers.length < targetCruisers) {
-      const sp = SPAWN_CORNERS[this.cruisers.length % SPAWN_CORNERS.length];
-      const mesh = this._createCruiserMesh();
-      const gy = this._sampleFloorHeight(sp.x, sp.z);
-      mesh.root.position.set(sp.x, gy, sp.z);
-      this._resolveCruiserCollisions(mesh.root.position);
-      mesh.root.position.y = this._sampleFloorHeight(mesh.root.position.x, mesh.root.position.z);
-      this.group.add(mesh.root);
-      this.cruisers.push({
-        ...mesh,
-        yaw: 0,
-        speed: 14,
-        lastX: mesh.root.position.x,
-        lastZ: mesh.root.position.z,
-        stuckTime: 0,
-        evadeBoost: 0,
-        evadeSign: this.cruisers.length % 2 === 0 ? 1 : -1,
-      });
+    if (this.carAsset) {
+      while (this.cruisers.length < targetCruisers) {
+        const isSwat = clamped >= 4 && this.cruisers.length >= 2;
+        const sp = SPAWN_CORNERS[this.cruisers.length % SPAWN_CORNERS.length];
+        const mesh = this._createCruiserMesh(isSwat);
+        const gy = this._sampleFloorHeight(sp.x, sp.z);
+        mesh.root.position.set(sp.x, gy, sp.z);
+        this._resolveCruiserCollisions(mesh.root.position);
+        mesh.root.position.y = this._sampleFloorHeight(mesh.root.position.x, mesh.root.position.z);
+        this.group.add(mesh.root);
+        this.cruisers.push({
+          ...mesh,
+          isSwat,
+          yaw: 0,
+          speed: 14,
+          lastX: mesh.root.position.x,
+          lastZ: mesh.root.position.z,
+          stuckTime: 0,
+          evadeBoost: 0,
+          evadeSign: this.cruisers.length % 2 === 0 ? 1 : -1,
+        });
+      }
+
+      // Roadblocks for 2★+ pursuits
+      const targetBlocks = clamped >= 2 ? Math.min(2, clamped - 1) : 0;
+      while (this.roadblocks.length > targetBlocks) {
+        const rb = this.roadblocks.pop();
+        this.group.remove(rb.root);
+        rb.dispose?.();
+      }
+      while (this.roadblocks.length < targetBlocks) {
+        const site = ROADBLOCK_SITES[this.roadblocks.length % ROADBLOCK_SITES.length];
+        const block = this._createCruiserMesh(clamped >= 4);
+        block.root.position.set(site.x, this._sampleFloorHeight(site.x, site.z), site.z);
+        block.root.rotation.y = site.yaw + Math.PI * 0.48;
+        this.group.add(block.root);
+        this.roadblocks.push(block);
+      }
+    }
+
+    // 3★–5★ VCPD Attack Helicopter
+    this.heli.root.visible = clamped >= 3;
+    if (clamped >= 3 && this.cruisers[0]) {
+      this.heli.root.position.set(
+        this.cruisers[0].root.position.x,
+        this.heli.altitude,
+        this.cruisers[0].root.position.z
+      );
     }
 
     if (clamped === 0) {
       this.sirenLight.intensity = 0;
+      this._updatePursuitAudio(999);
     }
     this._refreshHUD();
   }
@@ -218,8 +446,9 @@ export class WantedSystem {
       this.statusLabel.textContent = `EVADING (${left}S)`;
       this.statusLabel.style.color = '#d4b26a';
     } else {
+      const heliTag = this.stars >= 3 ? ' · CHOPPER' : '';
       this.statusLabel.style.display = 'block';
-      this.statusLabel.textContent = `VCPD PURSUIT · ${this.stars}★`;
+      this.statusLabel.textContent = `VCPD PURSUIT · ${this.stars}★${heliTag}`;
       this.statusLabel.style.color = '#eef0f4';
     }
   }
@@ -315,7 +544,10 @@ export class WantedSystem {
     if (boxObstacles) this.boxObstacles = boxObstacles;
     if (groundSampler) this.groundSampler = groundSampler;
 
-    if (this.stars === 0 || !playerPos) return;
+    if (this.stars === 0 || !playerPos) {
+      this._updatePursuitAudio(999);
+      return;
+    }
 
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this.flashPhase += safeDt * 11.0;
@@ -326,7 +558,7 @@ export class WantedSystem {
 
     let minDist = Infinity;
     let nearestCruiser = null;
-    const chaseSpeed = 14.5 + this.stars * 2.1;
+    const chaseSpeed = 14.5 + this.stars * 2.2;
 
     for (let i = 0; i < this.cruisers.length; i++) {
       const c = this.cruisers[i];
@@ -389,7 +621,6 @@ export class WantedSystem {
       c.root.position.z += Math.cos(c.yaw) * c.speed * safeDt;
       this._resolveCruiserCollisions(c.root.position);
 
-      // Avoid cruiser-to-cruiser overlap
       for (let j = i + 1; j < this.cruisers.length; j++) {
         const other = this.cruisers[j];
         const cx = c.root.position.x - other.root.position.x;
@@ -405,7 +636,6 @@ export class WantedSystem {
         }
       }
 
-      // Stuck recovery when wedged against corners
       if (distToPlayer > 10.5 && c.speed > 2.0) {
         const moved = Math.hypot(c.root.position.x - c.lastX, c.root.position.z - c.lastZ);
         if (moved < 0.5 * safeDt) {
@@ -436,6 +666,35 @@ export class WantedSystem {
       for (const w of c.wheels) w.rotation.x += spin;
     }
 
+    // 3★–5★ VCPD Attack Helicopter overhead orbit + volumetric sweeping searchlight
+    if (this.stars >= 3) {
+      this.heli.root.visible = true;
+      this.heli.orbitAngle += safeDt * (0.42 + this.stars * 0.05);
+      const orbitR = 26.0;
+      const hx = playerPos.x + Math.cos(this.heli.orbitAngle) * orbitR;
+      const hz = playerPos.z + Math.sin(this.heli.orbitAngle) * orbitR;
+      const hy = Math.max(28, playerPos.y + this.heli.altitude + Math.sin(this.flashPhase * 0.25) * 1.4);
+
+      this.heli.root.position.lerp(new THREE.Vector3(hx, hy, hz), Math.min(1, safeDt * 2.5));
+      const hDx = playerPos.x - this.heli.root.position.x;
+      const hDz = playerPos.z - this.heli.root.position.z;
+      this.heli.root.rotation.y = Math.atan2(hDx, hDz);
+      this.heli.root.rotation.x = 0.14;
+
+      // Spin main & tail rotors
+      this.heli.mainRotor.rotation.y += safeDt * 28.0;
+      this.heli.tailRotor.rotation.x += safeDt * 34.0;
+
+      // Lock volumetric searchlight onto Marcus with subtle tactical sweep
+      const sweepX = Math.sin(this.flashPhase * 0.35) * 2.2;
+      const sweepZ = Math.cos(this.flashPhase * 0.28) * 2.2;
+      const aimTarget = new THREE.Vector3(playerPos.x + sweepX, playerPos.y + 0.8, playerPos.z + sweepZ);
+      this.heli.searchPivot.lookAt(aimTarget);
+      this.heli.searchPivot.rotateX(Math.PI * 0.5);
+    } else {
+      this.heli.root.visible = false;
+    }
+
     if (nearestCruiser) {
       this.sirenLight.position.set(
         nearestCruiser.root.position.x,
@@ -446,10 +705,21 @@ export class WantedSystem {
       this.sirenLight.intensity = minDist < 90 ? 12 : 0;
     }
 
-    if (minDist > 78) {
+    this._updatePursuitAudio(minDist);
+
+    if (minDist > 78 && this.stars < 3) {
       this.isEvading = true;
       this.evadeTimer += safeDt;
       if (this.evadeTimer >= this.evadeRequired) {
+        const hadStars = this.stars;
+        this.setWantedLevel(0);
+        if (this.onEvaded) this.onEvaded(hadStars);
+        return;
+      }
+    } else if (minDist > 110 && this.stars >= 3) {
+      this.isEvading = true;
+      this.evadeTimer += safeDt;
+      if (this.evadeTimer >= this.evadeRequired + 4.0) {
         const hadStars = this.stars;
         this.setWantedLevel(0);
         if (this.onEvaded) this.onEvaded(hadStars);
@@ -471,13 +741,14 @@ export class WantedSystem {
   dispose() {
     for (const g of Object.values(this._sharedGeos)) g.dispose();
     for (const m of Object.values(this._sharedMats)) m.dispose();
+    for (const c of this.cruisers) c.dispose?.();
+    for (const rb of this.roadblocks) rb.dispose?.();
+    this._sirenOsc?.stop?.();
+    this._heliOsc?.stop?.();
+    this.scene.remove(this.heli.root);
     this.scene.remove(this.sirenLight);
     this.scene.remove(this.group);
     this.statusLabel?.remove();
     this.hud?.remove();
   }
-}
-
-function geoRotateYNeg90(geo) {
-  geo.rotateY(-Math.PI / 2);
 }

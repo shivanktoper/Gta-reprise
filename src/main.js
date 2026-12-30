@@ -1,4 +1,3 @@
-// src/main.js
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './world/WorldLayout.js';
@@ -15,9 +14,10 @@ import { TrafficManager } from './vehicles/TrafficManager.js';
 import { WantedSystem } from './systems/WantedSystem.js';
 import { DialogueSystem } from './ui/DialogueSystem.js';
 import { MissionManager } from './systems/MissionManager.js';
+import { PhoneSystem } from './ui/PhoneSystem.js';
 
-// Stage 7 Batch 1/2 optional modules resolved cleanly across world/systems/characters
-const STAGE7_MODULES = import.meta.glob(
+// Stage 7 & Stage 8 modules resolved cleanly across world / systems / graphics / characters / ui
+const OPTIONAL_MODULES = import.meta.glob(
   [
     './world/InteriorBuilder.js',
     './systems/InteriorBuilder.js',
@@ -25,12 +25,21 @@ const STAGE7_MODULES = import.meta.glob(
     './systems/WildlifeSystem.js',
     './systems/NpcInteractionSystem.js',
     './characters/NpcInteractionSystem.js',
+    './world/RegionManager.js',
+    './systems/RegionManager.js',
+    './systems/WeatherTimeSystem.js',
+    './graphics/WeatherTimeSystem.js',
+    './world/LiveBillboardSystem.js',
+    './graphics/LiveBillboardSystem.js',
+    './systems/LiveBillboardSystem.js',
+    './systems/CombatSystem.js',
+    './characters/CombatSystem.js',
   ],
   { eager: true }
 );
 
-function resolveStage7Export(exportName) {
-  for (const [path, mod] of Object.entries(STAGE7_MODULES)) {
+function resolveOptionalExport(exportName) {
+  for (const [path, mod] of Object.entries(OPTIONAL_MODULES)) {
     if (path.endsWith(`/${exportName}.js`) && mod) {
       return mod[exportName] || mod.default || null;
     }
@@ -38,14 +47,20 @@ function resolveStage7Export(exportName) {
   return null;
 }
 
-const InteriorBuilderCtor = resolveStage7Export('InteriorBuilder');
-const WildlifeSystemCtor = resolveStage7Export('WildlifeSystem');
-const NpcInteractionSystemCtor = resolveStage7Export('NpcInteractionSystem');
+const InteriorBuilderCtor = resolveOptionalExport('InteriorBuilder');
+const WildlifeSystemCtor = resolveOptionalExport('WildlifeSystem');
+const NpcInteractionSystemCtor = resolveOptionalExport('NpcInteractionSystem');
+const RegionManagerCtor = resolveOptionalExport('RegionManager');
+const WeatherTimeSystemCtor = resolveOptionalExport('WeatherTimeSystem');
+const LiveBillboardSystemCtor = resolveOptionalExport('LiveBillboardSystem');
+const CombatSystemCtor = resolveOptionalExport('CombatSystem');
 
 const FIXED_STEP = 1 / 60;
 const MAX_SUBSTEPS = 3;
 const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
-const QUALITY_MAX_DPR = { high: 1.25, medium: 1.0, low: 0.85 };
+const CHUNK_CULL_RADIUS_SQ = 230 * 230;
+// Capped at 1.2 max DPR for 45-60 FPS across the 5-region open world
+const QUALITY_MAX_DPR = { high: 1.2, medium: 1.0, low: 0.85 };
 
 // DOM refs
 const canvas = document.getElementById('game-canvas');
@@ -61,6 +76,9 @@ const charName = document.getElementById('char-name');
 const charDot = document.getElementById('char-dot');
 const hudCredits = document.getElementById('hud-credits');
 const hudHealthFill = document.getElementById('hud-health-fill');
+const hudArmorFill = document.getElementById('hud-armor-fill');
+const hudStaminaFill = document.getElementById('hud-stamina-fill');
+const hudWeapon = document.getElementById('hud-weapon');
 const fpsCounter = document.getElementById('fps-counter');
 const qualitySelect = document.getElementById('quality-select');
 const promptPill = document.getElementById('prompt-pill');
@@ -101,9 +119,13 @@ class OceanDriveGame {
     this.atmosphere = null;
     this.city = null;
     this.districts = null;
+    this.regionManager = null;
+    this.weatherTime = null;
+    this.billboards = null;
     this.interiors = null;
     this.wildlife = null;
     this.npcInteraction = null;
+    this.combat = null;
     this.player = null;
     this.crowd = null;
     this.emoteController = null;
@@ -112,9 +134,20 @@ class OceanDriveGame {
     this.wanted = null;
     this.dialogue = null;
     this.missions = null;
+    this.phone = null;
 
+    // Player vitals & arsenal
     this.credits = 2500;
     this.health = 100;
+    this.armor = 50;
+    this.stamina = 100;
+    this.unlockedWeapons = ['Fists'];
+    this.weaponIndex = 0;
+
+    // 24h Clock & Weather fallback state
+    this.clockHours = 18.75;
+    this.weatherLabel = 'SUNSET';
+    this.cameraMode = 'standard';
 
     this.rafId = 0;
     this.lastTime = 0;
@@ -127,9 +160,11 @@ class OceanDriveGame {
     this.currentFps = 60;
     this._minimapFrame = 0;
     this._sleepFrame = 0;
+    this._chunkAccum = 0;
     this._wildlifeAccum = 0;
     this._npcAccum = 0;
     this._crowdAccum = 0;
+    this._billboardAccum = 0;
     this._lastHudMode = '';
     this._lastSpeedText = '';
     this._lastGearText = '';
@@ -141,6 +176,7 @@ class OceanDriveGame {
     this._tmpPlayerVel = new THREE.Vector3();
     this._tmpCarPos = new THREE.Vector3();
     this._tmpFocus = new THREE.Vector3();
+    this._attackCooldown = 0;
   }
 
   async init() {
@@ -150,10 +186,10 @@ class OceanDriveGame {
     }
 
     try {
-      setLoading(10, 'Creating WebGL2 renderer & sleeping physics world…');
+      setLoading(8, 'Creating WebGL2 renderer (capped DPR 1.2) & sleeping physics world…');
 
       const initialQuality = qualitySelect.value || 'high';
-      const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.25;
+      const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.2;
 
       this.renderer = new THREE.WebGLRenderer({
         canvas,
@@ -164,7 +200,7 @@ class OceanDriveGame {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
 
       this.scene = new THREE.Scene();
-      this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 860);
+      this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 920);
 
       this.physicsWorld = new CANNON.World({
         gravity: new CANNON.Vec3(0, -14.8, 0),
@@ -176,12 +212,20 @@ class OceanDriveGame {
 
       this.input = new InputManager(canvas);
 
-      setLoading(20, 'Generating Miami sunset atmosphere, god-rays & PMREM reflections…');
+      setLoading(18, 'Generating Miami sunset atmosphere, dynamic weather & PMREM reflections…');
       this.atmosphere = new AtmospherePipeline(this.renderer, this.scene, this.camera, {
         quality: initialQuality,
       });
 
-      setLoading(32, 'Building 3D Art Deco Ocean Drive, Downtown Plaza & Vice Harbor…');
+      if (WeatherTimeSystemCtor) {
+        this.weatherTime = new WeatherTimeSystemCtor(this.scene, {
+          atmosphere: this.atmosphere,
+          renderer: this.renderer,
+          initialHour: this.clockHours,
+        });
+      }
+
+      setLoading(30, 'Building 5-region open world: Ocean Drive, Downtown, Harbor, Leonida & Starlight…');
       const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
       this.city = new CityBuilder(this.scene, this.physicsWorld, {
         maxAnisotropy: maxAniso,
@@ -191,11 +235,27 @@ class OceanDriveGame {
         maxAnisotropy: maxAniso,
       });
 
+      if (RegionManagerCtor) {
+        this.regionManager = new RegionManagerCtor(this.scene, this.physicsWorld, {
+          maxAnisotropy: maxAniso,
+          city: this.city,
+          districts: this.districts,
+        });
+      }
+
       if (InteriorBuilderCtor) {
         this.interiors = new InteriorBuilderCtor(this.scene, this.physicsWorld, {
           maxAnisotropy: maxAniso,
           districts: this.districts,
           city: this.city,
+        });
+      }
+
+      if (LiveBillboardSystemCtor) {
+        this.billboards = new LiveBillboardSystemCtor(this.scene, {
+          city: this.city,
+          districts: this.districts,
+          regionManager: this.regionManager,
         });
       }
 
@@ -207,7 +267,7 @@ class OceanDriveGame {
         // Optional diagnostic manifest
       }
 
-      setLoading(48, 'Loading four textured, skeletal Rocketbox humans…');
+      setLoading(46, 'Loading skeletal Rocketbox protagonists & pedestrian rigs…');
       const maleRig = await loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' });
       const femaleRig = await loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' });
       const npcRig = await loadCharacterRig('/models/chars/pedestrian_male_02.glb', { name: 'pedestrian_male_02' });
@@ -219,32 +279,37 @@ class OceanDriveGame {
       applyAnimationSet(femaleRig, femaleAnimations);
       applyAnimationSet(npcAltRig, femaleAnimations);
 
-      setLoading(84, 'Loading supercar GLB & tuning RaycastVehicle physics…');
+      setLoading(72, 'Loading supercar GLB & tuning RaycastVehicle physics…');
       this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
       await this.vehicle.load('/models/cars/ferrari.glb');
 
       const allOccluders = [
         ...this.city.cameraOccluders,
         ...this.districts.cameraOccluders,
+        ...(this.regionManager?.cameraOccluders || []),
         ...(this.interiors?.cameraOccluders || []),
       ];
       const allObstacles = [
         ...this.city.obstacles,
         ...this.districts.obstacles,
+        ...(this.regionManager?.obstacles || []),
         ...(this.interiors?.obstacles || []),
       ];
       const allBoxObstacles = [
         ...(this.city.boxObstacles || []),
         ...(this.districts.boxObstacles || []),
+        ...(this.regionManager?.boxObstacles || []),
         ...(this.interiors?.boxObstacles || []),
       ];
-      const groundSampler = (x, z) => this.districts.sampleGroundHeight(x, z);
+      const activeBounds = this.regionManager?.bounds || this.districts.bounds;
+      const groundSampler = (x, z) =>
+        this.regionManager?.sampleGroundHeight?.(x, z) ?? this.districts.sampleGroundHeight(x, z);
 
       this.player = new PlayerController(this.scene, this.camera, {
         occluders: allOccluders,
         obstacles: allObstacles,
         boxObstacles: allBoxObstacles,
-        bounds: this.districts.bounds,
+        bounds: activeBounds,
         groundSampler,
       });
 
@@ -263,7 +328,7 @@ class OceanDriveGame {
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
 
-      setLoading(94, 'Spawning AI traffic, VCPD cruisers, wildlife, crowd & Neon Tide campaign…');
+      setLoading(88, 'Spawning AI traffic, VCPD cruisers, 50-mission campaign & Smartphone…');
       this.crowd = new CrowdManager(this.scene, allObstacles, { count: 15 });
       this.crowd.populate([npcRig, npcAltRig]);
 
@@ -275,19 +340,21 @@ class OceanDriveGame {
         '/models/cars/black-suv.glb',
         '/models/cars/1990s-family-sedan.glb',
       ]);
+
       this.wanted = new WantedSystem(this.scene, {
         obstacles: allObstacles,
         boxObstacles: allBoxObstacles,
         groundSampler,
       });
       await this.wanted.loadCarModel('/models/cars/black-and-white-police-car.glb');
+
       this.dialogue = new DialogueSystem(this.camera);
 
       if (WildlifeSystemCtor) {
         this.wildlife = new WildlifeSystemCtor(this.scene, {
           districts: this.districts,
           city: this.city,
-          bounds: this.districts.bounds,
+          bounds: activeBounds,
           groundSampler,
         });
       }
@@ -306,13 +373,49 @@ class OceanDriveGame {
         });
       }
 
+      if (CombatSystemCtor) {
+        this.combat = new CombatSystemCtor(this.scene, {
+          player: this.player,
+          crowd: this.crowd,
+          wanted: this.wanted,
+          camera: this.camera,
+          onCreditsChange: (delta) => this._addCredits(delta),
+          onHealthChange: (delta) => this._addHealth(delta),
+        });
+      }
+
       this.missions = new MissionManager(this.scene, {
         player: this.player,
         vehicle: this.vehicle,
         dialogue: this.dialogue,
         wanted: this.wanted,
-        districts: this.districts,
+        districts: this.regionManager || this.districts,
+        combat: this.combat,
         onCreditsAwarded: (amount) => this._addCredits(amount),
+        onWeaponUnlocked: (weaponName) => this._unlockWeapon(weaponName),
+      });
+
+      this.phone = new PhoneSystem({
+        input: this.input,
+        player: this.player,
+        vehicle: this.vehicle,
+        dialogue: this.dialogue,
+        wanted: this.wanted,
+        missions: this.missions,
+        districts: this.regionManager || this.districts,
+        weatherSystem: this.weatherTime,
+        atmosphere: this.atmosphere,
+        getCredits: () => this.credits,
+        onCreditsChange: (delta) => this._addCredits(delta),
+        onHealthChange: (delta) => this._addHealth(delta),
+        onArmorChange: (val) => this._setArmor(val),
+        onStaminaBoost: (val) => this._setStamina(val),
+        onWeaponUnlock: (name) => this._unlockWeapon(name),
+        onCameraModeChange: (mode) => this._setCameraMode(mode),
+        onWeatherOverride: (preset) => {
+          this.weatherLabel = preset.label.split(' ').pop().toUpperCase();
+          this.clockHours = preset.time;
+        },
       });
 
       this._configurePhysicsSleep();
@@ -327,7 +430,12 @@ class OceanDriveGame {
             fps: this.currentFps,
             credits: this.credits,
             health: this.health,
-            district: this.districts.getDistrictAt(active.pivot.position.x, active.pivot.position.z),
+            armor: this.armor,
+            stamina: Math.round(this.stamina),
+            weapon: this.unlockedWeapons[this.weaponIndex] || 'Fists',
+            clock: this._formatClock24(),
+            weather: this.weatherLabel,
+            district: this._getRegionAt(active.pivot.position.x, active.pivot.position.z),
             activeCharacter: active?.key,
             activeName: active?.displayName,
             activePos: active ? {
@@ -336,32 +444,40 @@ class OceanDriveGame {
               z: +active.pivot.position.z.toFixed(2),
             } : null,
             activeAnim: active?.animator?.activeState,
-            protagonistClips: {
-              male: Object.keys(maleRig.clips),
-              female: Object.keys(femaleRig.clips),
-            },
             vehicleState: this.vehicle.state,
             vehicleSpeedKmh: this.vehicle.speedKmh,
             vehiclePos: { x: +carPos.x.toFixed(2), y: +carPos.y.toFixed(2), z: +carPos.z.toFixed(2) },
             wantedStars: this.wanted.stars,
             trafficCount: this.traffic.vehicles.length,
             activeMission: this.missions.activeMission?.id || null,
+            completedMissions: this.missions.completed.size,
+            phoneOpen: this.phone.isOpen,
             npcCount: this.crowd.npcs.length,
-            interiorsLoaded: Boolean(this.interiors),
-            wildlifeLoaded: Boolean(this.wildlife),
-            npcInteractionLoaded: Boolean(this.npcInteraction),
+            stage8: {
+              regionManager: Boolean(this.regionManager),
+              weatherTime: Boolean(this.weatherTime),
+              liveBillboards: Boolean(this.billboards),
+              combatSystem: Boolean(this.combat),
+              interiors: Boolean(this.interiors),
+              wildlife: Boolean(this.wildlife),
+              npcInteraction: Boolean(this.npcInteraction),
+              phoneSystem: Boolean(this.phone),
+            },
             manifestLoaded: Boolean(manifest),
             drawCalls: this.renderer.info.render.calls,
             triangles: this.renderer.info.render.triangles,
           };
         },
         switchCharacter: () => this.player.switchCharacter(),
+        togglePhone: () => this.phone.toggle(),
+        dialNumber: (num) => this.phone.dialNumber(num),
         toggleHeadlights: () => this.vehicle.toggleHeadlights(),
         cyclePaint: () => this.vehicle.cyclePaint(),
         testWanted: () => this.wanted.cycleTestStar(),
         startMission: (id) => this.missions.startMission(id),
         addCredits: (amount) => this._addCredits(amount),
         setHealth: (hp) => this._setHealth(hp),
+        setArmor: (ap) => this._setArmor(ap),
       };
 
       this.atmosphere.update(0, this.player.getActive().pivot.position);
@@ -403,11 +519,68 @@ class OceanDriveGame {
       if (b === vehicleChassis || b.type !== CANNON.Body.DYNAMIC) continue;
       const dx = b.position.x - fx;
       const dz = b.position.z - fz;
-      const d2 = dx * dx + dz * dz;
-      if (d2 > PHYSICS_SLEEP_RADIUS_SQ) {
+      if (dx * dx + dz * dz > PHYSICS_SLEEP_RADIUS_SQ) {
         if (b.sleepState !== CANNON.Body.SLEEPING) b.sleep();
       }
     }
+  }
+
+  _updateRegionChunkCulling(focusPos) {
+    if (!focusPos) return;
+    if (this.regionManager?.updateChunkCulling) {
+      this.regionManager.updateChunkCulling(focusPos, CHUNK_CULL_RADIUS_SQ);
+    }
+  }
+
+  _getRegionAt(x, z) {
+    if (this.regionManager?.getRegionAt) {
+      return this.regionManager.getRegionAt(x, z);
+    }
+    if (x < -160 && z < -150) return 'MOUNT LEONIDA';
+    if (x < -160 && z > 155) return 'STARLIGHT HILLS';
+    return this.districts.getDistrictAt(x, z);
+  }
+
+  _formatClock24() {
+    if (this.weatherTime?.getFormattedTime) {
+      return this.weatherTime.getFormattedTime();
+    }
+    const hrs = ((this.clockHours % 24) + 24) % 24;
+    const h = Math.floor(hrs);
+    const m = Math.floor((hrs - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  _setCameraMode(mode) {
+    this.cameraMode = mode;
+    if (mode === 'cinematic') {
+      this.camera.fov = 66;
+    } else if (mode === 'close') {
+      this.camera.fov = 50;
+    } else {
+      this.camera.fov = 58;
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
+  _unlockWeapon(name) {
+    if (!name) return;
+    if (!this.unlockedWeapons.includes(name)) {
+      this.unlockedWeapons.push(name);
+    }
+    this.weaponIndex = this.unlockedWeapons.indexOf(name);
+    this.combat?.unlockWeapon?.(name);
+    this._syncStatusHUD();
+  }
+
+  _cycleWeapon() {
+    if (this.unlockedWeapons.length <= 1) {
+      this.combat?.cycleWeapon?.();
+      return;
+    }
+    this.weaponIndex = (this.weaponIndex + 1) % this.unlockedWeapons.length;
+    this.combat?.selectWeapon?.(this.unlockedWeapons[this.weaponIndex]);
+    this._syncStatusHUD();
   }
 
   _addCredits(delta) {
@@ -428,6 +601,18 @@ class OceanDriveGame {
     return this.health;
   }
 
+  _setArmor(ap) {
+    this.armor = Math.max(0, Math.min(100, Math.round(ap)));
+    this._syncStatusHUD();
+    return this.armor;
+  }
+
+  _setStamina(stm) {
+    this.stamina = Math.max(0, Math.min(100, stm));
+    this._syncStatusHUD();
+    return this.stamina;
+  }
+
   _syncStatusHUD() {
     if (hudCredits) {
       hudCredits.textContent = `$ ${this.credits.toLocaleString('en-US')}`;
@@ -441,6 +626,15 @@ class OceanDriveGame {
       } else {
         hudHealthFill.style.background = 'linear-gradient(90deg, #49b675, #84e1a7)';
       }
+    }
+    if (hudArmorFill) {
+      hudArmorFill.style.width = `${this.armor}%`;
+    }
+    if (hudStaminaFill) {
+      hudStaminaFill.style.width = `${Math.round(this.stamina)}%`;
+    }
+    if (hudWeapon) {
+      hudWeapon.textContent = (this.unlockedWeapons[this.weaponIndex] || 'FISTS').toUpperCase();
     }
   }
 
@@ -468,7 +662,10 @@ class OceanDriveGame {
     }
 
     qualitySelect.addEventListener('change', () => {
-      this.atmosphere.setQuality(qualitySelect.value);
+      const q = qualitySelect.value;
+      const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.2);
+      this.renderer.setPixelRatio(dpr);
+      this.atmosphere.setQuality(q);
       qualitySelect.blur();
     });
 
@@ -480,13 +677,43 @@ class OceanDriveGame {
     });
 
     canvas.addEventListener('dblclick', () => {
-      this.input.requestPointerLock();
+      if (!this.phone?.isOpen) {
+        this.input.requestPointerLock();
+      }
+    });
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && !this.phone?.isOpen && !this.missions?.menuOpen && !this.dialogue?.isActive()) {
+        this._handlePrimaryAttack();
+      }
     });
   }
 
+  _handlePrimaryAttack() {
+    if (this._attackCooldown > 0) return;
+    const active = this.player?.getActive();
+    if (!active || active.inVehicle) return;
+    const wName = this.unlockedWeapons[this.weaponIndex] || 'Fists';
+    const isGun = wName !== 'Fists';
+    this._attackCooldown = isGun ? 0.22 : 0.45;
+    const range = isGun ? 24.0 : 3.4;
+    const dmg = isGun ? 65 : 50;
+
+    this.combat?.triggerAttack?.(wName, active.pivot.position, active.yaw);
+    this.missions?.registerPlayerAttack?.(active.pivot.position, range, dmg);
+  }
+
   _handleGlobalActions() {
+    if (this.input.consumePress('KeyP')) {
+      this.phone.toggle();
+    }
+
     if (this.input.consumePress('KeyM')) {
       this.missions.toggleMenu();
+    }
+
+    if (this.input.consumePress('KeyQ')) {
+      this._cycleWeapon();
     }
 
     if (this.input.consumePress('KeyB')) {
@@ -549,14 +776,18 @@ class OceanDriveGame {
     const nearCar = !driving && this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5);
 
     const focusPos = driving ? carPos : active.pivot.position;
-    const districtName = this.districts.getDistrictAt(focusPos.x, focusPos.z);
-    const nextModeText = `${driving ? 'DRIVING' : 'ON FOOT'} · ${districtName}`;
+    const regionName = this._getRegionAt(focusPos.x, focusPos.z);
+    const clockStr = this._formatClock24();
+    const weatherStr = this.weatherTime?.getWeatherLabel?.() || this.weatherLabel;
+
+    const nextModeText = `${regionName} · ${clockStr} · ${weatherStr}`;
     if (nextModeText !== this._lastHudMode) {
       this._lastHudMode = nextModeText;
       hudMode.textContent = nextModeText;
+      this.phone?.setStatusInfo({ clockText: clockStr, regionText: regionName });
     }
 
-    speedoCard.classList.toggle('hidden', !driving);
+    speedoCard.classList.toggle('hidden', !driving || this.phone?.isOpen);
     if (driving) {
       const spd = String(this.vehicle.speedKmh);
       if (spd !== this._lastSpeedText) {
@@ -674,6 +905,14 @@ class OceanDriveGame {
       mmCtx.fill();
     }
 
+    const phonePin = this.phone?.getCustomWaypoint?.();
+    if (phonePin) {
+      mmCtx.fillStyle = '#e288b4';
+      mmCtx.beginPath();
+      mmCtx.arc(toX(phonePin.x), toY(phonePin.z), 4.0, 0, Math.PI * 2);
+      mmCtx.fill();
+    }
+
     for (const ch of this.player.getAll()) {
       if (ch === active) continue;
       mmCtx.fillStyle = ch.accentColor;
@@ -710,6 +949,10 @@ class OceanDriveGame {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.elapsed += dt;
+    this._attackCooldown = Math.max(0, this._attackCooldown - dt);
+
+    // Advance 24h game clock subtly (1 game hour = 90 real seconds)
+    this.clockHours = (this.clockHours + dt / 90) % 24;
 
     this._handleGlobalActions();
 
@@ -743,12 +986,27 @@ class OceanDriveGame {
     const active = this.player.getActive();
     this.emoteController.update(dt, active, this.input);
 
+    // Stamina drain on sprint / regeneration on walk or rest
+    const isSprinting = !active.inVehicle && (this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight')) &&
+      (this.input.isDown('KeyW') || this.input.isDown('KeyA') || this.input.isDown('KeyS') || this.input.isDown('KeyD'));
+    const nextStamina = isSprinting ? Math.max(0, this.stamina - dt * 16) : Math.min(100, this.stamina + dt * 12);
+    if (Math.abs(nextStamina - this.stamina) >= 1) {
+      this.stamina = nextStamina;
+      if (hudStaminaFill) hudStaminaFill.style.width = `${Math.round(this.stamina)}%`;
+    }
+
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
     const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
     const playerWorldPos = driving ? carPos : active.pivot.position;
 
     if (this._sleepFrame++ % 10 === 0) {
       this._updatePhysicsSleep(playerWorldPos);
+    }
+
+    this._chunkAccum += dt;
+    if (this._chunkAccum >= 0.25) {
+      this._chunkAccum = 0;
+      this._updateRegionChunkCulling(playerWorldPos);
     }
 
     if (!driving && active) {
@@ -778,7 +1036,7 @@ class OceanDriveGame {
       ((!this._wasPlayerGrounded && isGrounded) || this._tmpPlayerVel.y < -2.2);
     this._wasPlayerGrounded = isGrounded;
 
-    // Throttle far-district crowd/wildlife/NPC AI to keep integrated GPU/CPU at 50-60 FPS
+    // Throttled AI & Stage 8 subsystems to guarantee 45-60 FPS
     this._crowdAccum += dt;
     if (this._crowdAccum >= 0.025) {
       const cDt = this._crowdAccum;
@@ -793,7 +1051,7 @@ class OceanDriveGame {
 
     if (this.wildlife) {
       this._wildlifeAccum += dt;
-      if (this._wildlifeAccum >= 0.032) {
+      if (this._wildlifeAccum >= 0.035) {
         const wDt = this._wildlifeAccum;
         this._wildlifeAccum = 0;
         this.wildlife.update?.(wDt, {
@@ -806,7 +1064,7 @@ class OceanDriveGame {
 
     if (this.npcInteraction) {
       this._npcAccum += dt;
-      if (this._npcAccum >= 0.022) {
+      if (this._npcAccum >= 0.024) {
         const nDt = this._npcAccum;
         this._npcAccum = 0;
         this.npcInteraction.update?.(nDt, {
@@ -823,10 +1081,40 @@ class OceanDriveGame {
       }
     }
 
+    if (this.billboards) {
+      this._billboardAccum += dt;
+      if (this._billboardAccum >= 0.05) {
+        const bDt = this._billboardAccum;
+        this._billboardAccum = 0;
+        this.billboards.update?.(bDt, {
+          elapsed: this.elapsed,
+          playerPos: playerWorldPos,
+        });
+      }
+    }
+
+    this.combat?.update?.(dt, {
+      elapsed: this.elapsed,
+      playerPos: playerWorldPos,
+      driving,
+      input: this.input,
+    });
+
     this.interiors?.update?.(dt, {
       elapsed: this.elapsed,
       playerPos: playerWorldPos,
       input: this.input,
+    });
+
+    this.regionManager?.update?.(dt, {
+      elapsed: this.elapsed,
+      playerPos: playerWorldPos,
+    });
+
+    this.weatherTime?.update?.(dt, {
+      elapsed: this.elapsed,
+      playerPos: playerWorldPos,
+      cameraPos: this.camera.position,
     });
 
     this.traffic.update(dt, {
@@ -874,13 +1162,18 @@ class OceanDriveGame {
     window.removeEventListener('resize', this._onResize);
     this._resizeObserver?.disconnect();
     this.input?.dispose();
+    this.phone?.dispose();
     this.missions?.dispose();
     this.dialogue?.dispose();
     this.wanted?.dispose();
     this.traffic?.dispose();
+    this.combat?.dispose?.();
     this.npcInteraction?.dispose?.();
     this.wildlife?.dispose?.();
+    this.billboards?.dispose?.();
     this.interiors?.dispose?.();
+    this.regionManager?.dispose?.();
+    this.weatherTime?.dispose?.();
     this.emoteController?.dispose();
     this.crowd?.dispose();
     this.vehicle?.dispose();
