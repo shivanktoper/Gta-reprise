@@ -24,9 +24,10 @@ function mulberry32(seed) {
 
 /**
  * Builds the 250 m x 250 m Ocean Drive Miami slice:
- * wet 4-lane asphalt, terrazzo sidewalks, crosswalks, 10 Art Deco neon hotels,
+ * wet 4-lane asphalt, terrazzo sidewalks, crosswalks, 8 Art Deco neon hotels,
  * coastal park, teak boardwalk, beach + lifeguard tower, animated Atlantic ocean,
- * swaying palm trees (vertex shader), streetlamps, bollards, café awnings, and physics colliders.
+ * swaying palm trees (vertex + crown wind sway & subsurface sheen), streetlamps,
+ * bollards, café awnings, and physics colliders.
  */
 export class CityBuilder {
   constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
@@ -42,8 +43,11 @@ export class CityBuilder {
     this.obstacles = []; // { x, z, radius } for pedestrian/exit avoidance
     this.neonMaterials = [];
     this.palmShaderUniforms = [];
+    this.palmCrowns = [];
     this.waterNormalMap = null;
+    this.waterNormalMap2 = null;
     this.waterMesh = null;
+    this.foamMesh = null;
     this.streetLights = [];
     this.trafficSignals = [];
     this.crosswalkPhase = 0;
@@ -71,16 +75,15 @@ export class CityBuilder {
 
   _buildRoadAndGround() {
     // 1. Main 4-lane Ocean Drive wet asphalt (250m playable + horizon aprons)
-    const roadMat = new THREE.MeshPhysicalMaterial({
+    // Base roughness MUST be 1.0 so the roughnessMap drives dry aggregate (0.90) vs mirror puddles (0.03)
+    const roadMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex.map,
       roughnessMap: this.asphaltTex.roughnessMap,
       normalMap: this.asphaltTex.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.95, 0.95),
       roughness: 1.0,
       metalness: 0.08,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.22,
-      envMapIntensity: 1.35,
+      envMapIntensity: 1.55,
     });
 
     const roadGeo = new THREE.PlaneGeometry(WORLD.roadWidth, WORLD.size);
@@ -95,11 +98,23 @@ export class CityBuilder {
     const apronTexMap = this.asphaltTex.map.clone();
     apronTexMap.repeat.set(1, 10);
     apronTexMap.needsUpdate = true;
+
+    const apronRoughMap = this.asphaltTex.roughnessMap.clone();
+    apronRoughMap.repeat.set(1, 10);
+    apronRoughMap.needsUpdate = true;
+
+    const apronNormMap = this.asphaltTex.normalMap.clone();
+    apronNormMap.repeat.set(1, 10);
+    apronNormMap.needsUpdate = true;
+
     const apronMat = new THREE.MeshStandardMaterial({
       map: apronTexMap,
-      roughness: 0.42,
+      roughnessMap: apronRoughMap,
+      normalMap: apronNormMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 1.0,
       metalness: 0.08,
-      envMapIntensity: 1.1,
+      envMapIntensity: 1.35,
     });
     for (const dir of [-1, 1]) {
       const apron = new THREE.Mesh(new THREE.PlaneGeometry(WORLD.roadWidth, 220), apronMat);
@@ -112,11 +127,11 @@ export class CityBuilder {
     // 2. Side streets extending west between Art Deco hotel blocks
     const sideRoadMat = new THREE.MeshStandardMaterial({
       color: '#2c2f36',
-      roughness: 0.48,
-      metalness: 0.05,
+      roughness: 0.56,
+      metalness: 0.06,
       normalMap: this.asphaltTex.normalMap,
-      normalScale: new THREE.Vector2(0.5, 0.5),
-      envMapIntensity: 1.0,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 1.1,
     });
     for (const sz of WORLD.sideStreetsZ) {
       const alley = new THREE.Mesh(
@@ -137,7 +152,7 @@ export class CityBuilder {
       normalScale: new THREE.Vector2(0.55, 0.55),
       roughness: 0.85,
       metalness: 0.04,
-      envMapIntensity: 0.85,
+      envMapIntensity: 0.9,
     });
 
     const swWidth = WORLD.eastSidewalkOuterX - WORLD.eastSidewalkInnerX; // 7.3 m
@@ -266,6 +281,7 @@ export class CityBuilder {
     ];
 
     const awningColors = ['#ff5a8a', '#2ec4b6', '#ff9f43', '#48dbfb', '#c56cf0'];
+    const glowTints = ['#ffdfb8', '#ffd2a8', '#ffe4c8', '#ffd6dd', '#ffe8bc'];
     const rand = mulberry32(2026);
 
     hotelDefs.forEach((cfg, idx) => {
@@ -287,15 +303,19 @@ export class CityBuilder {
         metalness: 0.04,
       });
 
-      const facadeMat = new THREE.MeshStandardMaterial({
+      // Reflective Art Deco glass facade catching sunset sky & neon reflections
+      const facadeMat = new THREE.MeshPhysicalMaterial({
         map: windowTex.map,
         emissiveMap: windowTex.emissiveMap,
-        emissive: new THREE.Color('#ffeed8'),
-        emissiveIntensity: 0.78,
+        emissive: new THREE.Color(glowTints[idx % glowTints.length]),
+        emissiveIntensity: 0.74 + (idx % 3) * 0.1 + rand() * 0.14,
         roughnessMap: windowTex.roughnessMap,
-        roughness: 0.65,
-        metalness: 0.18,
-        envMapIntensity: 1.25,
+        roughness: 0.06,
+        metalness: 0.15,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.07,
+        reflectivity: 0.95,
+        envMapIntensity: 1.65,
       });
 
       const trimMat = new THREE.MeshStandardMaterial({
@@ -478,13 +498,18 @@ export class CityBuilder {
     const rand = mulberry32(777);
     const towerPalettes = ['#3e3a54', '#4d3f5e', '#323e56', '#563c59'];
     const winTex = createFacadeWindowTextures({ cols: 8, rows: 14, frameColor: '#3a344c', seed: 99 });
-    const skylineMat = new THREE.MeshStandardMaterial({
+    const skylineMat = new THREE.MeshPhysicalMaterial({
       map: winTex.map,
       emissiveMap: winTex.emissiveMap,
       emissive: new THREE.Color('#ffd6b0'),
-      emissiveIntensity: 0.7,
-      roughness: 0.45,
-      metalness: 0.35,
+      emissiveIntensity: 0.72,
+      roughnessMap: winTex.roughnessMap,
+      roughness: 0.08,
+      metalness: 0.25,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.1,
+      reflectivity: 0.9,
+      envMapIntensity: 1.4,
     });
 
     for (let i = 0; i < 16; i++) {
@@ -656,20 +681,50 @@ export class CityBuilder {
     tower.add(stairs);
     this.group.add(tower);
 
-    // Animated Atlantic Ocean stretching to horizon
-    const oceanGeo = new THREE.PlaneGeometry(460, 600, 1, 1);
+    // Animated Atlantic Ocean stretching to horizon with turquoise-to-indigo depth tinting
+    const oceanGeo = new THREE.PlaneGeometry(460, 600, 24, 1);
     oceanGeo.rotateX(-Math.PI / 2);
+    const oPos = oceanGeo.attributes.position;
+    const oColors = new Float32Array(oPos.count * 3);
+    const shallowTint = new THREE.Color('#188496');
+    const midTint = new THREE.Color('#0f4e74');
+    const deepTint = new THREE.Color('#091d42');
+    const tmpTint = new THREE.Color();
+
+    for (let i = 0; i < oPos.count; i++) {
+      const t = THREE.MathUtils.clamp((oPos.getX(i) + 230) / 460, 0, 1);
+      if (t < 0.18) {
+        tmpTint.copy(shallowTint).lerp(midTint, t / 0.18);
+      } else {
+        tmpTint.copy(midTint).lerp(deepTint, Math.pow((t - 0.18) / 0.82, 0.75));
+      }
+      oColors[i * 3] = tmpTint.r;
+      oColors[i * 3 + 1] = tmpTint.g;
+      oColors[i * 3 + 2] = tmpTint.b;
+    }
+    oceanGeo.setAttribute('color', new THREE.BufferAttribute(oColors, 3));
+
+    // Dual intersecting wave normal layers for sunset glitter and Fresnel sparkle
+    this.waterNormalMap2 = this.waterNormalMap.clone();
+    this.waterNormalMap2.repeat.set(18, 34);
+    this.waterNormalMap2.needsUpdate = true;
+
     const oceanMat = new THREE.MeshPhysicalMaterial({
-      color: '#114d6e',
-      roughness: 0.14,
-      metalness: 0.18,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
+      color: '#ffffff',
+      vertexColors: true,
+      roughness: 0.08,
+      metalness: 0.14,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.05,
+      clearcoatNormalMap: this.waterNormalMap2,
+      clearcoatNormalScale: new THREE.Vector2(0.45, 0.45),
+      reflectivity: 0.95,
+      ior: 1.333,
       normalMap: this.waterNormalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      envMapIntensity: 1.85,
+      normalScale: new THREE.Vector2(0.68, 0.68),
+      envMapIntensity: 2.15,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
     });
     this.waterMesh = new THREE.Mesh(oceanGeo, oceanMat);
     this.waterMesh.position.set(WORLD.waterlineX + 225, -0.22, 0);
@@ -678,23 +733,23 @@ export class CityBuilder {
 
     // Gentle white surf foam strip at the shoreline
     const foamMat = new THREE.MeshBasicMaterial({
-      color: '#f2e8eb',
+      color: '#f5e6e8',
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.46,
     });
-    const foam = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 480), foamMat);
-    foam.rotation.x = -Math.PI / 2;
-    foam.position.set(WORLD.waterlineX - 3.2, -0.17, 0);
-    this.group.add(foam);
+    this.foamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 480), foamMat);
+    this.foamMesh.rotation.x = -Math.PI / 2;
+    this.foamMesh.position.set(WORLD.waterlineX - 3.2, -0.17, 0);
+    this.group.add(this.foamMesh);
   }
 
   /**
-   * Builds curved Miami Royal Palm trees with vertex-shader wind sway on arched fronds!
+   * Builds curved Miami Royal Palm trees with vertex-shader & crown wind sway on arched fronds
+   * and warm subsurface-style backlight sheen against the golden-hour sun!
    */
   _buildPalmTrees() {
     const rand = mulberry32(4242);
 
-    // Trunk material with gentle wind sway near the top
     const trunkMat = new THREE.MeshStandardMaterial({
       color: '#7a6354',
       roughness: 0.9,
@@ -703,10 +758,13 @@ export class CityBuilder {
 
     // Shared feathered frond geometry (curved arching diamond-ribbed palm leaf)
     const frondGeo = this._createPalmFrondGeometry();
-    const frondMat = new THREE.MeshStandardMaterial({
+    const frondMat = new THREE.MeshPhysicalMaterial({
       color: '#2e6f3e',
-      roughness: 0.62,
-      metalness: 0.04,
+      roughness: 0.56,
+      metalness: 0.02,
+      sheen: 0.35,
+      sheenRoughness: 0.45,
+      sheenColor: new THREE.Color(0x88cc44),
       side: THREE.DoubleSide,
     });
 
@@ -829,6 +887,10 @@ export class CityBuilder {
       }
 
       tree.add(crown);
+      this.palmCrowns.push({
+        crown,
+        phase: p.x * 0.31 + p.z * 0.23,
+      });
       this.group.add(tree);
 
       // Register small trunk obstacle for NPCs & physics
@@ -965,15 +1027,30 @@ export class CityBuilder {
   }
 
   update(dt, elapsed) {
-    // Wind-swaying palm frond uniform
+    // Wind-swaying palm frond shader uniform
     for (const u of this.palmShaderUniforms) {
       u.value = elapsed;
     }
 
-    // Gentle Atlantic ocean wave scrolling
+    // Gentle palm crown group wind sway
+    for (let i = 0; i < this.palmCrowns.length; i++) {
+      const c = this.palmCrowns[i];
+      c.crown.rotation.z = Math.sin(elapsed * 1.1 + c.phase) * 0.028;
+      c.crown.rotation.x = Math.cos(elapsed * 0.85 + c.phase * 1.3) * 0.022;
+    }
+
+    // Dual-layer animated Atlantic ocean wave scrolling for sunset glitter
     if (this.waterNormalMap) {
-      this.waterNormalMap.offset.x = (elapsed * 0.025) % 1;
-      this.waterNormalMap.offset.y = (elapsed * 0.015) % 1;
+      this.waterNormalMap.offset.x = (elapsed * 0.028) % 1;
+      this.waterNormalMap.offset.y = (elapsed * 0.016) % 1;
+    }
+    if (this.waterNormalMap2) {
+      this.waterNormalMap2.offset.x = (-elapsed * 0.021) % 1;
+      this.waterNormalMap2.offset.y = (elapsed * 0.031) % 1;
+    }
+    if (this.foamMesh) {
+      this.foamMesh.position.x = WORLD.waterlineX - 3.2 + Math.sin(elapsed * 1.15) * 0.65;
+      this.foamMesh.material.opacity = 0.42 + Math.sin(elapsed * 1.15) * 0.08;
     }
 
     // Subtle neon pulse on hero signs
@@ -1005,4 +1082,3 @@ export class CityBuilder {
     this.scene.remove(this.group);
   }
 }
-
