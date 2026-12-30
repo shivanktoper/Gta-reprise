@@ -65,6 +65,11 @@ export class WorldPhysicsFoley {
     this._dropletMesh = null;
     this._dropletCursor = 0;
 
+    // Shared transform helper must exist before the instance pools are initialized.
+    this._tmpDummy = new THREE.Object3D();
+    this._tmpVec = new THREE.Vector3();
+    this._tmpQuat = new THREE.Quaternion();
+
     // Player foley edge-detection state
     this._wasInWater = false;
     this._prevPlayerPos = new THREE.Vector3();
@@ -81,10 +86,6 @@ export class WorldPhysicsFoley {
     this._initDustBurstPool(96);
     this._initWaterRipplePool(28);
     this._initDropletSplashPool(72);
-
-    this._tmpDummy = new THREE.Object3D();
-    this._tmpVec = new THREE.Vector3();
-    this._tmpQuat = new THREE.Quaternion();
   }
 
   _bindAudioUnlock() {
