@@ -89,6 +89,10 @@ class OceanDriveGame {
     this.currentFps = 60;
     this._minimapFrame = 0;
 
+    this._wasPlayerGrounded = true;
+    this._prevPlayerPos = new THREE.Vector3();
+    this._hasPrevPlayerPos = false;
+    this._tmpPlayerVel = new THREE.Vector3();
     this._tmpCarPos = new THREE.Vector3();
     this._tmpFocus = new THREE.Vector3();
   }
@@ -102,13 +106,15 @@ class OceanDriveGame {
     try {
       setLoading(10, 'Creating WebGL2 renderer & physics world…');
 
+      const initialQuality = qualitySelect.value || 'high';
+      const maxDpr = initialQuality === 'high' ? 1.5 : initialQuality === 'medium' ? 1.2 : 1.0;
+
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: true,
         powerPreference: 'high-performance',
       });
-      // Cap pixelRatio at 1.5 for crisp visuals + steady 50-60 FPS on integrated GPUs
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
       this.renderer.setSize(window.innerWidth, window.innerHeight);
 
       this.scene = new THREE.Scene();
@@ -126,7 +132,7 @@ class OceanDriveGame {
 
       setLoading(20, 'Generating Miami sunset atmosphere & PMREM reflections…');
       this.atmosphere = new AtmospherePipeline(this.renderer, this.scene, this.camera, {
-        quality: qualitySelect.value || 'high',
+        quality: initialQuality,
       });
 
       setLoading(32, 'Building 3D Art Deco Ocean Drive, Downtown Plaza & Vice Harbor…');
@@ -175,13 +181,14 @@ class OceanDriveGame {
       const allOccluders = [...this.city.cameraOccluders, ...this.districts.cameraOccluders];
       const allObstacles = [...this.city.obstacles, ...this.districts.obstacles];
       const allBoxObstacles = [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])];
+      const groundSampler = (x, z) => this.districts.sampleGroundHeight(x, z);
 
       this.player = new PlayerController(this.scene, this.camera, {
         occluders: allOccluders,
         obstacles: allObstacles,
         boxObstacles: allBoxObstacles,
         bounds: this.districts.bounds,
-        groundSampler: (x, z) => this.districts.sampleGroundHeight(x, z),
+        groundSampler,
       });
 
       this.player.registerProtagonist('male', maleRig, {
@@ -208,6 +215,7 @@ class OceanDriveGame {
       this.wanted = new WantedSystem(this.scene, {
         obstacles: allObstacles,
         boxObstacles: allBoxObstacles,
+        groundSampler,
       });
       this.dialogue = new DialogueSystem(this.camera);
       this.missions = new MissionManager(this.scene, {
@@ -341,6 +349,7 @@ class OceanDriveGame {
       this.emoteController.cancel();
       const next = this.player.switchCharacter();
       this.missions.onCharacterSwitch(next);
+      this._hasPrevPlayerPos = false;
     }
 
     if (this.input.consumePress('KeyF')) {
@@ -357,6 +366,7 @@ class OceanDriveGame {
           res.driver.pivot.visible = true;
           res.driver.inVehicle = false;
           res.driver.vel.set(0, 0, 0);
+          this._hasPrevPlayerPos = false;
         }
       }
     }
@@ -511,7 +521,6 @@ class OceanDriveGame {
 
     this._handleGlobalActions();
 
-    // Suppress Space handbrake whenever dialogue is open (including non-camera-locked lines)
     const dialogueWasOpen = this.dialogue.isActive();
     this.dialogue.update(dt, this.input);
     const suppressHandbrake = dialogueWasOpen || this.dialogue.isActive();
@@ -537,7 +546,6 @@ class OceanDriveGame {
     this.vehicle.syncVisuals();
 
     this.player.update(dt, this.input, this.vehicle);
-    // Keep driver's seated cockpit pose & steering-wheel grip synced after AnimationMixer updates
     this.vehicle.syncDriverPose?.();
 
     const active = this.player.getActive();
@@ -546,6 +554,34 @@ class OceanDriveGame {
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
     const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
     const playerWorldPos = driving ? carPos : active.pivot.position;
+
+    // Derive player velocity & jump-into-water state for WorldPhysicsFoley
+    if (!driving && active) {
+      if (this._hasPrevPlayerPos) {
+        this._tmpPlayerVel.copy(active.pivot.position).sub(this._prevPlayerPos).divideScalar(dt);
+      } else {
+        this._tmpPlayerVel.copy(active.vel || this._tmpPlayerVel.set(0, 0, 0));
+      }
+      if (active.vel) {
+        this._tmpPlayerVel.y = active.vel.y;
+      }
+      this._prevPlayerPos.copy(active.pivot.position);
+      this._hasPrevPlayerPos = true;
+    } else {
+      this._tmpPlayerVel.set(0, 0, 0);
+      this._hasPrevPlayerPos = false;
+    }
+
+    const isGrounded = active?.grounded !== undefined ? active.grounded : true;
+    const waterDepth =
+      !driving && active
+        ? this.city.getWaterDepthAt(active.pivot.position.x, active.pivot.position.z)
+        : 0;
+    const justLandedInWater =
+      !driving &&
+      waterDepth > 0.02 &&
+      ((!this._wasPlayerGrounded && isGrounded) || this._tmpPlayerVel.y < -2.2);
+    this._wasPlayerGrounded = isGrounded;
 
     this.crowd.update(dt, {
       crosswalkGreen: this.city.crosswalkGreen,
@@ -565,7 +601,14 @@ class OceanDriveGame {
     });
 
     this.missions.update(dt, this.input);
-    this.city.update(dt, this.elapsed);
+
+    this.city.update(dt, this.elapsed, {
+      playerPos: active?.pivot?.position || null,
+      playerVel: this._tmpPlayerVel,
+      inVehicle: driving,
+      carPos,
+      justLandedInWater,
+    });
     this.districts.update(dt, this.elapsed);
 
     this._tmpFocus.copy(playerWorldPos);

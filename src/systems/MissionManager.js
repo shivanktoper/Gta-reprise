@@ -11,7 +11,7 @@ const CAMPAIGN_MISSIONS = [
     id: 2,
     title: '2. Midnight Express',
     district: 'DOWNTOWN PLAZA',
-    summary: 'Beat the 75s clock & deliver the ledger to the Neon Plaza fountain.',
+    summary: 'Beat the 75s clock & deliver the ledger to the Downtown Plaza fountain square.',
   },
   {
     id: 3,
@@ -29,9 +29,10 @@ const CAMPAIGN_MISSIONS = [
 
 /**
  * 4-Mission "Neon Tide" Story Campaign Manager:
- * - Visible Pier 2 glowing beacon at y = 1.5 with generous 6m trigger radius
+ * - Visible Pier 2 glowing beacon at y = 1.5m with generous 6m trigger radius
+ * - Mission 2 beacon aligned directly onto the grounded Downtown Plaza fountain square
+ *   at (-170, 0.16, 0) with a 6.0m completion radius clear of the stone basin
  * - Mission 2 timeout fail banner + [R] Retry state
- * - Compact single-line top-center objective bar that never touches left/right HUD
  */
 export class MissionManager {
   constructor(scene, { player, vehicle, dialogue, wanted, districts } = {}) {
@@ -61,7 +62,7 @@ export class MissionManager {
     const ringGeo = new THREE.RingGeometry(1.75, 2.55, 32);
     ringGeo.rotateX(-Math.PI / 2);
     this.ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#d4b26a').multiplyScalar(1.45),
+      color: new THREE.Color('#d4b26a').multiplyScalar(1.16),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.92,
@@ -71,19 +72,18 @@ export class MissionManager {
     this.ringMesh = new THREE.Mesh(ringGeo, this.ringMat);
     this.ringMesh.position.y = 0.08;
 
-    // Prominent glowing floating beacon marker at y = 1.5m above pier/ground
     this.coreMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#3cf2ff').multiplyScalar(1.5),
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.18),
       transparent: true,
       opacity: 0.95,
     });
     this.coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), this.coreMat);
-    this.coreMesh.position.y = 1.08; // 0.42 pier + 1.08 = 1.50m world Y
+    this.coreMesh.position.y = 1.08;
 
     this.haloMesh = new THREE.Mesh(
       new THREE.TorusGeometry(0.95, 0.07, 8, 28),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color('#d4b26a').multiplyScalar(1.4),
+        color: new THREE.Color('#d4b26a').multiplyScalar(1.16),
         transparent: true,
         opacity: 0.85,
       })
@@ -92,17 +92,17 @@ export class MissionManager {
 
     const beamGeo = new THREE.CylinderGeometry(1.0, 1.5, 26, 20, 1, true);
     this.beamMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#3cf2ff').multiplyScalar(1.15),
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.05),
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.22,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     this.beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
     this.beamMesh.position.y = 13;
 
-    this.beaconLight = new THREE.PointLight('#3cf2ff', 14, 22, 1.5);
+    this.beaconLight = new THREE.PointLight('#3cf2ff', 12, 20, 1.5);
     this.beaconLight.position.y = 1.8;
 
     this.beacon.add(this.ringMesh, this.coreMesh, this.haloMesh, this.beamMesh, this.beaconLight);
@@ -110,7 +110,6 @@ export class MissionManager {
   }
 
   _buildUI() {
-    // Bind to index.html's compact top-center objective bar if present
     const dockedBar = document.getElementById('mission-objective-bar');
     if (dockedBar) {
       this.dockedBar = true;
@@ -333,12 +332,13 @@ export class MissionManager {
         ]);
       }
     } else if (id === 2) {
+      // Grounded directly on Downtown Plaza fountain arrival court (-170, 0.16, 0) clear of the 8.45m stone plinth
       this.activeMission = {
         id: 2,
         step: 0,
         timer: 75,
-        waypoint: new THREE.Vector3(-158, 0.16, 0),
-        radius: 6.5,
+        waypoint: new THREE.Vector3(-170, 0.16, 0),
+        radius: 6.0,
         tag: 'M2',
         label: 'REACH DOWNTOWN PLAZA FOUNTAIN',
       };
@@ -346,7 +346,7 @@ export class MissionManager {
         this.dialogue.startSequence([
           {
             speaker: 'LUCIA',
-            text: "We've got 75 seconds before the Plaza buyers walk! Floor it west through North Neon Ave!",
+            text: "We've got 75 seconds before the Plaza buyers walk! Floor it west to the Downtown Plaza fountain square!",
           },
         ]);
       }
@@ -378,8 +378,8 @@ export class MissionManager {
         id: 4,
         step: 0,
         timer: null,
-        waypoint: new THREE.Vector3(-182, 0.16, 14),
-        radius: 5.5,
+        waypoint: new THREE.Vector3(-182, 0.16, 15.5),
+        radius: 6.0,
         tag: 'M4',
         label: 'BREACH PLAZA VAULT AS MARCUS',
       };

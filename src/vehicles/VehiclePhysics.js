@@ -1,3 +1,4 @@
+// src/vehicles/VehiclePhysics.js
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -16,7 +17,6 @@ const PAINT_PALETTE = [
   { name: 'Obsidian Pearl', color: '#1b2029' },
 ];
 
-// HDR emissive levels: values well above 1.0 are what a bloom pass picks up
 const LAMP = {
   headOn: 6.0,
   headOff: 0.1,
@@ -30,7 +30,6 @@ const SUSPENSION_STIFFNESS = 42;
 const SUSPENSION_REST_LENGTH = 0.34;
 const GRAVITY_ACCEL = 14.8;
 
-/** Dual-layer paint: flaked metallic base under a smooth clearcoat. Needs no UVs. */
 function createPaintMaterial(name, color) {
   const paint = new THREE.MeshPhysicalMaterial({
     name,
@@ -90,9 +89,6 @@ function createPaintMaterial(name, color) {
   return paint;
 }
 
-/**
- * Brushed alloy rim: concentric machining rings around the axle.
- */
 function createBrushedAlloyMaterial(name, mesh) {
   const geometry = mesh.geometry;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
@@ -152,8 +148,9 @@ function createBrushedAlloyMaterial(name, mesh) {
 }
 
 /**
- * Drivable supercar backed by supercar.glb and a Cannon-es RaycastVehicle.
- * Forward axis matches the GLB's local -Z orientation.
+ * Drivable convertible supercar backed by supercar.glb and Cannon-es RaycastVehicle.
+ * Accelerates cleanly through Gears 1->5 up to 140+ KM/H with Space handbrake drifting,
+ * symmetric front/rear wheel arch alignment, and deep cockpit driver seating.
  */
 export class VehiclePhysics {
   constructor(scene, physicsWorld) {
@@ -172,23 +169,20 @@ export class VehiclePhysics {
     this.headlightsOn = true;
     this.paintIndex = 0;
 
-    // Cannon-es raycast vehicle
     this.chassisBody = null;
     this.vehicle = null;
     this.wheelVisualMeshes = [];
 
-    // Driving state machine: 'on_foot' | 'entering' | 'driving' | 'exiting'
     this.state = 'on_foot';
     this.driver = null;
     this._driverBoneMap = null;
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
 
-    // Cockpit anchor in `this.root` local space (auto-calibrated from steeringWheelNode)
-    this.seatLocalPos = new THREE.Vector3(-0.37, -0.36, 0.28);
+    // Cockpit anchor in `this.root` local space (-0.38m lower & slightly forward inside bucket seat)
+    this.seatLocalPos = new THREE.Vector3(-0.37, -0.74, 0.16);
     this.steeringCenterLocal = new THREE.Vector3(-0.37, 0.22, -0.35);
 
-    // Control smoothing
     this.currentSteer = 0;
     this.speedKmh = 0;
     this.isBraking = false;
@@ -296,14 +290,15 @@ export class VehiclePhysics {
     this.wheelNodes = wheelNames.map((n) => this.carModel.getObjectByName(n)).filter(Boolean);
     this.steeringWheelNode = this.carModel.getObjectByName('steering_wheel');
 
-    // Measure exact wheel arch centers & visual radii in carModel local space before reparenting
+    // Measure wheel arch centers & radii, then enforce symmetric left/right X & front/rear Z
     this.carModel.updateMatrixWorld(true);
-    const localWheelCoords = [];
+    const rawCoords = [];
     const wheelRadii = [];
     const box = new THREE.Box3();
     const boxCenter = new THREE.Vector3();
     const boxSize = new THREE.Vector3();
     const worldScale = new THREE.Vector3();
+    const worldQuat = new THREE.Quaternion();
 
     for (let i = 0; i < this.wheelNodes.length; i++) {
       const wn = this.wheelNodes[i];
@@ -311,26 +306,29 @@ export class VehiclePhysics {
       box.getCenter(boxCenter);
       box.getSize(boxSize);
 
-      // Preserve true carModel-relative arch position & center any geometry offset inside pivot
       const archLocal = this.carModel.worldToLocal(boxCenter.clone());
-      localWheelCoords.push(archLocal);
+      rawCoords.push(archLocal);
       wheelRadii.push(Math.max(0.28, boxSize.y * 0.5));
 
       const axleWorld = wn.getWorldPosition(new THREE.Vector3());
       const geoOffset = axleWorld.sub(boxCenter);
       wn.getWorldScale(worldScale);
+      wn.getWorldQuaternion(worldQuat);
 
       const wheelPivot = new THREE.Group();
       wheelPivot.name = `Pivot_${wn.name}`;
       wn.parent.remove(wn);
       wn.position.copy(geoOffset);
       wn.scale.copy(worldScale);
+      wn.quaternion.copy(worldQuat);
       wheelPivot.add(wn);
       this.scene.add(wheelPivot);
       this.wheelVisualMeshes.push(wheelPivot);
     }
 
-    // Calibrate convertible cockpit seat & steering grip points from the real GLB steering_wheel
+    // Symmetrize wheel X/Y/Z so rear wheels align symmetrically with front wheels inside the arches
+    const symmetricCoords = this._symmetrizeWheelCoords(rawCoords);
+
     this.carModel.position.y = CAR_MODEL_Y_OFFSET;
     this.root.add(this.carModel);
     this.root.updateMatrixWorld(true);
@@ -340,14 +338,15 @@ export class VehiclePhysics {
       const swCenterWorld = swBox.getCenter(new THREE.Vector3());
       this.root.worldToLocal(swCenterWorld);
       this.steeringCenterLocal.copy(swCenterWorld);
+      // Lowered by -0.38m (from -0.62 to -1.00) and shifted slightly forward (from +0.56 to +0.44)
+      // so driver sits deep inside the leather bucket seat below the windshield header
       this.seatLocalPos.set(
         swCenterWorld.x,
-        swCenterWorld.y - 0.62,
-        swCenterWorld.z + 0.56
+        swCenterWorld.y - 1.00,
+        swCenterWorld.z + 0.44
       );
     }
 
-    // Working SpotLight headlights mounted at front of the supercar (-Z forward)
     for (const hx of [-0.68, 0.68]) {
       const spot = new THREE.SpotLight('#eef4ff', 42, 65, Math.PI / 4.2, 0.52, 1.4);
       spot.position.set(hx, 0.62, -2.05);
@@ -363,23 +362,49 @@ export class VehiclePhysics {
 
     this.scene.add(this.root);
 
-    this._initPhysics(localWheelCoords, wheelRadii);
+    this._initPhysics(symmetricCoords, wheelRadii);
     this.ready = true;
     return this;
+  }
+
+  _symmetrizeWheelCoords(rawCoords) {
+    const fallback = [
+      new THREE.Vector3(-0.835, 0.36, -1.155),
+      new THREE.Vector3(0.835, 0.36, -1.155),
+      new THREE.Vector3(-0.835, 0.36, 1.495),
+      new THREE.Vector3(0.835, 0.36, 1.495),
+    ];
+    if (rawCoords.length < 4) return fallback;
+
+    // Use front half-track symmetrically for both front and rear wheels so track & arches match cleanly
+    const frontHalfTrack = (Math.abs(rawCoords[0].x) + Math.abs(rawCoords[1].x)) * 0.5;
+    const frontY = (rawCoords[0].y + rawCoords[1].y) * 0.5;
+    const rearY = (rawCoords[2].y + rawCoords[3].y) * 0.5;
+    const frontZ = (rawCoords[0].z + rawCoords[1].z) * 0.5;
+    const rearZ = (rawCoords[2].z + rawCoords[3].z) * 0.5;
+
+    return [
+      new THREE.Vector3(-frontHalfTrack, frontY, frontZ),
+      new THREE.Vector3(frontHalfTrack, frontY, frontZ),
+      new THREE.Vector3(-frontHalfTrack, rearY, rearZ),
+      new THREE.Vector3(frontHalfTrack, rearY, rearZ),
+    ];
   }
 
   _initPhysics(wheelOffsets, wheelRadii) {
     const sp = WORLD.spawns.supercar;
 
-    const chassisShape = new CANNON.Box(new CANNON.Vec3(0.95, 0.42, 2.15));
+    // High-clearance chassis shape (bottom at +0.02 in chassis space) so it never scrapes road/curbs
+    const chassisShape = new CANNON.Box(new CANNON.Vec3(0.92, 0.32, 2.08));
     this.chassisBody = new CANNON.Body({
       mass: 1480,
       material: new CANNON.Material('chassis'),
-      linearDamping: 0.035,
-      angularDamping: 0.28,
+      linearDamping: 0.008,
+      angularDamping: 0.12,
+      allowSleep: false,
     });
-    this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.14, 0.08));
-    this.chassisBody.position.set(sp.x, sp.y + 0.15, sp.z);
+    this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.34, 0.06));
+    this.chassisBody.position.set(sp.x, Math.max(0.55, sp.y + 0.55), sp.z);
     this.chassisBody.quaternion.setFromEuler(0, sp.yaw, 0);
 
     this.vehicle = new CANNON.RaycastVehicle({
@@ -389,24 +414,14 @@ export class VehiclePhysics {
       indexForwardAxis: 2,
     });
 
-    // Equilibrium suspension sag = gravity / (4 * stiffness) so tires sit flush inside arches
     const eqCompression = GRAVITY_ACCEL / (4 * SUSPENSION_STIFFNESS);
     const eqLength = SUSPENSION_REST_LENGTH - eqCompression;
 
-    const fallbackCoords = [
-      new THREE.Vector3(-0.84, 0.36, -1.155),
-      new THREE.Vector3(0.83, 0.36, -1.154),
-      new THREE.Vector3(-0.82, 0.36, 1.495),
-      new THREE.Vector3(0.82, 0.36, 1.496),
-    ];
-
     for (let i = 0; i < 4; i++) {
       const isFront = i < 2;
-      const wc = wheelOffsets[i] || fallbackCoords[i];
+      const wc = wheelOffsets[i];
       const radius = wheelRadii[i] || 0.358;
 
-      // Tuck rear track slightly inward so wider rear tires sit flush inside rear fenders
-      const archX = isFront ? wc.x : wc.x * 0.965;
       const archY = wc.y + CAR_MODEL_Y_OFFSET;
       const connectionY = archY + eqLength;
 
@@ -415,16 +430,16 @@ export class VehiclePhysics {
         directionLocal: new CANNON.Vec3(0, -1, 0),
         suspensionStiffness: SUSPENSION_STIFFNESS,
         suspensionRestLength: SUSPENSION_REST_LENGTH,
-        frictionSlip: 3.35,
-        dampingRelaxation: 2.9,
-        dampingCompression: 4.6,
-        maxSuspensionForce: 100000,
-        rollInfluence: 0.08,
+        frictionSlip: isFront ? 4.4 : 3.9,
+        dampingRelaxation: 2.3,
+        dampingCompression: 3.8,
+        maxSuspensionForce: 120000,
+        rollInfluence: 0.06,
         axleLocal: new CANNON.Vec3(1, 0, 0),
         maxSuspensionTravel: 0.24,
         customSlidingRotationalSpeed: -30,
         useCustomSlidingRotationalSpeed: true,
-        chassisConnectionPointLocal: new CANNON.Vec3(archX, connectionY, wc.z),
+        chassisConnectionPointLocal: new CANNON.Vec3(wc.x, connectionY, wc.z),
         isFrontWheel: isFront,
       });
     }
@@ -523,9 +538,6 @@ export class VehiclePhysics {
     return { driver: exitingDriver, exitPos };
   }
 
-  /**
-   * Rig-agnostic world-space bone aiming helper: points `bone -> childBone` along `targetWorldDir`.
-   */
   _aimBoneToward(bone, childBone, targetWorldDir, blend = 1.0) {
     if (!bone || !childBone) return;
     bone.updateMatrixWorld(true);
@@ -562,10 +574,6 @@ export class VehiclePhysics {
     bone.updateMatrixWorld(true);
   }
 
-  /**
-   * Keeps the driver visibly seated in the open Ferrari cockpit with legs in the footwell
-   * and hands gripping the steering wheel rim as it turns.
-   */
   syncDriverPose() {
     if (!this.driver || !this.driver.pivot) return;
     if (this.state !== 'driving' && this.state !== 'entering') return;
@@ -573,7 +581,6 @@ export class VehiclePhysics {
     const pivot = this.driver.pivot;
     pivot.visible = true;
 
-    // Position hips at the calibrated cockpit seat & face forward (-Z in car space, +Z in character space)
     const seatWorld = this._tmpVec.copy(this.seatLocalPos);
     this.root.localToWorld(seatWorld);
     pivot.position.copy(seatWorld);
@@ -585,13 +592,11 @@ export class VehiclePhysics {
     const bm = this._driverBoneMap;
     if (!bm) return;
 
-    // Reset to rest pose before applying cockpit IK so animations never drift cumulatively
     restoreRigPose(pivot);
     pivot.updateMatrixWorld(true);
 
-    // Subtle lower-hip seat sink inside pivot so shoulders/head clear windshield cleanly
     if (bm.hips) {
-      bm.hips.position.y -= 0.16 / Math.max(0.01, pivot.children[0]?.scale?.y || 1);
+      bm.hips.position.y -= 0.14 / Math.max(0.01, pivot.children[0]?.scale?.y || 1);
       bm.hips.updateMatrixWorld(true);
     }
 
@@ -600,11 +605,10 @@ export class VehiclePhysics {
     const carRight = new THREE.Vector3(1, 0, 0).applyQuaternion(carQuat).normalize();
     const carUp = new THREE.Vector3(0, 1, 0).applyQuaternion(carQuat).normalize();
 
-    // Slightly recline torso into bucket seat and keep head upright
     this._aimBoneToward(
       bm.spine,
       bm.spine1 || bm.spine2 || bm.neck,
-      carUp.clone().multiplyScalar(0.95).addScaledVector(carForward, -0.24)
+      carUp.clone().multiplyScalar(0.95).addScaledVector(carForward, -0.22)
     );
     this._aimBoneToward(
       bm.neck || bm.head,
@@ -612,41 +616,38 @@ export class VehiclePhysics {
       carUp.clone().multiplyScalar(0.98).addScaledVector(carForward, 0.12)
     );
 
-    // Thighs & shins into cockpit footwell
     this._aimBoneToward(
       bm.leftUpperLeg,
       bm.leftLowerLeg,
-      carForward.clone().multiplyScalar(0.92).addScaledVector(carUp, 0.28).addScaledVector(carRight, -0.14)
+      carForward.clone().multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, -0.14)
     );
     this._aimBoneToward(
       bm.rightUpperLeg,
       bm.rightLowerLeg,
-      carForward.clone().multiplyScalar(0.92).addScaledVector(carUp, 0.28).addScaledVector(carRight, 0.14)
+      carForward.clone().multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, 0.14)
     );
     this._aimBoneToward(
       bm.leftLowerLeg,
       bm.leftFoot,
-      carForward.clone().multiplyScalar(0.45).addScaledVector(carUp, -0.89)
+      carForward.clone().multiplyScalar(0.48).addScaledVector(carUp, -0.88)
     );
     this._aimBoneToward(
       bm.rightLowerLeg,
       bm.rightFoot,
-      carForward.clone().multiplyScalar(0.45).addScaledVector(carUp, -0.89)
+      carForward.clone().multiplyScalar(0.48).addScaledVector(carUp, -0.88)
     );
 
-    // Upper arms toward natural cockpit elbows
     this._aimBoneToward(
       bm.leftUpperArm,
       bm.leftLowerArm,
-      carForward.clone().multiplyScalar(0.68).addScaledVector(carUp, -0.62).addScaledVector(carRight, -0.34)
+      carForward.clone().multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, -0.32)
     );
     this._aimBoneToward(
       bm.rightUpperArm,
       bm.rightLowerArm,
-      carForward.clone().multiplyScalar(0.68).addScaledVector(carUp, -0.62).addScaledVector(carRight, 0.34)
+      carForward.clone().multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, 0.32)
     );
 
-    // Aim forearms directly at the left & right steering wheel rim grip points (turning with wheel)
     const wheelAngle = this.currentSteer * 2.4;
     const rimRadius = 0.175;
     const swCenterWorld = this.steeringCenterLocal.clone();
@@ -706,26 +707,36 @@ export class VehiclePhysics {
       return;
     }
 
+    this.chassisBody.wakeUp();
+
     const { forward, right } = input.getMoveAxes();
     const handbrake = input.isDown('Space');
 
     const forwardVec = this.getForward(this._tmpVec);
     const vel = this.chassisBody.velocity;
     const forwardSpeed = vel.x * forwardVec.x + vel.z * forwardVec.z;
-    this.speedKmh = Math.round(Math.abs(forwardSpeed) * 3.6);
+    this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
 
     // Frame-rate-independent exponential steering smoothing
-    const maxSteer = THREE.MathUtils.lerp(0.56, 0.28, Math.min(1, Math.abs(forwardSpeed) / 36));
+    const maxSteer = THREE.MathUtils.lerp(0.58, 0.26, Math.min(1, Math.abs(forwardSpeed) / 38));
     const targetSteer = -right * maxSteer;
-    const steerAlpha = 1 - Math.exp(-8.5 * safeDt);
+    const steerAlpha = 1 - Math.exp(-9.0 * safeDt);
     this.currentSteer = THREE.MathUtils.lerp(this.currentSteer, targetSteer, steerAlpha);
 
     this.vehicle.setSteeringValue(this.currentSteer, 0);
     this.vehicle.setSteeringValue(this.currentSteer, 1);
 
-    // Frame-rate-independent torque curve (Cannon-es integrates force over fixed substeps)
-    const maxEngineForce = 7800;
-    const maxReverseForce = 3500;
+    // Responsive handbrake drift: drop rear lateral friction on Space
+    if (this.vehicle.wheelInfos[2] && this.vehicle.wheelInfos[3]) {
+      const rearGrip = handbrake ? 1.45 : 3.9;
+      this.vehicle.wheelInfos[2].frictionSlip = rearGrip;
+      this.vehicle.wheelInfos[3].frictionSlip = rearGrip;
+    }
+
+    // Decoupled continuous torque curve accelerating smoothly through Gears 1->5 up to 145+ KM/H
+    const maxEngineForce = 12800;
+    const maxReverseForce = 4800;
+    const topSpeedMs = 45.0; // ~162 KM/H peak
     let engineForce = 0;
     let brakeForce = 0;
 
@@ -733,45 +744,53 @@ export class VehiclePhysics {
     this.isReversing = false;
 
     if (handbrake) {
-      brakeForce = 115;
+      brakeForce = 24;
       this.isBraking = true;
     } else if (forward > 0) {
       if (forwardSpeed < -1.2) {
-        brakeForce = 90;
+        brakeForce = 110;
         this.isBraking = true;
-      } else {
-        const speedRatio = Math.min(0.62, Math.abs(forwardSpeed) / 58);
+      } else if (forwardSpeed < topSpeedMs) {
+        const speedRatio = Math.min(0.72, Math.max(0, forwardSpeed) / (topSpeedMs * 1.15));
         engineForce = -maxEngineForce * (1 - speedRatio);
       }
     } else if (forward < 0) {
       if (forwardSpeed > 1.2) {
-        brakeForce = 95;
+        brakeForce = 115;
         this.isBraking = true;
-      } else {
+      } else if (forwardSpeed > -18.0) {
         engineForce = maxReverseForce;
         this.isReversing = true;
       }
     } else {
-      brakeForce = 3.8;
+      brakeForce = 1.4;
     }
 
-    // AWD with rear bias
-    this.vehicle.applyEngineForce(engineForce * 0.36, 0);
-    this.vehicle.applyEngineForce(engineForce * 0.36, 1);
-    this.vehicle.applyEngineForce(engineForce * 0.74, 2);
-    this.vehicle.applyEngineForce(engineForce * 0.74, 3);
+    // AWD with rear sports bias
+    this.vehicle.applyEngineForce(engineForce * 0.35, 0);
+    this.vehicle.applyEngineForce(engineForce * 0.35, 1);
+    this.vehicle.applyEngineForce(engineForce * 0.78, 2);
+    this.vehicle.applyEngineForce(engineForce * 0.78, 3);
 
     this.vehicle.setBrake(brakeForce, 0);
     this.vehicle.setBrake(brakeForce, 1);
-    this.vehicle.setBrake(handbrake ? 145 : brakeForce, 2);
-    this.vehicle.setBrake(handbrake ? 145 : brakeForce, 3);
+    this.vehicle.setBrake(handbrake ? 130 : brakeForce, 2);
+    this.vehicle.setBrake(handbrake ? 130 : brakeForce, 3);
+
+    // Subtle high-speed downforce keeps the chassis planted above 100 KM/H
+    if (Math.abs(forwardSpeed) > 12) {
+      this.chassisBody.applyForce(
+        new CANNON.Vec3(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0),
+        this.chassisBody.position
+      );
+    }
 
     if (this.isReversing) {
       this.gear = 'R';
     } else if (this.speedKmh < 3) {
       this.gear = 'N';
     } else {
-      this.gear = String(Math.min(7, Math.max(1, Math.ceil(this.speedKmh / 28))));
+      this.gear = String(Math.min(5, Math.max(1, Math.ceil(this.speedKmh / 29))));
     }
 
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.root.quaternion);

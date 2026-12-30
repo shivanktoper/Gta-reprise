@@ -1,5 +1,10 @@
+// src/characters/EmoteController.js
 import * as THREE from 'three';
-import { buildSemanticBoneMap, restoreRigPose } from './AutoRigLoader.js';
+import {
+  buildSemanticBoneMap,
+  restoreRigPose,
+  applyPlayerNpcSeparation,
+} from './AutoRigLoader.js';
 
 export const EMOTE_LIST = [
   { id: 'vice_wave', key: '1', label: 'Vice Wave', icon: '👋', color: '#d4b26a', duration: 3.2 },
@@ -10,7 +15,8 @@ export const EMOTE_LIST = [
   { id: 'curb_chill', key: '6', label: 'Curb Chill', icon: '😎', color: '#d4b26a', duration: 6.5 },
 ];
 
-const UPPER_BODY_BONE_KEYS = [
+const UPPER_AND_GROOVE_BONE_KEYS = [
+  'hips',
   'spine',
   'spine1',
   'spine2',
@@ -24,12 +30,17 @@ const UPPER_BODY_BONE_KEYS = [
   'rightUpperArm',
   'rightLowerArm',
   'rightHand',
+  'leftUpperLeg',
+  'leftLowerLeg',
+  'rightUpperLeg',
+  'rightLowerLeg',
 ];
 
 /**
- * Controls the B-key Radial Emote Wheel (1-6), procedural bone emote poses layered over
- * skeletal idle/dance clips, properly scaled Mixamo phone prop, reactive NPC wave-backs,
- * and clean upper-body bone reset on character switch (Tab) or emote completion.
+ * Controls the B-key Radial Emote Wheel (1-6) with zero-lag CSS opacity toggling,
+ * rig-agnostic forward character-space bone aiming (no backward-twisted shoulders or T-poses),
+ * subtle matte dark smartphone prop for Check Phone, reactive NPC Vice Wave responses (8m),
+ * and clean upper-body bone reset on character switch (Tab) or completion.
  */
 export class EmoteController {
   constructor(scene, crowdManager) {
@@ -44,10 +55,23 @@ export class EmoteController {
     this._prevCharacter = null;
 
     this.npcWavers = new Map();
-    this._tmpEuler = new THREE.Euler();
-    this._tmpQuat = new THREE.Quaternion();
-    this._tmpVec = new THREE.Vector3();
     this._phoneProp = this._createPhoneProp();
+
+    // Scratch vectors/quaternions for zero-GC per-frame bone aiming
+    this._vF = new THREE.Vector3();
+    this._vR = new THREE.Vector3();
+    this._vU = new THREE.Vector3();
+    this._vPosA = new THREE.Vector3();
+    this._vPosB = new THREE.Vector3();
+    this._vDirCur = new THREE.Vector3();
+    this._vDirDst = new THREE.Vector3();
+    this._vTarget = new THREE.Vector3();
+    this._vScale = new THREE.Vector3();
+    this._qDelta = new THREE.Quaternion();
+    this._qCurW = new THREE.Quaternion();
+    this._qParentW = new THREE.Quaternion();
+    this._qTargetL = new THREE.Quaternion();
+    this._mLook = new THREE.Matrix4();
 
     this._buildUI();
   }
@@ -55,46 +79,64 @@ export class EmoteController {
   _createPhoneProp() {
     const grp = new THREE.Group();
     grp.name = 'EmotePhoneProp';
+
+    // Compact matte dark smartphone (0.08m x 0.16m x 0.011m) with subtle dark screen (emissive 0.15)
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.075, 0.14, 0.012),
-      new THREE.MeshStandardMaterial({ color: '#14161e', roughness: 0.25, metalness: 0.7 })
+      new THREE.BoxGeometry(0.08, 0.16, 0.011),
+      new THREE.MeshStandardMaterial({
+        color: '#14171f',
+        roughness: 0.58,
+        metalness: 0.25,
+      })
     );
     const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.066, 0.124),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color('#8be9ff').multiplyScalar(1.25) })
+      new THREE.PlaneGeometry(0.068, 0.142),
+      new THREE.MeshStandardMaterial({
+        color: '#102436',
+        emissive: new THREE.Color('#3a78a8'),
+        emissiveIntensity: 0.15,
+        roughness: 0.22,
+        metalness: 0.1,
+      })
     );
-    screen.position.z = 0.007;
+    screen.position.z = 0.0062;
     grp.add(body, screen);
     grp.visible = false;
     return grp;
   }
 
   _buildUI() {
+    // Pre-build once at startup; toggle via opacity/pointer-events/transform (zero reflow / zero blur lag)
     this.overlay = document.createElement('div');
     this.overlay.id = 'emote-wheel-overlay';
     Object.assign(this.overlay.style, {
       position: 'fixed',
       inset: '0',
-      display: 'none',
+      display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
       pointerEvents: 'none',
+      opacity: '0',
+      visibility: 'hidden',
       zIndex: '45',
-      background: 'radial-gradient(circle, rgba(8,10,14,0.45) 0%, rgba(8,10,14,0) 64%)',
+      background: 'radial-gradient(circle, rgba(8,10,14,0.38) 0%, rgba(8,10,14,0) 64%)',
+      transition: 'opacity 0.14s ease, visibility 0.14s ease',
+      willChange: 'opacity',
     });
 
-    const wheel = document.createElement('div');
-    Object.assign(wheel.style, {
+    this.wheelEl = document.createElement('div');
+    Object.assign(this.wheelEl.style, {
       position: 'relative',
       width: '300px',
       height: '300px',
       borderRadius: '50%',
-      background: 'rgba(10, 12, 16, 0.72)',
-      border: '1px solid rgba(255, 255, 255, 0.08)',
-      boxShadow: '0 16px 40px rgba(0, 0, 0, 0.45)',
-      backdropFilter: 'blur(12px)',
-      WebkitBackdropFilter: 'blur(12px)',
-      pointerEvents: 'auto',
+      background: 'rgba(10, 12, 16, 0.84)',
+      border: '1px solid rgba(255, 255, 255, 0.10)',
+      boxShadow: '0 16px 40px rgba(0, 0, 0, 0.5)',
+      pointerEvents: 'none',
+      transform: 'scale(0.94)',
+      transition: 'transform 0.14s ease',
+      willChange: 'transform',
     });
 
     const centerLabel = document.createElement('div');
@@ -110,13 +152,14 @@ export class EmoteController {
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       pointerEvents: 'none',
     });
-    wheel.appendChild(centerLabel);
+    this.wheelEl.appendChild(centerLabel);
 
     EMOTE_LIST.forEach((em, idx) => {
       const angle = (idx / EMOTE_LIST.length) * Math.PI * 2 - Math.PI / 2;
       const r = 104;
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.tabIndex = -1;
       btn.innerHTML = `
         <span style="font-size:18px;line-height:1;">${em.icon}</span>
         <span style="font-size:9px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;margin-top:4px;">${em.key}. ${em.label}</span>
@@ -126,39 +169,40 @@ export class EmoteController {
         left: `${150 + Math.cos(angle) * r}px`,
         top: `${150 + Math.sin(angle) * r}px`,
         transform: 'translate(-50%, -50%)',
-        width: '92px',
+        width: '94px',
         height: '56px',
         borderRadius: '6px',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
-        background: 'rgba(10, 12, 16, 0.78)',
+        border: '1px solid rgba(255, 255, 255, 0.09)',
+        background: 'rgba(16, 19, 26, 0.92)',
         color: '#eef0f4',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         cursor: 'pointer',
+        outline: 'none',
         fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
-        backdropFilter: 'blur(12px)',
-        transition: 'transform 0.12s ease, border-color 0.12s ease, background 0.12s ease',
+        transition: 'transform 0.1s ease, border-color 0.1s ease, background 0.1s ease',
       });
       btn.addEventListener('mouseenter', () => {
         btn.style.transform = 'translate(-50%, -50%) scale(1.06)';
-        btn.style.borderColor = 'rgba(212, 178, 106, 0.5)';
-        btn.style.background = 'rgba(20, 24, 32, 0.92)';
+        btn.style.borderColor = 'rgba(212, 178, 106, 0.55)';
+        btn.style.background = 'rgba(26, 31, 42, 0.98)';
       });
       btn.addEventListener('mouseleave', () => {
         btn.style.transform = 'translate(-50%, -50%) scale(1)';
-        btn.style.borderColor = 'rgba(255, 255, 255, 0.08)';
-        btn.style.background = 'rgba(10, 12, 16, 0.78)';
+        btn.style.borderColor = 'rgba(255, 255, 255, 0.09)';
+        btn.style.background = 'rgba(16, 19, 26, 0.92)';
       });
       btn.addEventListener('click', () => {
+        btn.blur();
         this.triggerEmote(em.id, this.activeCharacter);
         this.setWheelOpen(false);
       });
-      wheel.appendChild(btn);
+      this.wheelEl.appendChild(btn);
     });
 
-    this.overlay.appendChild(wheel);
+    this.overlay.appendChild(this.wheelEl);
     document.body.appendChild(this.overlay);
   }
 
@@ -169,7 +213,10 @@ export class EmoteController {
 
   setWheelOpen(open) {
     this.wheelOpen = Boolean(open);
-    this.overlay.style.display = this.wheelOpen ? 'flex' : 'none';
+    this.overlay.style.opacity = this.wheelOpen ? '1' : '0';
+    this.overlay.style.visibility = this.wheelOpen ? 'visible' : 'hidden';
+    this.wheelEl.style.pointerEvents = this.wheelOpen ? 'auto' : 'none';
+    this.wheelEl.style.transform = this.wheelOpen ? 'scale(1)' : 'scale(0.94)';
   }
 
   _getCharacterBones(ch) {
@@ -184,59 +231,58 @@ export class EmoteController {
   }
 
   /**
-   * Traverses each cloned NPC's own `npc.pivot` skeleton for RightArm / RightForeArm
-   * (or semantic rightUpperArm / rightLowerArm) so wave-backs move the cloned instance.
+   * Resolves cloned NPC arm & hand bones for reactive Vice Wave replies.
    */
   _getNpcWaveBones(npc) {
     if (!npc?.pivot) return null;
     if (npc._waveBones) return npc._waveBones;
 
-    let upper = null;
-    let lower = null;
-    npc.pivot.traverse((obj) => {
-      if (!obj.isBone) return;
-      const n = obj.name || '';
-      if (!upper && /rightarm|rightupperarm|right_upper_?arm|r_upperarm/i.test(n)) {
-        upper = obj;
-      } else if (!lower && /rightforearm|rightlowerarm|right_lower_?arm|r_forearm/i.test(n)) {
-        lower = obj;
-      }
-    });
+    const semantic = buildSemanticBoneMap(npc.pivot).boneMap;
+    let upper = semantic.rightUpperArm || null;
+    let lower = semantic.rightLowerArm || null;
+    let hand = semantic.rightHand || null;
 
-    if (!upper || !lower) {
-      const semantic = buildSemanticBoneMap(npc.pivot).boneMap;
-      upper = upper || semantic.rightUpperArm || null;
-      lower = lower || semantic.rightLowerArm || null;
+    if (!upper || !lower || !hand) {
+      npc.pivot.traverse((obj) => {
+        if (!obj.isBone) return;
+        const n = obj.name || '';
+        if (!upper && /rightarm|rightupperarm|right_upper_?arm|r_upperarm/i.test(n)) upper = obj;
+        else if (!lower && /rightforearm|rightlowerarm|right_lower_?arm|r_forearm/i.test(n)) lower = obj;
+        else if (!hand && /righthand|right_hand|r_hand/i.test(n)) hand = obj;
+      });
     }
 
-    npc._waveBones = { rightUpperArm: upper, rightLowerArm: lower };
+    npc._waveBones = {
+      rightUpperArm: upper,
+      rightLowerArm: lower,
+      rightHand: hand,
+    };
     return npc._waveBones;
   }
 
   /**
-   * Resets upper-body additive bone rotations cleanly on character switch (Tab) or emote cancel.
+   * Resets upper-body / groove bone rotations cleanly on character switch (Tab) or emote cancel.
    */
   resetUpperBodyBones(ch) {
     if (!ch?.pivot) return;
     ch.emoting = false;
 
     const bones = this._getCharacterBones(ch);
-    const upperSet = new Set();
+    const resetSet = new Set();
     if (bones) {
-      for (const k of UPPER_BODY_BONE_KEYS) {
-        if (bones[k]) upperSet.add(bones[k]);
+      for (const k of UPPER_AND_GROOVE_BONE_KEYS) {
+        if (bones[k]) resetSet.add(bones[k]);
       }
     }
 
-    if (ch.pivot.userData?._restPose && upperSet.size > 0) {
-      restoreRigPose(ch.pivot, (bone) => upperSet.has(bone));
+    if (ch.pivot.userData?._restPose && resetSet.size > 0) {
+      restoreRigPose(ch.pivot, (bone) => resetSet.has(bone));
     } else if (bones) {
-      for (const bone of upperSet) {
+      for (const bone of resetSet) {
         bone.rotation.set(0, 0, 0);
       }
     }
 
-    // Force immediate mixer re-evaluation so no residual additive arm twist survives Tab switch
     if (ch.animator?.mixer) {
       ch.animator.mixer.update(0);
     }
@@ -267,14 +313,15 @@ export class EmoteController {
     this.activeCharacter = ch;
     ch.emoting = emoteId === 'club_dance';
 
+    // Trigger Vice Wave back on nearby NPCs within 8m using their cloned skeleton bones
     if (emoteId === 'vice_wave' && this.crowd?.npcs) {
       const pPos = ch.pivot.position;
       for (const npc of this.crowd.npcs) {
         if (!npc?.pivot) continue;
         const d = npc.pivot.position.distanceTo(pPos);
-        if (d < 12.0) {
+        if (d <= 8.0) {
           this._getNpcWaveBones(npc);
-          this.npcWavers.set(npc, 2.8 + Math.random() * 0.8);
+          this.npcWavers.set(npc, 2.8 + Math.random() * 0.6);
         }
       }
     }
@@ -293,13 +340,17 @@ export class EmoteController {
   }
 
   update(dt, activeChar, input) {
-    // Detect Tab character switch and cleanly reset upper-body additive rotations on both characters
     if (this._prevCharacter && this._prevCharacter !== activeChar) {
       this.cancel(this._prevCharacter);
       this.resetUpperBodyBones(activeChar);
     }
     this._prevCharacter = activeChar;
     this.activeCharacter = activeChar;
+
+    // Soft 0.75m player-NPC separation so sidewalk NPCs step around Marcus/Lucia
+    if (this.crowd?.npcs && activeChar) {
+      applyPlayerNpcSeparation(this.crowd.npcs, activeChar, dt, 0.75);
+    }
 
     if (input) {
       this.handleNumberInput(input, activeChar);
@@ -314,14 +365,15 @@ export class EmoteController {
       if (this.emoteElapsed >= this.activeEmote.duration) {
         this.cancel(activeChar);
       } else {
-        this.emoteWeight = Math.min(1, this.emoteWeight + dt * 6.5);
+        this.emoteWeight = Math.min(1, this.emoteWeight + dt * 7.5);
         this._applyCharacterPose(activeChar, this.activeEmote.id, this.emoteElapsed, this.emoteWeight);
       }
     } else {
-      this.emoteWeight = Math.max(0, this.emoteWeight - dt * 6.5);
+      this.emoteWeight = Math.max(0, this.emoteWeight - dt * 7.5);
       this._phoneProp.visible = false;
     }
 
+    // Update nearby NPC reactive Vice Wave animations cleanly in character space
     for (const [npc, rem] of this.npcWavers.entries()) {
       const next = rem - dt;
       const bones = this._getNpcWaveBones(npc);
@@ -335,82 +387,340 @@ export class EmoteController {
         }
       } else {
         this.npcWavers.set(npc, next);
-        if (bones?.rightUpperArm && bones?.rightLowerArm) {
-          const wave = Math.sin((3.2 - next) * 9.0) * 0.38;
-          this._blendBoneEuler(bones.rightUpperArm, -0.35, 0, -2.1 + wave * 0.3, 0.82);
-          this._blendBoneEuler(bones.rightLowerArm, 0, 0, -0.55 + wave, 0.82);
+        if (bones?.rightUpperArm && bones?.rightLowerArm && bones?.rightHand) {
+          npc.pivot.updateMatrixWorld(true);
+          this._getCharacterBasis(npc.pivot);
+          const wave = Math.sin((3.2 - next) * 7.5) * 0.34;
+          const upDir = this._composeDir(0.36, 0.56, 0.32);
+          this._aimBoneToward(bones.rightUpperArm, bones.rightLowerArm, upDir, 0.85);
+          const foreDir = this._composeDir(0.38, 0.16 + wave, 0.92);
+          this._aimBoneToward(bones.rightLowerArm, bones.rightHand, foreDir, 0.88);
         }
       }
     }
   }
 
-  _blendBoneEuler(bone, rx, ry, rz, weight) {
-    if (!bone) return;
-    this._tmpEuler.set(rx, ry, rz, 'XYZ');
-    this._tmpQuat.setFromEuler(this._tmpEuler);
-    bone.quaternion.slerp(this._tmpQuat, Math.min(1, weight));
+  /**
+   * Computes orthonormal world-space character basis for a pivot facing local +Z:
+   * _vF = forward (+Z), _vU = up (+Y), _vR = character's right (-X in right-handed Y-up).
+   */
+  _getCharacterBasis(pivot) {
+    const q = pivot.quaternion;
+    this._vF.set(0, 0, 1).applyQuaternion(q).normalize();
+    this._vU.set(0, 1, 0).applyQuaternion(q).normalize();
+    this._vR.set(-1, 0, 0).applyQuaternion(q).normalize();
+  }
+
+  _composeDir(f, r, u, out = this._vTarget) {
+    return out
+      .set(0, 0, 0)
+      .addScaledVector(this._vF, f)
+      .addScaledVector(this._vR, r)
+      .addScaledVector(this._vU, u)
+      .normalize();
+  }
+
+  /**
+   * Rig-agnostic world-space directional bone aiming:
+   * rotates `bone` so the vector `bone -> childBone` aligns smoothly toward `targetWorldDir`.
+   * Guaranteed invariant to Mixamo / Three.js local bone roll axes—never twists arms behind the back.
+   */
+  _aimBoneToward(bone, childBone, targetWorldDir, blend = 1.0) {
+    if (!bone || !childBone) return;
+    bone.updateMatrixWorld(true);
+    childBone.updateMatrixWorld(true);
+
+    bone.getWorldPosition(this._vPosA);
+    childBone.getWorldPosition(this._vPosB);
+
+    this._vDirCur.subVectors(this._vPosB, this._vPosA);
+    if (this._vDirCur.lengthSq() < 1e-6) return;
+    this._vDirCur.normalize();
+
+    this._vDirDst.copy(targetWorldDir).normalize();
+    this._qDelta.setFromUnitVectors(this._vDirCur, this._vDirDst);
+
+    bone.getWorldQuaternion(this._qCurW);
+    this._qTargetL.copy(this._qDelta).multiply(this._qCurW);
+
+    if (bone.parent) {
+      bone.parent.getWorldQuaternion(this._qParentW);
+      this._qTargetL.premultiply(this._qParentW.invert());
+    }
+    this._qTargetL.normalize();
+
+    if (blend < 0.999) {
+      bone.quaternion.slerp(this._qTargetL, Math.min(1, blend));
+    } else {
+      bone.quaternion.copy(this._qTargetL);
+    }
+    bone.updateMatrixWorld(true);
   }
 
   _applyCharacterPose(ch, emoteId, t, w) {
     const bones = this._getCharacterBones(ch);
-    if (!bones) return;
+    if (!bones || !ch?.pivot) return;
 
-    if (emoteId === 'check_phone' && bones.rightHand) {
-      if (this._phoneProp.parent !== bones.rightHand) {
-        bones.rightHand.updateWorldMatrix(true, false);
-        bones.rightHand.getWorldScale(this._tmpVec);
-        const avgHandWorldScale = (this._tmpVec.x + this._tmpVec.y + this._tmpVec.z) / 3;
-        // Compensate for Mixamo 0.01 Armature scale (avgHandWorldScale ~0.01 -> 100x prop scale)
-        const baseInvScale = 1 / Math.max(0.01, ch.rig?.scale || 1);
-        const mixamoCompScale = avgHandWorldScale < 0.2 ? 100 : 1;
-        const propScale = baseInvScale * mixamoCompScale;
-
-        this._phoneProp.scale.setScalar(propScale);
-        this._phoneProp.position.set(0, 0.06 * propScale, 0.04 * propScale);
-        this._phoneProp.rotation.set(-0.4, 0, 0);
-        bones.rightHand.add(this._phoneProp);
-      }
-      this._phoneProp.visible = true;
-    } else {
-      this._phoneProp.visible = false;
-    }
+    ch.pivot.updateMatrixWorld(true);
+    this._getCharacterBasis(ch.pivot);
 
     if (emoteId === 'vice_wave') {
-      const wave = Math.sin(t * 8.5) * 0.38;
-      this._blendBoneEuler(bones.rightUpperArm, -0.3, 0.2, -2.2 + wave * 0.25, w * 0.85);
-      this._blendBoneEuler(bones.rightLowerArm, 0.1, 0, -0.65 + wave, w * 0.85);
-      this._blendBoneEuler(bones.head, -0.06, -0.1, wave * 0.1, w * 0.5);
-    } else if (emoteId === 'club_dance') {
-      const beat = Math.sin(t * 7.2);
-      const half = Math.sin(t * 3.6);
-      this._blendBoneEuler(bones.spine1, 0.06 * beat, half * 0.22, beat * 0.08, w * 0.65);
-      this._blendBoneEuler(bones.rightUpperArm, -0.45 + beat * 0.25, 0.2, -0.85 - beat * 0.25, w * 0.72);
-      this._blendBoneEuler(bones.leftUpperArm, -0.45 - beat * 0.25, -0.2, 0.85 + beat * 0.25, w * 0.72);
-      this._blendBoneEuler(bones.rightLowerArm, -0.9, 0, -0.35, w * 0.72);
-      this._blendBoneEuler(bones.leftLowerArm, -0.9, 0, 0.35, w * 0.72);
-      this._blendBoneEuler(bones.head, 0.08 * beat, half * 0.14, 0, w * 0.6);
-    } else if (emoteId === 'check_phone') {
-      this._blendBoneEuler(bones.rightUpperArm, -0.68, 0.42, -0.35, w * 0.88);
-      this._blendBoneEuler(bones.rightLowerArm, -1.15, -0.25, 0.22, w * 0.88);
-      this._blendBoneEuler(bones.head, 0.42, -0.14, 0, w * 0.82);
-      this._blendBoneEuler(bones.spine1, 0.08, 0, 0, w * 0.55);
-    } else if (emoteId === 'fist_pump') {
-      const pump = Math.max(0, Math.sin(t * 7.0));
-      this._blendBoneEuler(bones.rightUpperArm, -0.4 - pump * 0.75, 0.2, -2.05 - pump * 0.3, w * 0.88);
-      this._blendBoneEuler(bones.rightLowerArm, -0.35, 0, -0.85 + pump * 0.45, w * 0.88);
-      this._blendBoneEuler(bones.spine1, -0.06 * pump, 0, 0, w * 0.6);
-    } else if (emoteId === 'hands_up') {
-      const sway = Math.sin(t * 3.0) * 0.08;
-      this._blendBoneEuler(bones.rightUpperArm, -0.35, 0.15, -2.4 + sway, w * 0.9);
-      this._blendBoneEuler(bones.leftUpperArm, -0.35, -0.15, 2.4 - sway, w * 0.9);
-      this._blendBoneEuler(bones.rightLowerArm, -0.3, 0, -0.35, w * 0.9);
-      this._blendBoneEuler(bones.leftLowerArm, -0.3, 0, 0.35, w * 0.9);
-    } else if (emoteId === 'curb_chill') {
-      this._blendBoneEuler(bones.rightUpperArm, -0.45, 0.68, -0.28, w * 0.82);
-      this._blendBoneEuler(bones.leftUpperArm, -0.45, -0.68, 0.28, w * 0.82);
-      this._blendBoneEuler(bones.rightLowerArm, -0.95, 0, 0.35, w * 0.82);
-      this._blendBoneEuler(bones.leftLowerArm, -0.95, 0, -0.35, w * 0.82);
-      this._blendBoneEuler(bones.spine1, -0.08, 0.06, 0.04, w * 0.65);
+      const wave = Math.sin(t * 7.6) * 0.34;
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.38, 0.56, 0.34),
+        w * 0.88
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.36, 0.16 + wave, 0.92),
+        w * 0.92
+      );
+      // Keep left arm relaxed naturally at side
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.14, -0.28, -0.94),
+        w * 0.6
+      );
+      if (bones.neck && bones.head) {
+        this._aimBoneToward(bones.neck, bones.head, this._composeDir(0.08, -0.1, 0.99), w * 0.45);
+      }
+      this._phoneProp.visible = false;
+      return;
+    }
+
+    if (emoteId === 'club_dance') {
+      const beat = Math.sin(t * 6.8);
+      const half = Math.sin(t * 3.4);
+      const bounce = Math.abs(Math.sin(t * 6.8));
+
+      // Subtle hip & knee groove without breaking foot grounding
+      if (bones.hips && ch.pivot.userData?._restPose?.has(bones.hips)) {
+        const restHipY = ch.pivot.userData._restPose.get(bones.hips).position.y;
+        const scaleInv = 1 / Math.max(0.01, ch.rig?.scale || 1);
+        bones.hips.position.y = restHipY - bounce * 0.045 * scaleInv * w;
+        bones.hips.updateMatrixWorld(true);
+      }
+      if (bones.spine && bones.spine1) {
+        this._aimBoneToward(
+          bones.spine,
+          bones.spine1,
+          this._composeDir(0.08 * bounce, half * 0.18, 0.98),
+          w * 0.72
+        );
+      }
+      if (bones.leftUpperLeg && bones.leftLowerLeg) {
+        this._aimBoneToward(
+          bones.leftUpperLeg,
+          bones.leftLowerLeg,
+          this._composeDir(0.22 * bounce, -0.12, -0.96),
+          w * 0.55
+        );
+      }
+      if (bones.rightUpperLeg && bones.rightLowerLeg) {
+        this._aimBoneToward(
+          bones.rightUpperLeg,
+          bones.rightLowerLeg,
+          this._composeDir(0.22 * bounce, 0.12, -0.96),
+          w * 0.55
+        );
+      }
+
+      // Alternating bent arms grooving cleanly in front of the torso (no T-pose)
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.62, 0.42, 0.18 + beat * 0.34),
+        w * 0.85
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.68, -0.26 + half * 0.15, 0.72 + beat * 0.2),
+        w * 0.88
+      );
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.62, -0.42, 0.18 - beat * 0.34),
+        w * 0.85
+      );
+      this._aimBoneToward(
+        bones.leftLowerArm,
+        bones.leftHand,
+        this._composeDir(0.68, 0.26 + half * 0.15, 0.72 - beat * 0.2),
+        w * 0.88
+      );
+      if (bones.neck && bones.head) {
+        this._aimBoneToward(
+          bones.neck,
+          bones.head,
+          this._composeDir(0.14 * bounce, half * 0.14, 0.98),
+          w * 0.5
+        );
+      }
+      this._phoneProp.visible = false;
+      return;
+    }
+
+    if (emoteId === 'check_phone') {
+      // Right upper arm relaxed down-forward, forearm bent 90 deg cleanly in front of chest
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.42, 0.18, -0.88),
+        w * 0.92
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.92, -0.32, 0.26),
+        w * 0.94
+      );
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.16, -0.28, -0.94),
+        w * 0.65
+      );
+      if (bones.neck && bones.head) {
+        this._aimBoneToward(
+          bones.neck,
+          bones.head,
+          this._composeDir(0.42, -0.06, 0.90),
+          w * 0.8
+        );
+      }
+
+      // Attach compact matte dark smartphone cleanly aligned to the right palm facing the character's head
+      const phoneHand = bones.rightHand || bones.leftHand;
+      if (phoneHand) {
+        if (this._phoneProp.parent !== phoneHand) {
+          phoneHand.add(this._phoneProp);
+        }
+        phoneHand.updateWorldMatrix(true, false);
+        phoneHand.getWorldScale(this._vScale);
+        const avgHandWorldScale = Math.max(0.001, (this._vScale.x + this._vScale.y + this._vScale.z) / 3);
+        const invScale = 1 / avgHandWorldScale;
+
+        this._phoneProp.scale.setScalar(invScale);
+        this._phoneProp.position.set(0, 0.055 * invScale, 0.025 * invScale);
+
+        // Aim the phone screen (+Z of phoneProp) back toward the character's face/eyes
+        if (bones.head) {
+          bones.head.getWorldPosition(this._vPosA);
+          this._phoneProp.getWorldPosition(this._vPosB);
+          this._mLook.lookAt(this._vPosA, this._vPosB, this._vU);
+          this._qCurW.setFromRotationMatrix(this._mLook);
+          phoneHand.getWorldQuaternion(this._qParentW);
+          this._phoneProp.quaternion.copy(this._qParentW.invert()).multiply(this._qCurW);
+        }
+        this._phoneProp.visible = true;
+      }
+      return;
+    }
+
+    this._phoneProp.visible = false;
+
+    if (emoteId === 'fist_pump') {
+      const pump = 0.5 + 0.5 * Math.sin(t * 7.5);
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.58 + pump * 0.16, 0.36, 0.08 + pump * 0.62),
+        w * 0.92
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.46 - pump * 0.14, -0.14, 0.88 + pump * 0.14),
+        w * 0.94
+      );
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.22, -0.32, -0.92),
+        w * 0.65
+      );
+      if (bones.spine && bones.spine1) {
+        this._aimBoneToward(
+          bones.spine,
+          bones.spine1,
+          this._composeDir(-0.08 * pump, 0.04, 0.99),
+          w * 0.55
+        );
+      }
+      return;
+    }
+
+    if (emoteId === 'hands_up') {
+      const sway = Math.sin(t * 3.0) * 0.09;
+      // Elbows bent cleanly at shoulder height in front/side; forearms raised upward
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.36, 0.82, 0.24 + sway),
+        w * 0.92
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.24, 0.08 + sway * 0.5, 0.97),
+        w * 0.94
+      );
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.36, -0.82, 0.24 - sway),
+        w * 0.92
+      );
+      this._aimBoneToward(
+        bones.leftLowerArm,
+        bones.leftHand,
+        this._composeDir(0.24, -0.08 - sway * 0.5, 0.97),
+        w * 0.94
+      );
+      return;
+    }
+
+    if (emoteId === 'curb_chill') {
+      const lean = Math.sin(t * 1.4) * 0.04;
+      if (bones.spine && bones.spine1) {
+        this._aimBoneToward(
+          bones.spine,
+          bones.spine1,
+          this._composeDir(-0.08, 0.09 + lean, 0.99),
+          w * 0.68
+        );
+      }
+      // Arms folded cleanly across lower chest in front of torso
+      this._aimBoneToward(
+        bones.rightUpperArm,
+        bones.rightLowerArm,
+        this._composeDir(0.54, 0.34, -0.76),
+        w * 0.88
+      );
+      this._aimBoneToward(
+        bones.rightLowerArm,
+        bones.rightHand,
+        this._composeDir(0.52, -0.84, 0.14),
+        w * 0.9
+      );
+      this._aimBoneToward(
+        bones.leftUpperArm,
+        bones.leftLowerArm,
+        this._composeDir(0.54, -0.34, -0.76),
+        w * 0.88
+      );
+      this._aimBoneToward(
+        bones.leftLowerArm,
+        bones.leftHand,
+        this._composeDir(0.52, 0.84, 0.18),
+        w * 0.9
+      );
     }
   }
 

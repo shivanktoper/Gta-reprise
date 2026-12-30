@@ -1,3 +1,4 @@
+// src/characters/PlayerController.js
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import { CharacterAnimator, restoreRigPose } from './AutoRigLoader.js';
@@ -20,7 +21,7 @@ export function sampleGroundHeight(x, z) {
 /**
  * Multi-character controller managing Marcus and Lucia with Tab camera swoop switching,
  * clean upper-body bone reset on switch, smooth Ferrari cockpit camera transition,
- * circle + AABB building wall collision, and 3-district ground sampling.
+ * circle + AABB building wall collision, Mission Menu WASD lock, and 3-district ground sampling.
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -101,6 +102,24 @@ export class PlayerController {
     return Object.values(this.characters);
   }
 
+  _isMissionModalOpen() {
+    if (typeof window !== 'undefined' && typeof window.__isMissionMenuOpen === 'function') {
+      if (window.__isMissionMenuOpen()) return true;
+    }
+    if (typeof document !== 'undefined') {
+      const modal = document.querySelector(
+        '#mission-menu, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
+      );
+      if (modal && !modal.classList.contains('hidden')) {
+        const style = window.getComputedStyle(modal);
+        if (style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   snapCameraToActive() {
     const active = this.getActive();
     if (!active) return;
@@ -143,7 +162,6 @@ export class PlayerController {
     const next = this.characters[nextKey];
     if (!next) return current;
 
-    // Reset upper-body additive rotations cleanly on both characters during Tab switch
     this._resetUpperBodyRig(current);
     this._resetUpperBodyRig(next);
 
@@ -165,13 +183,15 @@ export class PlayerController {
     const active = this.getActive();
     if (!active) return;
 
+    const menuLocked = this.cameraLocked || this._isMissionModalOpen();
+
     const driving = Boolean(
       vehicle &&
       (vehicle.state === 'driving' || vehicle.state === 'entering') &&
       vehicle.driver === active
     );
 
-    if (!this.cameraLocked) {
+    if (!menuLocked) {
       const { dx, dy } = input.consumeMouseDelta();
       const sens = input.isPointerLocked ? 0.0024 : 0.0046;
       if (dx !== 0 || dy !== 0) {
@@ -203,6 +223,8 @@ export class PlayerController {
         }
       }
     } else {
+      input.consumeMouseDelta();
+      input.consumeWheelDelta();
       active.vel.set(0, 0, 0);
       active.speed = 0;
       active.isMoving = false;
@@ -294,7 +316,6 @@ export class PlayerController {
     let nx = ch.pivot.position.x + ch.vel.x * dt;
     let nz = ch.pivot.position.z + ch.vel.z * dt;
 
-    // 1. Circle obstacles (trees, benches, lamps, pillars)
     for (let i = 0; i < this.obstacles.length; i++) {
       const ob = this.obstacles[i];
       const dx = nx - ob.x;
@@ -309,7 +330,6 @@ export class PlayerController {
       }
     }
 
-    // 2. Solid AABB building/wall obstacles (hotels, skyscrapers, garage walls, yachts)
     const charR = 0.38;
     for (let i = 0; i < this.boxObstacles.length; i++) {
       const b = this.boxObstacles[i];
@@ -320,7 +340,6 @@ export class PlayerController {
       const d2 = dx * dx + dz * dz;
 
       if (d2 === 0) {
-        // Inside AABB: push out toward nearest face
         const dLeft = nx - b.minX;
         const dRight = b.maxX - nx;
         const dTop = nz - b.minZ;

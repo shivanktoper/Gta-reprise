@@ -11,12 +11,13 @@ const CAR_PALETTES = [
   { body: '#1f2530', style: 'sedan' },
 ];
 
-const MIN_BUMPER_DIST = 13.0; // Minimum center-to-center spacing (~8.5m clear gap)
-const SLOW_DIST = 21.0;
+const MIN_BUMPER_DIST = 14.5;
+const SLOW_DIST = 24.0;
 
 /**
- * Spawns and updates 8 autonomous lane-following AI traffic cars with sculpted sports/sedan
- * profiles, shared GPU materials for 60 FPS, and progressive following-distance spacing.
+ * Spawns and updates 8 autonomous lane-following AI traffic cars with sculpted aerodynamic
+ * sports/sedan silhouettes, carved wheel wells, shared GPU materials for 60 FPS, and
+ * smooth crosswalk flow without stalling or bunching.
  */
 export class TrafficManager {
   constructor(scene, loops = []) {
@@ -34,31 +35,35 @@ export class TrafficManager {
   }
 
   _createSculptedBodyGeo(style) {
-    // Side silhouette in XY plane (X = forward +Z after rotation, Y = height), extruded across width
     const s = new THREE.Shape();
-    s.moveTo(-2.15, 0.24);
-    s.lineTo(-2.12, 0.66); // rear fascia
+    s.moveTo(-2.14, 0.24);
+    s.lineTo(-2.12, 0.68);
     if (style === 'coupe') {
-      s.lineTo(-1.82, 0.78);
-      s.lineTo(-1.12, 1.24); // fastback slope
-      s.lineTo(0.22, 1.26);  // roof
-      s.lineTo(0.94, 0.80);  // raked windshield
-    } else if (style === 'sedan') {
-      s.lineTo(-1.85, 0.78);
-      s.lineTo(-1.25, 1.28);
-      s.lineTo(0.32, 1.28);
-      s.lineTo(0.96, 0.80);
-    } else {
-      // convertible open deck + low windshield cowl
-      s.lineTo(-1.68, 0.76);
-      s.lineTo(-0.72, 0.74);
-      s.lineTo(0.65, 0.74);
+      s.lineTo(-1.84, 0.80);
+      s.lineTo(-1.10, 1.24);
+      s.lineTo(0.20, 1.26);
       s.lineTo(0.94, 0.82);
+    } else if (style === 'sedan') {
+      s.lineTo(-1.86, 0.80);
+      s.lineTo(-1.26, 1.29);
+      s.lineTo(0.34, 1.29);
+      s.lineTo(0.98, 0.82);
+    } else {
+      s.lineTo(-1.72, 0.78);
+      s.lineTo(-0.74, 0.75);
+      s.lineTo(0.64, 0.75);
+      s.lineTo(0.94, 0.83);
     }
-    s.lineTo(1.98, 0.68); // sculpted sports hood
-    s.lineTo(2.18, 0.44); // front splitter nose
-    s.lineTo(2.15, 0.22);
-    s.lineTo(-2.15, 0.24);
+    s.lineTo(1.98, 0.70);
+    s.lineTo(2.20, 0.44);
+    s.lineTo(2.16, 0.22);
+    s.lineTo(1.74, 0.22);
+    // Front wheel arch cutout
+    s.absarc(1.34, 0.32, 0.40, -0.22, Math.PI + 0.22, false);
+    s.lineTo(-0.94, 0.22);
+    // Rear wheel arch cutout
+    s.absarc(-1.34, 0.32, 0.40, -0.22, Math.PI + 0.22, false);
+    s.lineTo(-2.14, 0.22);
     s.closePath();
 
     const width = 1.82;
@@ -68,9 +73,38 @@ export class TrafficManager {
       bevelThickness: 0.08,
       bevelSize: 0.06,
       bevelSegments: 2,
-      curveSegments: 6,
+      curveSegments: 8,
     });
-    // Center lateral depth on X, orient nose toward +Z
+    geo.translate(0, 0, -width * 0.5);
+    geo.rotateY(-Math.PI / 2);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  _createSculptedGreenhouseGeo(style) {
+    const s = new THREE.Shape();
+    if (style === 'coupe') {
+      s.moveTo(-1.62, 0.80);
+      s.lineTo(-1.04, 1.21);
+      s.lineTo(0.16, 1.23);
+      s.lineTo(0.86, 0.80);
+    } else {
+      s.moveTo(-1.68, 0.80);
+      s.lineTo(-1.18, 1.26);
+      s.lineTo(0.28, 1.26);
+      s.lineTo(0.90, 0.80);
+    }
+    s.closePath();
+
+    const width = 1.62;
+    const geo = new THREE.ExtrudeGeometry(s, {
+      depth: width,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.025,
+      bevelSegments: 1,
+      curveSegments: 4,
+    });
     geo.translate(0, 0, -width * 0.5);
     geo.rotateY(-Math.PI / 2);
     geo.computeVertexNormals();
@@ -82,21 +116,24 @@ export class TrafficManager {
       bodyCoupe: this._createSculptedBodyGeo('coupe'),
       bodySedan: this._createSculptedBodyGeo('sedan'),
       bodyConvertible: this._createSculptedBodyGeo('convertible'),
-      windshield: new THREE.BoxGeometry(1.62, 0.36, 0.1),
-      cabinGlassCoupe: new THREE.BoxGeometry(1.68, 0.38, 1.65),
-      cabinGlassSedan: new THREE.BoxGeometry(1.68, 0.4, 1.88),
-      interior: new THREE.BoxGeometry(1.5, 0.26, 1.28),
-      grille: new THREE.BoxGeometry(1.42, 0.2, 0.08),
-      diffuser: new THREE.BoxGeometry(1.64, 0.16, 0.12),
+      glassCoupe: this._createSculptedGreenhouseGeo('coupe'),
+      glassSedan: this._createSculptedGreenhouseGeo('sedan'),
+      windshield: new THREE.BoxGeometry(1.56, 0.36, 0.09),
+      interior: new THREE.BoxGeometry(1.48, 0.26, 1.28),
+      wheelWellTub: new THREE.BoxGeometry(1.52, 0.48, 0.86),
+      splitter: new THREE.BoxGeometry(1.78, 0.07, 0.24),
+      grille: new THREE.BoxGeometry(1.38, 0.19, 0.08),
+      diffuser: new THREE.BoxGeometry(1.62, 0.16, 0.14),
+      mirror: new THREE.BoxGeometry(0.18, 0.09, 0.14),
+      exhaust: new THREE.CylinderGeometry(0.05, 0.05, 0.14, 8),
       wheel: new THREE.CylinderGeometry(0.34, 0.34, 0.24, 14),
       rim: new THREE.CylinderGeometry(0.22, 0.22, 0.255, 10),
-      headlight: new THREE.BoxGeometry(0.36, 0.11, 0.08),
-      taillight: new THREE.BoxGeometry(1.58, 0.09, 0.08),
+      headlight: new THREE.BoxGeometry(0.34, 0.11, 0.08),
+      taillight: new THREE.BoxGeometry(1.56, 0.09, 0.08),
     };
   }
 
   _createSharedMaterials() {
-    // Shared paint materials across all traffic vehicles to minimize shader compilations
     const paints = {};
     for (const p of CAR_PALETTES) {
       paints[p.body] = new THREE.MeshPhysicalMaterial({
@@ -105,24 +142,26 @@ export class TrafficManager {
         metalness: 0.42,
         clearcoat: 0.92,
         clearcoatRoughness: 0.07,
-        envMapIntensity: 1.45,
+        envMapIntensity: 1.35,
       });
     }
 
     return {
       paints,
       glass: new THREE.MeshPhysicalMaterial({
-        color: '#0e1622',
+        color: '#0d1522',
         roughness: 0.06,
         metalness: 0.25,
         clearcoat: 1.0,
-        envMapIntensity: 1.8,
+        envMapIntensity: 1.55,
       }),
-      tire: new THREE.MeshStandardMaterial({ color: '#16181e', roughness: 0.86 }),
+      tire: new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.88 }),
+      wheelWell: new THREE.MeshStandardMaterial({ color: '#0d0f14', roughness: 0.95 }),
       alloy: new THREE.MeshStandardMaterial({ color: '#b8bec8', roughness: 0.28, metalness: 0.9 }),
-      trimDark: new THREE.MeshStandardMaterial({ color: '#1a1d24', roughness: 0.55, metalness: 0.45 }),
-      headlight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.85, 1.55) }),
-      taillight: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.22, 0.26) }),
+      trimDark: new THREE.MeshStandardMaterial({ color: '#191c24', roughness: 0.52, metalness: 0.48 }),
+      chrome: new THREE.MeshStandardMaterial({ color: '#cfd6e0', roughness: 0.2, metalness: 0.92 }),
+      headlight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.38, 1.34, 1.15) }),
+      taillight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.42, 0.18, 0.22) }),
       interior: new THREE.MeshStandardMaterial({ color: '#2e2522', roughness: 0.82 }),
     };
   }
@@ -143,6 +182,13 @@ export class TrafficManager {
     body.receiveShadow = true;
     root.add(body);
 
+    // Dark recessed wheel-well liners behind front & rear arches
+    for (const wz of [1.34, -1.34]) {
+      const liner = new THREE.Mesh(this._sharedGeos.wheelWellTub, this._sharedMats.wheelWell);
+      liner.position.set(0, 0.44, wz);
+      root.add(liner);
+    }
+
     if (palette.style === 'convertible') {
       const ws = new THREE.Mesh(this._sharedGeos.windshield, this._sharedMats.glass);
       ws.position.set(0, 0.96, 0.72);
@@ -154,37 +200,53 @@ export class TrafficManager {
       root.add(seats);
     } else {
       const glassGeo =
-        palette.style === 'coupe' ? this._sharedGeos.cabinGlassCoupe : this._sharedGeos.cabinGlassSedan;
+        palette.style === 'coupe' ? this._sharedGeos.glassCoupe : this._sharedGeos.glassSedan;
       const glass = new THREE.Mesh(glassGeo, this._sharedMats.glass);
-      glass.position.set(0, 1.03, -0.22);
       root.add(glass);
     }
 
+    // Side mirrors
+    for (const sx of [-1.02, 1.02]) {
+      const mirror = new THREE.Mesh(this._sharedGeos.mirror, paintMat);
+      mirror.position.set(sx, 0.9, 0.56);
+      root.add(mirror);
+    }
+
+    const splitter = new THREE.Mesh(this._sharedGeos.splitter, this._sharedMats.trimDark);
+    splitter.position.set(0, 0.24, 2.15);
+    root.add(splitter);
+
     const grille = new THREE.Mesh(this._sharedGeos.grille, this._sharedMats.trimDark);
-    grille.position.set(0, 0.42, 2.2);
+    grille.position.set(0, 0.42, 2.21);
     root.add(grille);
 
     const diffuser = new THREE.Mesh(this._sharedGeos.diffuser, this._sharedMats.trimDark);
-    diffuser.position.set(0, 0.29, -2.18);
+    diffuser.position.set(0, 0.28, -2.16);
     root.add(diffuser);
+
+    for (const ex of [-0.56, 0.56]) {
+      const pipe = new THREE.Mesh(this._sharedGeos.exhaust, this._sharedMats.chrome);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(ex, 0.27, -2.2);
+      root.add(pipe);
+    }
 
     for (const lx of [-0.66, 0.66]) {
       const hl = new THREE.Mesh(this._sharedGeos.headlight, this._sharedMats.headlight);
-      hl.position.set(lx, 0.54, 2.16);
+      hl.position.set(lx, 0.54, 2.17);
       root.add(hl);
     }
 
-    // Sleek full-width rear LED tailbar
     const tailbar = new THREE.Mesh(this._sharedGeos.taillight, this._sharedMats.taillight);
     tailbar.position.set(0, 0.64, -2.17);
     root.add(tailbar);
 
     const wheels = [];
     const wheelPos = [
-      [-0.93, 0.34, 1.34],
-      [0.93, 0.34, 1.34],
-      [-0.93, 0.34, -1.34],
-      [0.93, 0.34, -1.34],
+      [-0.90, 0.34, 1.34],
+      [0.90, 0.34, 1.34],
+      [-0.90, 0.34, -1.34],
+      [0.90, 0.34, -1.34],
     ];
     for (const [wx, wy, wz] of wheelPos) {
       const wheelPivot = new THREE.Group();
@@ -218,7 +280,6 @@ export class TrafficManager {
       const slot = perLoopCounts[loopIdx]++;
       const slotsInLoop = totalPerLoop[loopIdx];
 
-      // Evenly spread vehicles along each loop to prevent initial bunching
       const frac = slot / slotsInLoop;
       const segFloat = frac * loop.length;
       const wpIdx = Math.floor(segFloat) % loop.length;
@@ -243,8 +304,8 @@ export class TrafficManager {
         loop,
         wpIndex: nextWp,
         yaw,
-        cruiseSpeed: 11.0 + (i % 3) * 1.4,
-        speed: 9.0,
+        cruiseSpeed: 11.4 + (i % 3) * 1.2,
+        speed: 9.5,
       });
     }
   }
@@ -267,7 +328,7 @@ export class TrafficManager {
       let diff = desiredYaw - car.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      car.yaw += diff * Math.min(1, safeDt * 4.8);
+      car.yaw += diff * Math.min(1, safeDt * 5.0);
 
       const fwdX = Math.sin(car.yaw);
       const fwdZ = Math.cos(car.yaw);
@@ -275,16 +336,18 @@ export class TrafficManager {
       let targetSpeed = car.cruiseSpeed;
       let emergencyStop = false;
 
-      if (crosswalkGreen && Math.abs(car.root.position.x) < 9.5) {
+      // Only yield at a crosswalk if the player is actively crossing near that crosswalk
+      if (crosswalkGreen && playerPos && Math.abs(car.root.position.x) < 9.5 && Math.abs(playerPos.x) < 13.0) {
         for (const cz of [-68, 0, 68]) {
+          if (Math.abs(playerPos.z - cz) > 6.5) continue;
           const toCross = (cz - car.root.position.z) * fwdZ;
-          if (toCross > 4.0 && toCross < 13.0) {
+          if (toCross > 3.5 && toCross < 12.5) {
             targetSpeed = 0;
           }
         }
       }
 
-      const checkObstacle = (obsPos, minDist, slowStart, obsSpeed = 0) => {
+      const checkObstacle = (obsPos, minDist, slowStart, obsSpeed = 0, allowPriorityPass = false, otherIndex = -1) => {
         if (!obsPos) return;
         const ox = obsPos.x - car.root.position.x;
         const oz = obsPos.z - car.root.position.z;
@@ -292,15 +355,19 @@ export class TrafficManager {
         const sideDist = Math.abs(ox * fwdZ - oz * fwdX);
         const radial = Math.hypot(ox, oz);
 
-        // Check both straight-ahead corridor AND tight corner proximity
-        const inCorridor = fwdDot > 0 && fwdDot < slowStart && sideDist < 3.1;
-        const cornerClose = radial < minDist * 0.88 && fwdDot > -0.6;
+        // If two AI cars approach an intersection corner simultaneously, lower-index car keeps priority
+        if (allowPriorityPass && otherIndex > i && radial > minDist * 0.75 && fwdDot < 3.5) {
+          return;
+        }
+
+        const inCorridor = fwdDot > 0.5 && fwdDot < slowStart && sideDist < 3.0;
+        const cornerClose = radial < minDist * 0.85 && fwdDot > 0.0;
         if (!inCorridor && !cornerClose) return;
 
         const effectiveDist = Math.min(fwdDot > 0 ? fwdDot : radial, radial);
         if (effectiveDist <= minDist) {
           targetSpeed = 0;
-          if (effectiveDist < minDist * 0.78) {
+          if (effectiveDist < minDist * 0.72) {
             emergencyStop = true;
           }
         } else {
@@ -310,17 +377,17 @@ export class TrafficManager {
       };
 
       checkObstacle(playerCarPos, MIN_BUMPER_DIST, SLOW_DIST, 0);
-      checkObstacle(playerPos, 8.5, 14.0, 0);
+      checkObstacle(playerPos, 7.5, 13.0, 0);
 
       for (let j = 0; j < this.vehicles.length; j++) {
         if (i === j) continue;
         const other = this.vehicles[j];
-        checkObstacle(other.root.position, MIN_BUMPER_DIST, SLOW_DIST, other.speed);
+        checkObstacle(other.root.position, MIN_BUMPER_DIST, SLOW_DIST, other.speed, true, j);
       }
 
-      const accelRate = emergencyStop ? 16.0 : targetSpeed < car.speed ? 7.5 : 2.6;
+      const accelRate = emergencyStop ? 16.0 : targetSpeed < car.speed ? 7.5 : 3.2;
       car.speed = THREE.MathUtils.lerp(car.speed, targetSpeed, 1 - Math.exp(-accelRate * safeDt));
-      if (emergencyStop && car.speed < 1.2) car.speed = 0;
+      if (emergencyStop && car.speed < 1.0) car.speed = 0;
 
       car.root.position.x += fwdX * car.speed * safeDt;
       car.root.position.z += fwdZ * car.speed * safeDt;

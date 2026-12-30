@@ -14,7 +14,47 @@ const LIGHT_DISTANCE = 110;
 const SHADOW_HALF_SIZE = 58;
 
 const SHADOW_MAP_SIZE = { high: 2048, medium: 1024, low: 512 };
-const BLOOM_STRENGTH = { high: 0.34, medium: 0.26, low: 0.2 };
+const BLOOM_STRENGTH = { high: 0.24, medium: 0.18, low: 0.14 };
+const BLOOM_THRESHOLD = 1.18;
+
+/**
+ * Hue-preserving HDR pre-bloom knee clamp: compresses extreme emissive & specular
+ * spikes before UnrealBloomPass so headlights, neon signs, and wet asphalt produce
+ * zero blinding white/cyan/pink square bloom orbs while keeping 50-60 FPS.
+ */
+const BloomPreClampShader = {
+  name: 'ViceCityBloomPreClamp',
+  uniforms: {
+    tDiffuse: { value: null },
+    uKnee: { value: 1.14 },
+    uHeadroom: { value: 0.48 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uKnee;
+    uniform float uHeadroom;
+    varying vec2 vUv;
+
+    void main() {
+      vec4 src = texture2D(tDiffuse, vUv);
+      vec3 col = max(src.rgb, vec3(0.0));
+      float peak = max(col.r, max(col.g, col.b));
+      if (peak > uKnee) {
+        float excess = peak - uKnee;
+        float compressed = uKnee + (excess / (1.0 + excess * 1.85)) * uHeadroom;
+        col *= compressed / max(peak, 0.0001);
+      }
+      gl_FragColor = vec4(col, src.a);
+    }
+  `,
+};
 
 /** Linear HDR split-tone (teal shadows, amber highlights), gentle contrast and vignette. */
 const FilmGradeShader = {
@@ -65,7 +105,7 @@ const FilmGradeShader = {
 
 /**
  * Vice City golden-hour sky, PMREM reflections, distance fog, stable shadows,
- * HDR UnrealBloomPass for neon, streetlamps and headlights, and a film grade.
+ * clamped HDR UnrealBloomPass (threshold 1.18) for clean neon & headlights, and film grade.
  */
 export class AtmospherePipeline {
   constructor(renderer, scene, camera, { quality = 'high' } = {}) {
@@ -76,6 +116,7 @@ export class AtmospherePipeline {
 
     this.envRenderTarget = null;
     this.composer = null;
+    this.clampPass = null;
     this.bloomPass = null;
     this.gradePass = null;
     this.outputPass = null;
@@ -95,10 +136,9 @@ export class AtmospherePipeline {
 
   _initRendererSettings() {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    // PCFSoftShadowMap was removed in r182; PCFShadowMap is its replacement there.
     this.renderer.shadowMap.type =
       Number(THREE.REVISION) >= 182 ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   }
@@ -107,7 +147,6 @@ export class AtmospherePipeline {
     const sky = new Sky();
     const uniforms = sky.material.uniforms;
 
-    // r188 deprecated `turbidity`: fold it into mieCoefficient as the library advises.
     if (Number(THREE.REVISION) >= 188) {
       uniforms.mieCoefficient.value = 0.0055 * (10.5 / 2);
     } else {
@@ -118,7 +157,6 @@ export class AtmospherePipeline {
     uniforms.mieDirectionalG.value = 0.84;
     uniforms.sunPosition.value.copy(SKY_SUN_DIR);
 
-    // The art-directed sun disc and cirrus below replace the built-in ones.
     if (uniforms.showSunDisc) uniforms.showSunDisc.value = 0;
     if (uniforms.cloudCoverage) uniforms.cloudCoverage.value = 0;
 
@@ -181,19 +219,16 @@ export class AtmospherePipeline {
           float h = clamp(d.y, 0.0, 1.0);
           float sunAmt = max(dot(d, uSunDir), 0.0);
 
-          // Compress the physical radiance so it cannot blow out bloom or PMREM.
           vec3 phys = max(gl_FragColor.rgb, vec3(0.0));
           phys *= 0.6 / (1.0 + dot(phys, vec3(0.2126, 0.7152, 0.0722)));
 
-          // Coral horizon -> magenta twilight -> cobalt zenith over the scattering model.
           vec3 art = mix(uHorizonColor, uMidColor, smoothstep(0.02, 0.3, h));
           art = mix(art, uZenithColor, smoothstep(0.24, 0.8, h));
           vec3 col = mix(phys, art, 0.82);
 
           col += uSunGlowColor * pow(sunAmt, 14.0) * 0.32;
-          col += vec3(1.0, 0.55, 0.3) * pow(sunAmt, 80.0) * 0.6;
+          col += vec3(1.0, 0.55, 0.3) * pow(sunAmt, 80.0) * 0.5;
 
-          // Turquoise dusk glow over the Atlantic
           float eastGlow = max(dot(d, normalize(vec3(0.9, 0.08, 0.1))), 0.0);
           col += vec3(0.1, 0.34, 0.5) * pow(eastGlow, 3.0) * (1.0 - smoothstep(0.0, 0.45, h)) * 0.45;
 
@@ -203,13 +238,12 @@ export class AtmospherePipeline {
             float mask = smoothstep(0.46, 0.82, c)
               * smoothstep(0.03, 0.18, d.y)
               * (1.0 - smoothstep(0.28, 0.92, d.y));
-            vec3 cloudCol = mix(vec3(0.5, 0.2, 0.46), vec3(1.3, 0.62, 0.36), pow(sunAmt, 1.6) * 0.85 + 0.15);
+            vec3 cloudCol = mix(vec3(0.5, 0.2, 0.46), vec3(1.2, 0.6, 0.35), pow(sunAmt, 1.6) * 0.85 + 0.15);
             col = mix(col, cloudCol, mask * 0.6);
           }
 
-          col += vec3(5.0, 3.1, 1.6) * smoothstep(0.99975, 0.99988, sunAmt) * uSunDiscStrength;
+          col += vec3(2.8, 1.85, 1.1) * smoothstep(0.99975, 0.99988, sunAmt) * uSunDiscStrength;
 
-          // Smooth horizon blend below y = 0 so no hard dark-orange band shows at sea edge
           if (d.y < 0.0) {
             vec3 belowHorizon = mix(uHorizonColor, uOceanBounce, smoothstep(0.0, 0.25, -d.y));
             col = mix(col, belowHorizon, smoothstep(0.0, 0.06, -d.y));
@@ -228,18 +262,15 @@ export class AtmospherePipeline {
   _buildSkyAndPMREM() {
     this.skyMesh = this._createSky();
 
-    // Bake realistic PMREM reflections from our sunset dome
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-
     const envScene = new THREE.Scene();
-    // Bake the very same sky, minus the sun disc (the directional light supplies that).
     this.skyUniforms.uSunDiscStrength.value = 0;
     envScene.add(this.skyMesh);
 
-    // Add subtle warm/cyan neon bounce cards into the environment cube for metallic car & wet asphalt reflections!
+    // Calibrated neon & sunset bounce cards so wet asphalt & clearcoat reflect color without square glints
     const bouncePink = new THREE.Mesh(
       new THREE.PlaneGeometry(18, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 0.42, 1.25), side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.05, 0.3, 0.72), side: THREE.DoubleSide })
     );
     bouncePink.position.set(-14, 4, 0);
     bouncePink.lookAt(0, 0, 0);
@@ -247,7 +278,7 @@ export class AtmospherePipeline {
 
     const bounceCyan = new THREE.Mesh(
       new THREE.PlaneGeometry(18, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 1.55, 1.95), side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.24, 0.92, 1.12), side: THREE.DoubleSide })
     );
     bounceCyan.position.set(14, 3, -8);
     bounceCyan.lookAt(0, 0, 0);
@@ -255,7 +286,7 @@ export class AtmospherePipeline {
 
     const bounceAmber = new THREE.Mesh(
       new THREE.PlaneGeometry(16, 6),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 1.2, 0.65), side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.15, 0.72, 0.42), side: THREE.DoubleSide })
     );
     bounceAmber.position.set(-8, 6, -15);
     bounceAmber.lookAt(0, 0, 0);
@@ -265,9 +296,8 @@ export class AtmospherePipeline {
     this.skyUniforms.uSunDiscStrength.value = 1;
     this.scene.add(this.skyMesh);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.9;
+    this.scene.environmentIntensity = 0.82;
 
-    // Cleanup temporary env scene objects
     bouncePink.geometry.dispose();
     bouncePink.material.dispose();
     bounceCyan.geometry.dispose();
@@ -278,8 +308,7 @@ export class AtmospherePipeline {
   }
 
   _buildLights() {
-    // Low golden-hour sun
-    this.sunLight = new THREE.DirectionalLight('#ff853b', 3.5);
+    this.sunLight = new THREE.DirectionalLight('#ff853b', 3.4);
     this.sunLight.position.copy(LIGHT_DIR).multiplyScalar(LIGHT_DISTANCE);
     this.sunLight.castShadow = true;
     const mapSize = SHADOW_MAP_SIZE[this.quality] ?? SHADOW_MAP_SIZE.high;
@@ -294,17 +323,14 @@ export class AtmospherePipeline {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Cool twilight fill
-    this.hemiLight = new THREE.HemisphereLight('#4b6cb7', '#161a2e', 1.35);
+    this.hemiLight = new THREE.HemisphereLight('#4b6cb7', '#1c2036', 1.38);
     this.scene.add(this.hemiLight);
 
-    // Cool coastal cyan rim light from the Atlantic side for silhouette pop
-    this.rimLight = new THREE.DirectionalLight('#4ad8f5', 0.55);
+    this.rimLight = new THREE.DirectionalLight('#4ad8f5', 0.52);
     this.rimLight.position.set(60, 28, 36);
     this.scene.add(this.rimLight);
   }
 
-  /** Bias grows with texel size so lower tiers do not show shadow acne at grazing angles. */
   _calibrateShadowBias(mapSize) {
     const texel = (SHADOW_HALF_SIZE * 2) / mapSize;
     this.sunLight.shadow.bias = -0.00015;
@@ -312,7 +338,7 @@ export class AtmospherePipeline {
   }
 
   _buildFog() {
-    this.scene.fog = new THREE.FogExp2('#5a3050', 0.0048);
+    this.scene.fog = new THREE.FogExp2('#5a3050', 0.0046);
   }
 
   _buildComposer() {
@@ -320,7 +346,6 @@ export class AtmospherePipeline {
     const w = Math.max(1, size.x);
     const h = Math.max(1, size.y);
 
-    // Keep HDR RT free of 4x MSAA so forward shading + post bloom run smoothly at 60 FPS everywhere
     this.renderTarget = new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType,
       samples: 0,
@@ -329,13 +354,15 @@ export class AtmospherePipeline {
     this.composer = new EffectComposer(this.renderer, this.renderTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-    // UnrealBloomPass starts its blur chain at half the composer resolution.
-    // The threshold keeps the halo to neon signs, lamp globes, car lights and the sun.
+    // Soft-clamp extreme HDR spikes before UnrealBloomPass to eliminate square glare orbs
+    this.clampPass = new ShaderPass(BloomPreClampShader);
+    this.composer.addPass(this.clampPass);
+
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(w, h),
       BLOOM_STRENGTH[this.quality] ?? BLOOM_STRENGTH.high,
-      0.58,
-      1.04
+      0.45,
+      BLOOM_THRESHOLD
     );
     this.bloomPass.enabled = this.quality !== 'low';
     this.composer.addPass(this.bloomPass);
@@ -349,11 +376,15 @@ export class AtmospherePipeline {
 
   setQuality(quality) {
     this.quality = quality;
-    const dpr = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : quality === 'medium' ? 1.25 : 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : quality === 'medium' ? 1.2 : 1);
     this.renderer.setPixelRatio(dpr);
     if (this.bloomPass) {
       this.bloomPass.enabled = quality !== 'low';
       this.bloomPass.strength = BLOOM_STRENGTH[quality] ?? BLOOM_STRENGTH.low;
+      this.bloomPass.threshold = BLOOM_THRESHOLD;
+    }
+    if (this.clampPass) {
+      this.clampPass.enabled = quality !== 'low';
     }
     const mapSize = SHADOW_MAP_SIZE[quality] ?? SHADOW_MAP_SIZE.low;
     if (this.sunLight && this.sunLight.shadow.mapSize.x !== mapSize) {
@@ -365,10 +396,6 @@ export class AtmospherePipeline {
     this.resize(window.innerWidth, window.innerHeight);
   }
 
-  /**
-   * Keeps the directional sun shadow frustum centered around the active player/car position
-   * so shadows remain razor sharp everywhere on the 250m strip.
-   */
   update(elapsed, focusPos) {
     if (this.skyUniforms) {
       this.skyUniforms.uTime.value = elapsed;
@@ -381,7 +408,6 @@ export class AtmospherePipeline {
     }
   }
 
-  /** Moves the shadow frustum in whole texels, in light space, to stop edge shimmer. */
   _followShadow(focusPos) {
     const texel = (SHADOW_HALF_SIZE * 2) / this.sunLight.shadow.mapSize.x;
     const right = new THREE.Vector3(0, 1, 0).cross(LIGHT_DIR).normalize();
@@ -419,6 +445,7 @@ export class AtmospherePipeline {
   dispose() {
     this.envRenderTarget?.dispose();
     this.renderTarget?.dispose();
+    this.clampPass?.dispose();
     this.bloomPass?.dispose();
     this.gradePass?.dispose();
     this.outputPass?.dispose();

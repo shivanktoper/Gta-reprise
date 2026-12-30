@@ -1,3 +1,4 @@
+// src/characters/AutoRigLoader.js
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -40,14 +41,18 @@ const CLIP_ALIASES = {
 };
 
 const NPC_WARDROBE_PALETTES = [
-  { skin: '#cf926a', shirt: '#e05b7b', pants: '#252b3b', shoe: '#e2dcd4', hair: '#1d1410' },
-  { skin: '#b5744e', shirt: '#299aa8', pants: '#c4b49a', shoe: '#f0ece6', hair: '#141110' },
-  { skin: '#dca47e', shirt: '#49b89c', pants: '#2e3444', shoe: '#dcd6ce', hair: '#3b2418' },
-  { skin: '#8d563a', shirt: '#f0b849', pants: '#1f232e', shoe: '#e8e4de', hair: '#121010' },
-  { skin: '#d89b74', shirt: '#8f6bd4', pants: '#343b4e', shoe: '#242730', hair: '#4a2618' },
-  { skin: '#c1815a', shirt: '#ede6dc', pants: '#26384d', shoe: '#d5cec4', hair: '#211815' },
-  { skin: '#e2ae8c', shirt: '#d9534f', pants: '#2b2d36', shoe: '#ece8e1', hair: '#5a3320' },
-  { skin: '#9d6244', shirt: '#4589d6', pants: '#bfb097', shoe: '#e4dfd7', hair: '#161211' },
+  { skin: '#d49872', jacket: '#e05b7b', shirt: '#f6efe8', pants: '#232a3b', shoe: '#e8e2da', hair: '#1d1410' },
+  { skin: '#a96844', jacket: '#1b9aa8', shirt: '#f2ece4', pants: '#bcae96', shoe: '#f2eee8', hair: '#141110' },
+  { skin: '#e0ab86', jacket: '#39b08e', shirt: '#ffffff', pants: '#2d3446', shoe: '#dcd6ce', hair: '#4a2b1a' },
+  { skin: '#7c482e', jacket: '#ebaa38', shirt: '#f8f4ee', pants: '#1c202b', shoe: '#ece8e0', hair: '#110f0f' },
+  { skin: '#cc8a63', jacket: '#7d5cc6', shirt: '#f3ede5', pants: '#323a4f', shoe: '#242730', hair: '#311e15' },
+  { skin: '#b97752', jacket: '#dc5448', shirt: '#ede6dc', pants: '#22364c', shoe: '#e2dbd2', hair: '#1e1613' },
+  { skin: '#e4b392', jacket: '#2d72c4', shirt: '#f9f6f1', pants: '#c8b89f', shoe: '#ede8e0', hair: '#693c23' },
+  { skin: '#95583b', jacket: '#d6689a', shirt: '#f5efe7', pants: '#252934', shoe: '#e4dfd7', hair: '#161211' },
+  { skin: '#c4835b', jacket: '#283244', shirt: '#f2b862', pants: '#1e2430', shoe: '#e9e5dd', hair: '#271a14' },
+  { skin: '#d89d76', jacket: '#c94c65', shirt: '#f4f0ea', pants: '#374151', shoe: '#dcd6ce', hair: '#3d2518' },
+  { skin: '#865035', jacket: '#42a8b8', shirt: '#f6f2eb', pants: '#282d3a', shoe: '#f0ece5', hair: '#131010' },
+  { skin: '#dfaa85', jacket: '#578b5e', shirt: '#f7f3ec', pants: '#2d313d', shoe: '#e5e0d8', hair: '#55321e' },
 ];
 
 let npcCloneCounter = 0;
@@ -173,7 +178,7 @@ export const RIM_UNIFORMS = {
  */
 function applyCharacterShaders(material) {
   const rim = material.userData.viceRim || { strength: 1.0, power: 3.2 };
-  const surfaceMode = material.userData.viceSurfaceType ?? 0.0; // 0=fabric/mixed, 1=skin, 2=hair, 3=eye
+  const surfaceMode = material.userData.viceSurfaceType ?? 0.0;
   const street = material.userData.viceStreetwear || null;
 
   material.onBeforeCompile = (shader) => {
@@ -246,38 +251,51 @@ function applyCharacterShaders(material) {
           float weave = twill * 0.042;
 
           if ( vp.y < 0.115 ) {
-            float sole = smoothstep( 0.034, 0.024, vp.y );
-            zoneCol = mix( uViceShoeColor, vec3( 0.92, 0.91, 0.89 ), sole );
-            vZoneRough = mix( 0.42, 0.72, sole );
-          } else if ( vp.y < 0.87 && abs( vp.x ) < 0.25 ) {
-            float belt = smoothstep( 0.835, 0.845, vp.y ) * smoothstep( 0.875, 0.865, vp.y );
-            float seam = smoothstep( 0.014, 0.0, abs( abs( vp.x ) - 0.115 ) ) * 0.06;
-            zoneCol = mix( uVicePantsColor + weave * 0.85 - seam, vec3( 0.08, 0.06, 0.05 ), belt );
+            // Sneakers with crisp white midsole & subtle toe cap
+            float sole = smoothstep( 0.036, 0.024, vp.y );
+            zoneCol = mix( uViceShoeColor, vec3( 0.93, 0.92, 0.90 ), sole );
+            vZoneRough = mix( 0.44, 0.72, sole );
+          } else if ( vp.y < 0.89 && abs( vp.x ) < 0.23 ) {
+            // Tailored denim / chino trousers + leather belt & buckle
+            float belt = smoothstep( 0.85, 0.86, vp.y ) * smoothstep( 0.895, 0.885, vp.y );
+            float buckle = belt * smoothstep( 0.038, 0.022, abs( vp.x ) ) * step( 0.04, vp.z );
+            float seam = smoothstep( 0.014, 0.0, abs( abs( vp.x ) - 0.115 ) ) * 0.055;
+            vec3 denimCol = uVicePantsColor + weave * 0.9 - seam;
+            zoneCol = mix( denimCol, vec3( 0.07, 0.055, 0.045 ), belt );
+            zoneCol = mix( zoneCol, vec3( 0.78, 0.66, 0.42 ), buckle );
             vZoneRough = mix( 0.86, 0.34, belt );
             vZoneCloth = 1.0 - belt;
-          } else if ( abs( vp.x ) > 0.31 && vp.y > 0.45 && vp.y < 1.56 ) {
-            float sleeve = smoothstep( 1.24, 1.28, vp.y );
+          } else if ( abs( vp.x ) > 0.21 && vp.y > 0.55 && vp.y < 1.56 ) {
+            // Handles both T-pose (elbow around |x|=0.46) and A-pose (elbow around y=1.13)
+            float sleeveT = smoothstep( 0.50, 0.43, abs( vp.x ) );
+            float sleeveA = smoothstep( 1.09, 1.16, vp.y );
+            float sleeve = sleeveT * sleeveA;
             zoneCol = mix( uViceSkinColor, uViceJacketColor + weave, sleeve );
             vZoneRough = mix( 0.46, 0.78, sleeve );
             vZoneSkin = 1.0 - sleeve;
             vZoneCloth = sleeve;
-          } else if ( vp.y < 1.44 ) {
-            float chestOpen = smoothstep( 0.11, 0.06, abs( vp.x ) ) * step( 0.0, vp.z );
-            float vNeck = step( 1.31, vp.y ) * smoothstep( 0.08, 0.035, abs( vp.x ) ) * step( 0.01, vp.z );
-            vec3 torsoFabric = mix( uViceJacketColor + weave, uViceShirtColor + weave * 0.8, chestOpen );
+          } else if ( vp.y < 1.46 ) {
+            // Open tailored jacket over crisp Vice shirt + V-neck skin collar
+            float chestOpen = smoothstep( 0.105, 0.055, abs( vp.x ) ) * step( 0.0, vp.z );
+            float lapel = smoothstep( 0.018, 0.0, abs( abs( vp.x ) - 0.085 ) ) * step( 0.0, vp.z ) * 0.06;
+            float vNeck = step( 1.32, vp.y ) * smoothstep( 0.075, 0.03, abs( vp.x ) ) * step( 0.01, vp.z );
+            vec3 torsoFabric = mix( uViceJacketColor + weave - lapel, uViceShirtColor + weave * 0.7, chestOpen );
             zoneCol = mix( torsoFabric, uViceSkinColor, vNeck );
             vZoneRough = mix( 0.78, 0.46, vNeck );
             vZoneSkin = vNeck;
             vZoneCloth = 1.0 - vNeck;
           } else {
-            float hairMask = smoothstep( 1.63, 1.67, vp.y ) + smoothstep( 1.54, 1.60, vp.y ) * smoothstep( 0.02, -0.04, vp.z );
-            hairMask = clamp( hairMask, 0.0, 1.0 );
+            // Head, warm skin face/neck & sculpted dark hair cap/back/temples
+            float crownHair = smoothstep( 1.665, 1.695, vp.y );
+            float backHair = smoothstep( 1.53, 1.59, vp.y ) * smoothstep( 0.02, -0.045, vp.z );
+            float templeHair = smoothstep( 1.61, 1.65, vp.y ) * smoothstep( 0.05, 0.075, abs( vp.x ) ) * smoothstep( 0.05, 0.0, vp.z );
+            float hairMask = clamp( crownHair + backHair + templeHair, 0.0, 1.0 );
             zoneCol = mix( uViceSkinColor, uViceHairColor, hairMask );
-            vZoneRough = mix( 0.46, 0.44, hairMask );
+            vZoneRough = mix( 0.46, 0.40, hairMask );
             vZoneSkin = 1.0 - hairMask;
             vZoneHair = hairMask;
           }
-          // Subtle warm ambient occlusion crease under arms/collar so silhouette reads naturally
+
           float torsoAO = smoothstep( 0.92, 1.35, vp.y ) * 0.08 + 0.92;
           diffuseColor.rgb = zoneCol * mix( 1.0, torsoAO, vZoneCloth );`
         )
@@ -318,12 +336,12 @@ function applyCharacterShaders(material) {
         vec3 rimAlbedo = mix( vec3( 1.0 ), diffuseColor.rgb, 0.35 );
         outgoingLight += rimTint * rimAlbedo * ( rimFresnel * rimSkyMask * uRimStrength );
 
-        // Warm subsurface wrap-diffuse for skin (both street-shader & textured characters)
+        // Warm subsurface wrap-diffuse for skin
         float isSkinMask = ${street ? 'vZoneSkin' : '( uSurfaceType > 0.5 && uSurfaceType < 1.5 ? 1.0 : 0.0 )'};
         if ( isSkinMask > 0.01 ) {
-          float sssWrap = saturate( ( dot( rimWorldNormal, uRimSunDirection ) + 0.45 ) / 1.45 );
+          float sssWrap = saturate( ( dot( rimWorldNormal, uRimSunDirection ) + 0.48 ) / 1.48 );
           float sssRim = pow( 1.0 - saturate( dot( normal, rimViewDir ) ), 2.2 );
-          outgoingLight += diffuseColor.rgb * vec3( 0.42, 0.15, 0.08 ) * ( ( sssWrap * 0.55 + sssRim * 0.25 ) * isSkinMask );
+          outgoingLight += diffuseColor.rgb * vec3( 0.44, 0.16, 0.08 ) * ( ( sssWrap * 0.58 + sssRim * 0.25 ) * isSkinMask );
         }
 
         // Anisotropic strand-shifted highlight for hair
@@ -348,7 +366,7 @@ function applyCharacterShaders(material) {
     shader.fragmentShader = frag;
   };
 
-  material.customProgramCacheKey = () => (street ? 'vice-streetwear-v2' : 'vice-char-pbr-v2');
+  material.customProgramCacheKey = () => (street ? 'vice-streetwear-v3' : 'vice-char-pbr-v3');
   material.needsUpdate = true;
   return material;
 }
@@ -432,7 +450,6 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
     phys.roughnessMap = null;
     phys.metalness = 0.0;
     phys.metalnessMap = null;
-    // Prevent chalky white plastic skin when donor material has no albedo texture
     if (!phys.map && phys.color.r > 0.85 && phys.color.g > 0.85 && phys.color.b > 0.85) {
       phys.color.set('#cb8b64');
     }
@@ -479,18 +496,18 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
 }
 
 /**
- * Applies multi-zone Vice City streetwear PBR styling onto human donor rigs (e.g. npc_pedestrian)
- * and attaches sleek Vice Wayfarer sunglasses to Marcus's head bone.
+ * Applies multi-zone Vice City streetwear PBR styling onto human/mannequin donor rigs
+ * (such as Xbot.glb or npc_pedestrian) and attaches sleek Wayfarer sunglasses to Marcus.
  */
 function applyViceStreetwear(rig, style) {
   const presets = {
     marcus_vice: {
       skinColor: new THREE.Color('#c88860'),
-      jacketColor: new THREE.Color('#197c8c'),
-      shirtColor: new THREE.Color('#ede7df'),
-      pantsColor: new THREE.Color('#1d2433'),
+      jacketColor: new THREE.Color('#187b8c'),
+      shirtColor: new THREE.Color('#f2ece4'),
+      pantsColor: new THREE.Color('#1d2638'),
       shoeColor: new THREE.Color('#e8e2da'),
-      hairColor: new THREE.Color('#171210'),
+      hairColor: new THREE.Color('#16110f'),
     },
     pedestrian_vice: {
       skinColor: new THREE.Color('#d29a72'),
@@ -502,8 +519,7 @@ function applyViceStreetwear(rig, style) {
     },
   };
 
-  const palette = presets[style];
-  if (!palette) return;
+  const palette = presets[style] || presets.marcus_vice;
 
   rig.pivot.updateMatrixWorld(true);
   const invPivot = new THREE.Matrix4().copy(rig.pivot.matrixWorld).invert();
@@ -537,7 +553,7 @@ function applyViceStreetwear(rig, style) {
     obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
   });
 
-  if (style === 'marcus_vice' && rig.boneMap.head) {
+  if (style === 'marcus_vice' && rig.boneMap.head && !rig.boneMap.head.getObjectByName('MarcusSunglasses')) {
     const headBone = rig.boneMap.head;
     const scaleInv = 1 / Math.max(0.01, rig.scale);
     headBone.updateWorldMatrix(true, false);
@@ -558,13 +574,13 @@ function applyViceStreetwear(rig, style) {
       envMapIntensity: 2.0,
     });
 
-    const lensGeo = new THREE.BoxGeometry(0.058 * scaleInv, 0.032 * scaleInv, 0.012 * scaleInv);
+    const lensGeo = new THREE.BoxGeometry(0.056 * scaleInv, 0.03 * scaleInv, 0.012 * scaleInv);
     const leftLens = new THREE.Mesh(lensGeo, lensMat);
-    leftLens.position.set(0.036 * scaleInv, 0.035 * scaleInv, 0.105 * scaleInv);
+    leftLens.position.set(0.034 * scaleInv, 0.032 * scaleInv, 0.098 * scaleInv);
     const rightLens = new THREE.Mesh(lensGeo, lensMat);
-    rightLens.position.set(-0.036 * scaleInv, 0.035 * scaleInv, 0.105 * scaleInv);
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.145 * scaleInv, 0.01 * scaleInv, 0.014 * scaleInv), frameMat);
-    bridge.position.set(0, 0.044 * scaleInv, 0.104 * scaleInv);
+    rightLens.position.set(-0.034 * scaleInv, 0.032 * scaleInv, 0.098 * scaleInv);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.14 * scaleInv, 0.01 * scaleInv, 0.014 * scaleInv), frameMat);
+    bridge.position.set(0, 0.041 * scaleInv, 0.097 * scaleInv);
     shades.add(leftLens, rightLens, bridge);
     headBone.add(shades);
   }
@@ -878,8 +894,8 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
 }
 
 /**
- * Loads a character GLB, normalizes height to 1.78m, applies realistic modern streetwear PBR
- * materials (matte denim/cotton with sheen 0.45, warm SSS skin, dark/auburn hair, sneakers),
+ * Loads a character GLB, normalizes height to 1.78m, automatically detects raw untextured
+ * mannequin rigs (e.g. Xbot.glb) to apply tailored Rockstar PBR Vice City streetwear,
  * and builds semantic bone & clip maps.
  */
 export async function loadCharacterRig(url, {
@@ -955,8 +971,23 @@ export async function loadCharacterRig(url, {
     hasSkeleton: skinnedMeshes.length > 0 && Boolean(primarySkinnedMesh?.skeleton),
   };
 
-  if (style === 'marcus_vice' || style === 'pedestrian_vice') {
-    applyViceStreetwear(rig, style);
+  // Detect raw mannequin / untextured rigs (such as Xbot.glb) so Marcus & NPCs NEVER appear white/grey
+  const hasAlbedoMap = skinnedMeshes.some((sm) => {
+    const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+    return mats.some((m) => Boolean(m?.map));
+  });
+  const isMannequinMaterial = skinnedMeshes.some((sm) => {
+    const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+    return mats.some((m) => /beta_surface|alpha_surface|mannequin|xbot|robot/i.test(m?.name || ''));
+  });
+
+  let resolvedStyle = style;
+  if (resolvedStyle === 'default' && (!hasAlbedoMap || isMannequinMaterial || /xbot/i.test(url))) {
+    resolvedStyle = /npc|ped|crowd/i.test(`${name} ${url}`) ? 'pedestrian_vice' : 'marcus_vice';
+  }
+
+  if (resolvedStyle === 'marcus_vice' || resolvedStyle === 'pedestrian_vice') {
+    applyViceStreetwear(rig, resolvedStyle);
   }
 
   captureRigRestPose(pivot);
@@ -970,10 +1001,15 @@ export async function loadVehicleGLB(url, { onProgress = null } = {}) {
   });
 }
 
+/**
+ * Clones a character rig and applies randomized wardrobe palettes (jacket, shirt, pants,
+ * skinTone, hairColor) so every sidewalk NPC is visually distinct.
+ */
 export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null } = {}) {
   const clonedModel = SkeletonUtils.clone(baseRig.model);
   const clonedMaterials = [];
-  const wardrobe = NPC_WARDROBE_PALETTES[npcCloneCounter++ % NPC_WARDROBE_PALETTES.length];
+  const paletteIndex = npcCloneCounter++;
+  const wardrobe = NPC_WARDROBE_PALETTES[paletteIndex % NPC_WARDROBE_PALETTES.length];
 
   clonedModel.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
@@ -996,19 +1032,30 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
 
         if (hasStreetShader) {
           const srcStreet = srcMat.userData.viceStreetwear;
-          const jacketBase = new THREE.Color(wardrobe.shirt);
-          if (shouldTint) jacketBase.lerp(colorTint, 0.55);
+          const jacketBase = new THREE.Color(wardrobe.jacket);
+          if (shouldTint) jacketBase.lerp(colorTint, 0.35);
           matCopy.userData.viceStreetwear = {
             bindToPivot: srcStreet.bindToPivot,
             skinColor: new THREE.Color(wardrobe.skin),
             jacketColor: jacketBase,
-            shirtColor: new THREE.Color('#f4ede3'),
+            shirtColor: new THREE.Color(wardrobe.shirt),
             pantsColor: new THREE.Color(wardrobe.pants),
             shoeColor: new THREE.Color(wardrobe.shoe),
             hairColor: new THREE.Color(wardrobe.hair),
           };
-        } else if (shouldTint && matCopy.userData.viceSurfaceType === 0.0) {
-          matCopy.color.lerp(colorTint, 0.65);
+        } else {
+          const surface = classifySurface(matCopy.name || '', obj.name || '');
+          if (surface === 'skin') {
+            matCopy.color.lerp(new THREE.Color(wardrobe.skin), 0.38);
+          } else if (surface === 'hair') {
+            matCopy.color.set(wardrobe.hair);
+          } else if (surface === 'fabric' || surface === 'mixed') {
+            const targetCol = /pant|jean|short|skirt|bottom/i.test(`${matCopy.name} ${obj.name}`)
+              ? new THREE.Color(wardrobe.pants)
+              : new THREE.Color(wardrobe.jacket);
+            if (shouldTint) targetCol.lerp(colorTint, 0.3);
+            matCopy.color.lerp(targetCol, matCopy.map ? 0.55 : 0.88);
+          }
         }
 
         applyCharacterShaders(matCopy);
@@ -1044,6 +1091,64 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
       for (const m of clonedMaterials) m.dispose();
     },
   };
+}
+
+/**
+ * Soft separation steering so pedestrians step smoothly around on-foot protagonists
+ * (0.75m separation radius) instead of walking straight through them.
+ */
+export function applyPlayerNpcSeparation(npcs, activePlayers, dt, minRadius = 0.75) {
+  if (!npcs || !activePlayers || dt <= 0) return;
+  const players = Array.isArray(activePlayers) ? activePlayers : [activePlayers];
+  const steerRadius = minRadius + 0.55;
+
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    if (!npc?.pivot) continue;
+    const np = npc.pivot.position;
+
+    for (let j = 0; j < players.length; j++) {
+      const pl = players[j];
+      if (!pl?.pivot || pl.inVehicle) continue;
+      const pp = pl.pivot.position;
+
+      const dx = np.x - pp.x;
+      const dz = np.z - pp.z;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq < steerRadius * steerRadius && distSq > 1e-6) {
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const nz = dz / dist;
+
+        // Tangential step-aside vector so pedestrians naturally sidestep around the player
+        const sideSign = ((i % 2 === 0 ? 1 : -1) * (nx >= 0 ? 1 : -1)) || 1;
+        const tx = -nz * sideSign;
+        const tz = nx * sideSign;
+
+        if (dist < minRadius) {
+          const overlap = minRadius - dist;
+          const push = Math.min(overlap, 3.2 * dt);
+          np.x += nx * push + tx * push * 0.45;
+          np.z += nz * push + tz * push * 0.45;
+        } else {
+          const steerWeight = (steerRadius - dist) / (steerRadius - minRadius);
+          const sidestep = steerWeight * 1.45 * dt;
+          np.x += (tx * 0.8 + nx * 0.35) * sidestep;
+          np.z += (tz * 0.8 + nz * 0.35) * sidestep;
+        }
+
+        if (typeof npc.yaw === 'number') {
+          const avoidYaw = Math.atan2(tx + nx * 0.4, tz + nz * 0.4);
+          let diff = avoidYaw - npc.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          npc.yaw += diff * Math.min(1, dt * 3.5);
+          npc.pivot.rotation.y = npc.yaw;
+        }
+      }
+    }
+  }
 }
 
 /**

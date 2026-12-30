@@ -128,7 +128,7 @@
         cursor: pointer;
       }
 
-      /* Whisper-quiet, zero-overlap HUD */
+      /* Whisper-quiet, zero-overlap responsive HUD */
       .hud {
         position: fixed;
         inset: 0;
@@ -149,27 +149,30 @@
       /* Top-Left: Dynamic District + State */
       .hud-topleft {
         position: fixed;
-        top: 18px;
-        left: 20px;
-        max-width: calc(34vw - 24px);
+        top: clamp(10px, 2vh, 18px);
+        left: clamp(8px, 2vw, 20px);
+        max-width: calc(30vw - 12px);
       }
 
       .location-pill {
         display: inline-flex;
         align-items: center;
-        gap: 9px;
-        padding: 8px 13px;
+        gap: clamp(5px, 1vw, 9px);
+        max-width: 100%;
+        padding: clamp(5px, 1vw, 8px) clamp(8px, 1.4vw, 13px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 11px;
+        font-size: clamp(8.5px, 1.3vw, 11px);
         font-weight: 500;
-        letter-spacing: 0.14em;
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .location-pill .dot {
@@ -180,13 +183,18 @@
         flex-shrink: 0;
       }
 
+      #hud-mode {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
       /* Top-Center: Compact single-line Mission Objective Bar */
       .hud-topcenter {
         position: fixed;
-        top: 18px;
+        top: clamp(10px, 2vh, 18px);
         left: 50%;
         transform: translateX(-50%);
-        max-width: min(440px, 34vw);
+        max-width: clamp(150px, 31vw, 440px);
         display: flex;
         justify-content: center;
       }
@@ -194,15 +202,16 @@
       .mission-objective-bar {
         display: inline-flex;
         align-items: center;
-        gap: 10px;
-        padding: 8px 16px;
+        gap: clamp(5px, 1vw, 10px);
+        max-width: 100%;
+        padding: clamp(5px, 1vw, 8px) clamp(8px, 1.5vw, 16px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 11px;
-        letter-spacing: 0.14em;
+        font-size: clamp(8.5px, 1.3vw, 11px);
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
@@ -213,36 +222,46 @@
       .mission-objective-bar .mission-tag {
         color: var(--hud-gold);
         font-weight: 600;
+        flex-shrink: 0;
+      }
+
+      #mission-objective-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       /* Top-Right: Strict vertical stack (Character -> FPS/Quality -> Wanted Stars) */
       .hud-topright {
         position: fixed;
-        top: 18px;
-        right: 20px;
+        top: clamp(10px, 2vh, 18px);
+        right: clamp(8px, 2vw, 20px);
         display: flex;
         flex-direction: column;
         align-items: flex-end;
-        gap: 6px;
-        max-width: calc(30vw - 20px);
+        gap: clamp(4px, 0.8vh, 6px);
+        max-width: calc(28vw - 12px);
         pointer-events: auto;
       }
 
       .char-badge {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 7px 12px;
+        gap: clamp(5px, 0.9vw, 8px);
+        max-width: 100%;
+        padding: clamp(4px, 0.8vw, 7px) clamp(7px, 1.2vw, 12px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 11px;
+        font-size: clamp(8.5px, 1.3vw, 11px);
         font-weight: 600;
-        letter-spacing: 0.14em;
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         color: var(--hud-text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .char-dot {
@@ -251,80 +270,90 @@
         border-radius: 50%;
         background: var(--hud-gold);
         box-shadow: none !important;
+        flex-shrink: 0;
       }
 
       .key-cap {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 2px 6px;
+        padding: 2px clamp(4px, 0.7vw, 6px);
         background: rgba(255, 255, 255, 0.06);
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 4px;
-        font-size: 9px;
+        font-size: clamp(7.5px, 1vw, 9px);
         font-weight: 600;
-        letter-spacing: 0.12em;
+        letter-spacing: 0.1em;
         color: var(--hud-gold);
+        flex-shrink: 0;
       }
 
       .perf-row {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 5px 10px;
+        gap: clamp(4px, 0.8vw, 8px);
+        padding: clamp(4px, 0.7vw, 5px) clamp(7px, 1.1vw, 10px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
+        white-space: nowrap;
       }
 
       .fps-pill {
-        font-size: 10px;
+        font-size: clamp(8px, 1.15vw, 10px);
         font-weight: 500;
-        letter-spacing: 0.14em;
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         color: var(--hud-muted);
       }
 
       .perf-sep {
         color: rgba(255, 255, 255, 0.18);
-        font-size: 10px;
+        font-size: clamp(8px, 1.1vw, 10px);
       }
 
-      .quality-select {
-        appearance: none;
+      /* Non-focusable custom div pill for graphics quality (eliminates select focus trap) */
+      .quality-pill-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        -webkit-user-select: none;
         background: transparent;
         border: none;
         outline: none;
         color: var(--hud-gold);
         font-family: var(--hud-font);
-        font-size: 10px;
+        font-size: clamp(8px, 1.15vw, 10px);
         font-weight: 600;
-        letter-spacing: 0.14em;
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         cursor: pointer;
         padding: 2px 4px;
+        border-radius: 4px;
+        transition: background 0.15s ease;
       }
 
-      .quality-select option {
-        background: #0c0e14;
-        color: var(--hud-text);
+      .quality-pill-btn:hover {
+        background: rgba(212, 178, 106, 0.14);
       }
 
       .wanted-row {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
-        padding: 5px 10px;
+        gap: clamp(2px, 0.5vw, 4px);
+        padding: clamp(4px, 0.7vw, 5px) clamp(7px, 1.1vw, 10px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 12px;
-        letter-spacing: 0.18em;
+        font-size: clamp(9.5px, 1.4vw, 12px);
+        letter-spacing: clamp(0.1em, 0.18vw, 0.18em);
         color: rgba(255, 255, 255, 0.16);
+        white-space: nowrap;
       }
 
       .wanted-row .star.active {
@@ -334,10 +363,10 @@
       /* Bottom-Left Minimap */
       .minimap-wrap {
         position: fixed;
-        left: 20px;
+        left: clamp(8px, 2vw, 20px);
         bottom: 48px;
-        width: 156px;
-        height: 156px;
+        width: clamp(118px, 18vw, 156px);
+        height: clamp(118px, 18vw, 156px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
@@ -379,18 +408,19 @@
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 11px;
+        font-size: clamp(9px, 1.3vw, 11px);
         letter-spacing: 0.14em;
         text-transform: uppercase;
         color: var(--hud-text);
+        white-space: nowrap;
       }
 
-      /* Bottom-Right Speedometer */
+      /* Bottom-Right Speedometer (visible when driving) */
       .speedo-card {
         position: fixed;
-        right: 20px;
+        right: clamp(8px, 2vw, 20px);
         bottom: 48px;
-        min-width: 168px;
+        min-width: clamp(132px, 20vw, 168px);
         padding: 12px 15px;
         background: var(--hud-bg);
         border: var(--hud-border);
@@ -408,7 +438,7 @@
       }
 
       .speed-val {
-        font-size: 30px;
+        font-size: clamp(24px, 3.6vw, 30px);
         font-weight: 600;
         letter-spacing: 0.06em;
         line-height: 1;
@@ -460,7 +490,7 @@
         left: 50%;
         bottom: 64px;
         transform: translateX(-50%);
-        width: min(640px, calc(100vw - 380px));
+        width: min(640px, calc(100vw - 320px));
         pointer-events: none;
         z-index: 30;
       }
@@ -473,18 +503,21 @@
         transform: translateX(-50%);
         display: inline-flex;
         align-items: center;
-        gap: 12px;
-        padding: 6px 14px;
+        gap: clamp(6px, 1.4vw, 12px);
+        max-width: calc(100vw - 24px);
+        padding: 6px clamp(8px, 1.8vw, 14px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 10px;
-        letter-spacing: 0.14em;
+        font-size: clamp(8px, 1.2vw, 10px);
+        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
         text-transform: uppercase;
         color: var(--hud-muted);
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       .controls-bar kbd {
@@ -498,7 +531,7 @@
         color: rgba(255, 255, 255, 0.18);
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-BnuvoBdk.js"></script>
+    <script type="module" crossorigin src="/assets/index-CErGm0XG.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-DZC2yCD-.css">
   </head>
   <body>
@@ -523,7 +556,7 @@
         <div class="brand-kicker error-kicker">ASSET / WEBGL DIAGNOSTIC</div>
         <h2 class="error-title">Unable to launch scene</h2>
         <p id="error-message" class="loading-status"></p>
-        <button id="retry-btn" class="action-btn" type="button">Retry</button>
+        <button id="retry-btn" class="action-btn" type="button" tabindex="-1">Retry</button>
       </div>
     </div>
 
@@ -556,16 +589,14 @@
         <div class="perf-row">
           <span id="fps-counter" class="fps-pill">-- FPS</span>
           <span class="perf-sep">·</span>
-          <select
+          <div
             id="quality-select"
-            class="quality-select"
+            class="quality-pill-btn"
+            role="button"
+            tabindex="-1"
             aria-label="Graphics Quality"
-            onchange="this.blur()"
-          >
-            <option value="high" selected>HIGH</option>
-            <option value="medium">MED</option>
-            <option value="low">LOW</option>
-          </select>
+            data-value="high"
+          >HIGH</div>
         </div>
 
         <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">
@@ -620,6 +651,99 @@
         <span><kbd>M</kbd> Missions</span>
       </div>
     </div>
-
+
+    <script>
+      (function () {
+        // 1. Custom non-focusable Quality Pill API (compatible with .value and 'change' listeners)
+        var qEl = document.getElementById('quality-select');
+        var levels = [
+          { value: 'high', label: 'HIGH' },
+          { value: 'medium', label: 'MED' },
+          { value: 'low', label: 'LOW' },
+        ];
+        var currentIndex = 0;
+
+        if (qEl) {
+          Object.defineProperty(qEl, 'value', {
+            get: function () {
+              return levels[currentIndex].value;
+            },
+            set: function (v) {
+              var idx = levels.findIndex(function (l) {
+                return l.value === v;
+              });
+              if (idx >= 0) {
+                currentIndex = idx;
+                qEl.dataset.value = levels[currentIndex].value;
+                qEl.textContent = levels[currentIndex].label;
+              }
+            },
+          });
+
+          qEl.addEventListener('mousedown', function (e) {
+            e.preventDefault();
+          });
+
+          qEl.addEventListener('click', function () {
+            currentIndex = (currentIndex + 1) % levels.length;
+            qEl.dataset.value = levels[currentIndex].value;
+            qEl.textContent = levels[currentIndex].label;
+            qEl.blur();
+            qEl.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+        }
+
+        // 2. Permanent Focus-Trap Prevention & Mission Menu M-key Close Safety Net
+        function findMissionModal() {
+          return document.querySelector(
+            '#mission-menu, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
+          );
+        }
+
+        function isElementVisible(el) {
+          if (!el) return false;
+          if (el.classList.contains('hidden')) return false;
+          var style = window.getComputedStyle(el);
+          return style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
+        }
+
+        window.__isMissionMenuOpen = function () {
+          return isElementVisible(findMissionModal());
+        };
+
+        window.addEventListener(
+          'keydown',
+          function (e) {
+            // Never allow Space / KeyM / KeyR / Tab to get trapped on a focused HUD button/control
+            var active = document.activeElement;
+            if (active && active !== document.body && active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA') {
+              active.blur();
+            }
+
+            if (e.code === 'KeyM' && !e.repeat) {
+              var modal = findMissionModal();
+              var wasOpen = isElementVisible(modal);
+              if (wasOpen) {
+                setTimeout(function () {
+                  var mNow = findMissionModal();
+                  if (isElementVisible(mNow)) {
+                    var closeBtn = mNow.querySelector(
+                      '#mission-close-btn, .mission-close, .close-btn, [data-close-mission], button[aria-label*="Close" i]'
+                    );
+                    if (closeBtn) {
+                      closeBtn.click();
+                    } else {
+                      mNow.classList.add('hidden');
+                      mNow.style.display = 'none';
+                    }
+                  }
+                }, 0);
+              }
+            }
+          },
+          true
+        );
+      })();
+    </script>
   </body>
 </html>
