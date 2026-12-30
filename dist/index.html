@@ -3,8 +3,502 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Ocean Drive — Miami Open-World Slice</title>
-    <script type="module" crossorigin src="/assets/index-C4JrvehV.js"></script>
+    <title>Ocean Drive — Miami Open-World Slice</title>
+    <style id="minimalist-hud-theme">
+      :root {
+        --hud-bg: rgba(10, 12, 16, 0.55);
+        --hud-bg-strong: rgba(10, 12, 16, 0.78);
+        --hud-border: 1px solid rgba(255, 255, 255, 0.08);
+        --hud-text: #eef0f4;
+        --hud-muted: rgba(238, 240, 244, 0.58);
+        --hud-gold: #d4b26a;
+        --hud-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #090b10;
+        color: var(--hud-text);
+        font-family: var(--hud-font);
+      }
+
+      #game-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      .overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(8, 10, 14, 0.88);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        z-index: 90;
+      }
+
+      .overlay.hidden,
+      .hud.hidden,
+      .hidden {
+        display: none !important;
+      }
+
+      .loading-card {
+        width: min(440px, calc(100vw - 32px));
+        padding: 28px 30px;
+        background: rgba(10, 12, 16, 0.76);
+        border: var(--hud-border);
+        border-radius: 8px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+
+      .brand-kicker {
+        font-size: 10px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: var(--hud-gold);
+        margin-bottom: 8px;
+      }
+
+      .brand-title {
+        margin: 0 0 10px;
+        font-size: 28px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+      }
+
+      .brand-title span {
+        color: var(--hud-gold);
+      }
+
+      .loading-status {
+        margin: 0 0 14px;
+        font-size: 12px;
+        letter-spacing: 0.05em;
+        color: var(--hud-muted);
+      }
+
+      .progress-track {
+        width: 100%;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+        margin-bottom: 12px;
+      }
+
+      .progress-bar {
+        width: 6%;
+        height: 100%;
+        background: var(--hud-gold);
+        transition: width 0.2s ease;
+      }
+
+      .loading-hint {
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: rgba(238, 240, 244, 0.42);
+      }
+
+      .action-btn {
+        margin-top: 8px;
+        padding: 8px 18px;
+        background: rgba(212, 178, 106, 0.14);
+        border: 1px solid rgba(212, 178, 106, 0.4);
+        border-radius: 4px;
+        color: var(--hud-text);
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        cursor: pointer;
+      }
+
+      /* Whisper-quiet, zero-overlap HUD */
+      .hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 20;
+        font-family: var(--hud-font);
+      }
+
+      .hud-panel {
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      }
+
+      /* Top-Left: Dynamic District + State */
+      .hud-topleft {
+        position: fixed;
+        top: 18px;
+        left: 20px;
+        max-width: calc(34vw - 24px);
+      }
+
+      .location-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 13px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+        white-space: nowrap;
+      }
+
+      .location-pill .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--hud-gold);
+        flex-shrink: 0;
+      }
+
+      /* Top-Center: Compact single-line Mission Objective Bar */
+      .hud-topcenter {
+        position: fixed;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: min(440px, 34vw);
+        display: flex;
+        justify-content: center;
+      }
+
+      .mission-objective-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 16px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .mission-objective-bar .mission-tag {
+        color: var(--hud-gold);
+        font-weight: 600;
+      }
+
+      /* Top-Right: Strict vertical stack (Character -> FPS/Quality -> Wanted Stars) */
+      .hud-topright {
+        position: fixed;
+        top: 18px;
+        right: 20px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        max-width: calc(30vw - 20px);
+        pointer-events: auto;
+      }
+
+      .char-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+      }
+
+      .char-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--hud-gold);
+        box-shadow: none !important;
+      }
+
+      .key-cap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 2px 6px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 4px;
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.12em;
+        color: var(--hud-gold);
+      }
+
+      .perf-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 10px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+
+      .fps-pill {
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-muted);
+      }
+
+      .perf-sep {
+        color: rgba(255, 255, 255, 0.18);
+        font-size: 10px;
+      }
+
+      .quality-select {
+        appearance: none;
+        background: transparent;
+        border: none;
+        outline: none;
+        color: var(--hud-gold);
+        font-family: var(--hud-font);
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        cursor: pointer;
+        padding: 2px 4px;
+      }
+
+      .quality-select option {
+        background: #0c0e14;
+        color: var(--hud-text);
+      }
+
+      .wanted-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 5px 10px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 12px;
+        letter-spacing: 0.18em;
+        color: rgba(255, 255, 255, 0.16);
+      }
+
+      .wanted-row .star.active {
+        color: var(--hud-gold);
+      }
+
+      /* Bottom-Left Minimap */
+      .minimap-wrap {
+        position: fixed;
+        left: 20px;
+        bottom: 48px;
+        width: 156px;
+        height: 156px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        overflow: hidden;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+
+      #minimap-canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .minimap-compass {
+        position: absolute;
+        top: 6px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        color: var(--hud-gold);
+        pointer-events: none;
+      }
+
+      /* Interaction Prompt (lifted clear of legend & dialogue) */
+      .prompt-pill {
+        position: fixed;
+        left: 50%;
+        bottom: 132px;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        padding: 7px 14px;
+        background: var(--hud-bg-strong);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+      }
+
+      /* Bottom-Right Speedometer */
+      .speedo-card {
+        position: fixed;
+        right: 20px;
+        bottom: 48px;
+        min-width: 168px;
+        padding: 12px 15px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        text-align: right;
+      }
+
+      .speedo-main {
+        display: flex;
+        align-items: baseline;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+
+      .speed-val {
+        font-size: 30px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        line-height: 1;
+        color: var(--hud-text);
+      }
+
+      .speed-unit {
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        color: var(--hud-muted);
+      }
+
+      .speedo-meta {
+        margin-top: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-muted);
+      }
+
+      .gear-pill,
+      .ind-pill {
+        padding: 2px 6px;
+        border: var(--hud-border);
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--hud-text);
+      }
+
+      .ind-pill.on {
+        color: var(--hud-gold);
+        border-color: rgba(212, 178, 106, 0.35);
+      }
+
+      .paint-label {
+        max-width: 105px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* Lifted Dialogue Slot (clear of bottom control legend) */
+      #dialogue-hud-anchor {
+        position: fixed;
+        left: 50%;
+        bottom: 64px;
+        transform: translateX(-50%);
+        width: min(640px, calc(100vw - 380px));
+        pointer-events: none;
+        z-index: 30;
+      }
+
+      /* Bottom Control Legend */
+      .controls-bar {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        padding: 6px 14px;
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--hud-muted);
+        white-space: nowrap;
+      }
+
+      .controls-bar kbd {
+        font-family: inherit;
+        color: var(--hud-gold);
+        font-weight: 600;
+        margin-right: 3px;
+      }
+
+      .controls-sep {
+        color: rgba(255, 255, 255, 0.18);
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-BnuvoBdk.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-DZC2yCD-.css">
   </head>
   <body>
@@ -13,13 +507,13 @@
     <!-- Loading Overlay -->
     <div id="loading-overlay" class="overlay">
       <div class="loading-card">
-        <div class="brand-kicker">MIAMI BEACH • 250M × 250M SLICE</div>
+        <div class="brand-kicker">MIAMI BEACH · 600M × 600M DISTRICT</div>
         <h1 class="brand-title">OCEAN <span>DRIVE</span></h1>
         <p id="loading-status" class="loading-status">Initializing WebGL2 sunset pipeline…</p>
         <div class="progress-track">
           <div id="loading-bar" class="progress-bar"></div>
         </div>
-        <div class="loading-hint">Real GLB rigs • Retargeted locomotion • Cannon-es raycast vehicle</div>
+        <div class="loading-hint">Real GLB rigs · Retargeted locomotion · Cannon-es raycast vehicle</div>
       </div>
     </div>
 
@@ -33,48 +527,69 @@
       </div>
     </div>
 
-    <!-- Minimal GTA-style HUD -->
+    <!-- Minimalist Hairline Obsidian HUD -->
     <div id="hud" class="hud hidden">
-      <!-- Top-left location banner -->
+      <!-- Top-Left: Dynamic District + Mode -->
       <div class="hud-topleft">
         <div class="location-pill">
           <span class="dot"></span>
-          <span>OCEAN DRIVE</span>
-          <span class="sep">•</span>
-          <span id="hud-mode">ON FOOT</span>
+          <span id="hud-mode">ON FOOT · OCEAN DRIVE</span>
         </div>
       </div>
 
-      <!-- Top-right active character + FPS + quality -->
+      <!-- Top-Center: Compact Single-Line Mission Objective Bar -->
+      <div class="hud-topcenter">
+        <div id="mission-objective-bar" class="mission-objective-bar hidden">
+          <span id="mission-objective-tag" class="mission-tag">MISSION</span>
+          <span id="mission-objective-text">EXPLORE VICE BEACH</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Vertical Stack: Character -> FPS/Quality -> Wanted Stars -->
       <div class="hud-topright">
         <div id="char-badge" class="char-badge">
           <span id="char-dot" class="char-dot"></span>
           <span id="char-name">MARCUS</span>
           <span class="key-cap">TAB</span>
         </div>
+
         <div class="perf-row">
           <span id="fps-counter" class="fps-pill">-- FPS</span>
-          <select id="quality-select" class="quality-select" aria-label="Graphics Quality">
+          <span class="perf-sep">·</span>
+          <select
+            id="quality-select"
+            class="quality-select"
+            aria-label="Graphics Quality"
+            onchange="this.blur()"
+          >
             <option value="high" selected>HIGH</option>
             <option value="medium">MED</option>
             <option value="low">LOW</option>
           </select>
         </div>
+
+        <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">
+          <span class="star">★</span>
+          <span class="star">★</span>
+          <span class="star">★</span>
+          <span class="star">★</span>
+          <span class="star">★</span>
+        </div>
       </div>
 
-      <!-- Bottom-left live radar minimap -->
+      <!-- Bottom-Left Live Radar Minimap -->
       <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="168" height="168"></canvas>
         <div class="minimap-compass">N</div>
       </div>
 
-      <!-- Dynamic interaction prompt -->
+      <!-- Dynamic Interaction Prompt -->
       <div id="prompt-pill" class="prompt-pill hidden">
         <span class="key-cap">F</span>
         <span id="prompt-text">ENTER SUPERCAR</span>
       </div>
 
-      <!-- Bottom-right speedometer (visible when driving) -->
+      <!-- Bottom-Right Speedometer (visible when driving) -->
       <div id="speedo-card" class="speedo-card hidden">
         <div class="speedo-main">
           <span id="speed-val" class="speed-val">0</span>
@@ -87,18 +602,24 @@
         </div>
       </div>
 
-      <!-- Subtle bottom control legend -->
+      <!-- Anchor slot above legend for DialogueSystem -->
+      <div id="dialogue-hud-anchor"></div>
+
+      <!-- Whisper-Quiet Bottom Control Legend -->
       <div class="controls-bar">
         <span><kbd>WASD</kbd> Move</span>
+        <span class="controls-sep">·</span>
         <span><kbd>SHIFT</kbd> Sprint</span>
+        <span class="controls-sep">·</span>
         <span><kbd>TAB</kbd> Switch</span>
-        <span><kbd>F</kbd> Vehicle</span>
-        <span><kbd>L</kbd> Lights</span>
-        <span><kbd>C</kbd> Paint</span>
-        <span><kbd>E</kbd> Emote</span>
-        <span><kbd>DRAG</kbd> Look</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>F</kbd> Car</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>B</kbd> Emotes</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>M</kbd> Missions</span>
       </div>
     </div>
-
+
   </body>
 </html>

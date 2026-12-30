@@ -87,6 +87,7 @@ class OceanDriveGame {
     this.fpsFrames = 0;
     this.fpsAccum = 0;
     this.currentFps = 60;
+    this._minimapFrame = 0;
 
     this._tmpCarPos = new THREE.Vector3();
     this._tmpFocus = new THREE.Vector3();
@@ -106,7 +107,8 @@ class OceanDriveGame {
         antialias: true,
         powerPreference: 'high-performance',
       });
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      // Cap pixelRatio at 1.5 for crisp visuals + steady 50-60 FPS on integrated GPUs
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       this.renderer.setSize(window.innerWidth, window.innerHeight);
 
       this.scene = new THREE.Scene();
@@ -172,10 +174,12 @@ class OceanDriveGame {
 
       const allOccluders = [...this.city.cameraOccluders, ...this.districts.cameraOccluders];
       const allObstacles = [...this.city.obstacles, ...this.districts.obstacles];
+      const allBoxObstacles = [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])];
 
       this.player = new PlayerController(this.scene, this.camera, {
         occluders: allOccluders,
         obstacles: allObstacles,
+        boxObstacles: allBoxObstacles,
         bounds: this.districts.bounds,
         groundSampler: (x, z) => this.districts.sampleGroundHeight(x, z),
       });
@@ -183,12 +187,12 @@ class OceanDriveGame {
       this.player.registerProtagonist('male', maleRig, {
         displayName: 'MARCUS',
         spawn: WORLD.spawns.male,
-        accentColor: '#3cf2ff',
+        accentColor: '#d4b26a',
       });
       this.player.registerProtagonist('female', femaleRig, {
         displayName: 'LUCIA',
         spawn: WORLD.spawns.female,
-        accentColor: '#ff4eb8',
+        accentColor: '#e288b4',
       });
 
       this.player.onCharacterSwitch = (next) => this._updateCharacterBadge(next);
@@ -201,7 +205,10 @@ class OceanDriveGame {
 
       this.emoteController = new EmoteController(this.scene, this.crowd);
       this.traffic = new TrafficManager(this.scene, this.districts.getTrafficLoops());
-      this.wanted = new WantedSystem(this.scene);
+      this.wanted = new WantedSystem(this.scene, {
+        obstacles: allObstacles,
+        boxObstacles: allBoxObstacles,
+      });
       this.dialogue = new DialogueSystem(this.camera);
       this.missions = new MissionManager(this.scene, {
         player: this.player,
@@ -272,7 +279,7 @@ class OceanDriveGame {
     if (!ch) return;
     charName.textContent = ch.displayName;
     charDot.style.background = ch.accentColor;
-    charDot.style.boxShadow = `0 0 10px ${ch.accentColor}`;
+    charDot.style.boxShadow = 'none';
   }
 
   _bindUI() {
@@ -293,6 +300,14 @@ class OceanDriveGame {
 
     qualitySelect.addEventListener('change', () => {
       this.atmosphere.setQuality(qualitySelect.value);
+      qualitySelect.blur();
+    });
+
+    qualitySelect.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        qualitySelect.blur();
+      }
     });
 
     canvas.addEventListener('dblclick', () => {
@@ -314,7 +329,7 @@ class OceanDriveGame {
     }
 
     if (this.input.consumePress('Tab')) {
-      if (this.vehicle.state === 'driving') {
+      if (this.vehicle.state === 'driving' || this.vehicle.state === 'entering') {
         const res = this.vehicle.exit();
         if (res && res.driver) {
           res.driver.pivot.position.copy(res.exitPos);
@@ -323,6 +338,7 @@ class OceanDriveGame {
           res.driver.vel.set(0, 0, 0);
         }
       }
+      this.emoteController.cancel();
       const next = this.player.switchCharacter();
       this.missions.onCharacterSwitch(next);
     }
@@ -330,10 +346,11 @@ class OceanDriveGame {
     if (this.input.consumePress('KeyF')) {
       const active = this.player.getActive();
       if (this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5)) {
+        this.emoteController.cancel(active);
         active.inVehicle = true;
         this.vehicle.enter(active);
         this.player.camYaw = this.vehicle.getYaw() + Math.PI;
-      } else if (this.vehicle.state === 'driving') {
+      } else if (this.vehicle.state === 'driving' || this.vehicle.state === 'entering') {
         const res = this.vehicle.exit();
         if (res && res.driver) {
           res.driver.pivot.position.copy(res.exitPos);
@@ -357,7 +374,7 @@ class OceanDriveGame {
   _updateHUD() {
     const active = this.player.getActive();
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
-    const driving = this.vehicle.state === 'driving';
+    const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
     const nearCar = !driving && this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5);
 
     const focusPos = driving ? carPos : active.pivot.position;
@@ -377,7 +394,9 @@ class OceanDriveGame {
       promptPill.classList.add('hidden');
     }
 
-    this._renderMinimap(active, carPos, driving);
+    if ((this._minimapFrame++ & 1) === 0) {
+      this._renderMinimap(active, carPos, driving);
+    }
   }
 
   _renderMinimap(active, carPos, driving) {
@@ -393,39 +412,39 @@ class OceanDriveGame {
 
     mmCtx.clearRect(0, 0, w, h);
 
-    mmCtx.fillStyle = '#18142a';
+    mmCtx.fillStyle = '#0e1118';
     mmCtx.fillRect(0, 0, w, h);
 
     const oceanX = toX(WORLD.waterlineX);
-    mmCtx.fillStyle = '#114d6e';
+    mmCtx.fillStyle = '#113c57';
     mmCtx.fillRect(oceanX, 0, w - oceanX, h);
 
-    mmCtx.fillStyle = 'rgba(218, 190, 148, 0.35)';
+    mmCtx.fillStyle = 'rgba(218, 190, 148, 0.25)';
     mmCtx.fillRect(toX(WORLD.boardwalkOuterX), 0, oceanX - toX(WORLD.boardwalkOuterX), h);
 
-    mmCtx.fillStyle = '#9c6e44';
+    mmCtx.fillStyle = '#7e5c3c';
     for (const pz of [-168, -195, -222, -249]) {
       mmCtx.fillRect(toX(54), toY(pz) - 2, 88 * scale, 4);
     }
 
-    mmCtx.fillStyle = 'rgba(60, 242, 255, 0.22)';
+    mmCtx.fillStyle = 'rgba(212, 178, 106, 0.16)';
     mmCtx.fillRect(toX(-205), toY(-24), 46 * scale, 48 * scale);
-    mmCtx.fillStyle = '#3cf2ff';
+    mmCtx.fillStyle = '#d4b26a';
     mmCtx.beginPath();
-    mmCtx.arc(toX(-182), toY(0), 7 * scale, 0, Math.PI * 2);
+    mmCtx.arc(toX(-182), toY(0), 6.5 * scale, 0, Math.PI * 2);
     mmCtx.fill();
 
-    mmCtx.fillStyle = 'rgba(255, 78, 184, 0.16)';
+    mmCtx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     mmCtx.fillRect(toX(WORLD.hotelBackX), toY(-120), (WORLD.hotelFrontX - WORLD.hotelBackX) * scale, 240 * scale);
 
-    mmCtx.fillStyle = '#333447';
+    mmCtx.fillStyle = '#252936';
     mmCtx.fillRect(toX(-WORLD.roadHalfWidth), 0, WORLD.roadWidth * scale, h);
     mmCtx.fillRect(toX(-154), toY(-260), 18 * scale, 520 * scale);
     mmCtx.fillRect(toX(-238), toY(-230), 16 * scale, 460 * scale);
     mmCtx.fillRect(toX(-245), toY(-148), 295 * scale, 16 * scale);
     mmCtx.fillRect(toX(-245), toY(132), 260 * scale, 16 * scale);
 
-    mmCtx.fillStyle = '#ffba52';
+    mmCtx.fillStyle = 'rgba(238, 240, 244, 0.65)';
     for (const tv of this.traffic.vehicles) {
       const tx = toX(tv.root.position.x);
       const ty = toY(tv.root.position.z);
@@ -434,7 +453,7 @@ class OceanDriveGame {
 
     const policeRed = Math.floor(this.elapsed * 8) % 2 === 0;
     for (const pc of this.wanted.cruisers) {
-      mmCtx.fillStyle = policeRed ? '#ff3858' : '#3894ff';
+      mmCtx.fillStyle = policeRed ? '#e04f5f' : '#4a8ef2';
       mmCtx.beginPath();
       mmCtx.arc(toX(pc.root.position.x), toY(pc.root.position.z), 3.6, 0, Math.PI * 2);
       mmCtx.fill();
@@ -442,14 +461,14 @@ class OceanDriveGame {
 
     const wp = this.missions.getActiveWaypoint();
     if (wp) {
-      mmCtx.strokeStyle = '#ff4eb8';
-      mmCtx.lineWidth = 2;
+      mmCtx.strokeStyle = '#d4b26a';
+      mmCtx.lineWidth = 1.6;
       mmCtx.beginPath();
       mmCtx.arc(toX(wp.x), toY(wp.z), 5.5, 0, Math.PI * 2);
       mmCtx.stroke();
-      mmCtx.fillStyle = '#3cf2ff';
+      mmCtx.fillStyle = '#eef0f4';
       mmCtx.beginPath();
-      mmCtx.arc(toX(wp.x), toY(wp.z), 2.8, 0, Math.PI * 2);
+      mmCtx.arc(toX(wp.x), toY(wp.z), 2.4, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
@@ -457,17 +476,14 @@ class OceanDriveGame {
       if (ch === active) continue;
       mmCtx.fillStyle = ch.accentColor;
       mmCtx.beginPath();
-      mmCtx.arc(toX(ch.pivot.position.x), toY(ch.pivot.position.z), 3.8, 0, Math.PI * 2);
+      mmCtx.arc(toX(ch.pivot.position.x), toY(ch.pivot.position.z), 3.6, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
-    mmCtx.fillStyle = '#ff5268';
+    mmCtx.fillStyle = '#eef0f4';
     mmCtx.beginPath();
-    mmCtx.arc(toX(carPos.x), toY(carPos.z), 4.0, 0, Math.PI * 2);
+    mmCtx.arc(toX(carPos.x), toY(carPos.z), 3.6, 0, Math.PI * 2);
     mmCtx.fill();
-    mmCtx.strokeStyle = '#fff';
-    mmCtx.lineWidth = 1;
-    mmCtx.stroke();
 
     mmCtx.save();
     mmCtx.translate(cx, cy);
@@ -495,11 +511,20 @@ class OceanDriveGame {
 
     this._handleGlobalActions();
 
+    // Suppress Space handbrake whenever dialogue is open (including non-camera-locked lines)
+    const dialogueWasOpen = this.dialogue.isActive();
     this.dialogue.update(dt, this.input);
+    const suppressHandbrake = dialogueWasOpen || this.dialogue.isActive();
     this.player.cameraLocked = this.dialogue.isCutsceneLocked();
 
     if (!this.dialogue.isCutsceneLocked()) {
-      this.vehicle.applyControls(this.input, dt);
+      const carInput = suppressHandbrake
+        ? {
+            getMoveAxes: () => this.input.getMoveAxes(),
+            isDown: (code) => (code === 'Space' ? false : this.input.isDown(code)),
+          }
+        : this.input;
+      this.vehicle.applyControls(carInput, dt);
     }
 
     this.physicsAccum += dt;
@@ -512,11 +537,14 @@ class OceanDriveGame {
     this.vehicle.syncVisuals();
 
     this.player.update(dt, this.input, this.vehicle);
+    // Keep driver's seated cockpit pose & steering-wheel grip synced after AnimationMixer updates
+    this.vehicle.syncDriverPose?.();
+
     const active = this.player.getActive();
     this.emoteController.update(dt, active, this.input);
 
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
-    const driving = this.vehicle.state === 'driving';
+    const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
     const playerWorldPos = driving ? carPos : active.pivot.position;
 
     this.crowd.update(dt, {
@@ -536,7 +564,7 @@ class OceanDriveGame {
       playerPos: playerWorldPos,
     });
 
-    this.missions.update(dt);
+    this.missions.update(dt, this.input);
     this.city.update(dt, this.elapsed);
     this.districts.update(dt, this.elapsed);
 

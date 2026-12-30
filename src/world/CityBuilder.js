@@ -38,10 +38,10 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
 
 /**
  * Builds the Ocean Drive Miami Beachfront district:
- * - Wet 4-lane asphalt with natural aggregate depressions, road studs, beveled curbs & storm drains
+ * - Wet 4-lane asphalt with non-overlapping Y layers & polygonOffset, coastal turnaround barriers
  * - Worn thermoplastic crosswalks, terrazzo sidewalks, teak boardwalk, beach + lifeguard tower
- * - True 3D Art Deco hotels with recessed window bays, extruded sills, 3D balconies, arched awnings & stucco normal maps
- * - Instanced Vice City street props: bistro tables/chairs, neon menus, hydrants, parking meters, palm planters & light pools
+ * - True 3D Art Deco hotels with normalized lobby glass emissives and full player/AI wall colliders
+ * - Grounded sidewalk cafe tables/chairs (y = WORLD.curbHeight / 0.15) & instanced street props
  */
 export class CityBuilder {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true } = {}) {
@@ -56,6 +56,7 @@ export class CityBuilder {
 
     this.cameraOccluders = [];
     this.obstacles = [];
+    this.boxObstacles = [];
     this.neonMaterials = [];
     this.palmShaderUniforms = [];
     this.palmCrowns = [];
@@ -83,6 +84,39 @@ export class CityBuilder {
     }
   }
 
+  _registerBoxCollider(centerX, centerZ, halfW, halfD) {
+    this.boxObstacles.push({
+      x: centerX,
+      z: centerZ,
+      halfW,
+      halfD,
+      minX: centerX - halfW,
+      maxX: centerX + halfW,
+      minZ: centerZ - halfD,
+      maxZ: centerZ + halfD,
+    });
+
+    // Also populate inner-perimeter circles so circle-only obstacle checks cannot clip walls
+    const step = 3.2;
+    const r = 1.65;
+    const ixMin = centerX - halfW + r;
+    const ixMax = centerX + halfW - r;
+    const izMin = centerZ - halfD + r;
+    const izMax = centerZ + halfD - r;
+    if (ixMax <= ixMin || izMax <= izMin) {
+      this.obstacles.push({ x: centerX, z: centerZ, radius: Math.max(halfW, halfD) });
+      return;
+    }
+    for (let z = izMin; z <= izMax + 0.01; z += step) {
+      this.obstacles.push({ x: ixMin, z, radius: r });
+      this.obstacles.push({ x: ixMax, z, radius: r });
+    }
+    for (let x = ixMin + step; x < ixMax - 0.01; x += step) {
+      this.obstacles.push({ x, z: izMin, radius: r });
+      this.obstacles.push({ x, z: izMax, radius: r });
+    }
+  }
+
   _buildTextures() {
     this.asphaltTex = createWetAsphaltTextures(this.maxAnisotropy);
     this.sidewalkTex = createSidewalkTextures(this.maxAnisotropy);
@@ -94,7 +128,7 @@ export class CityBuilder {
   }
 
   _buildRoadAndGround() {
-    // 1. Main 4-lane Ocean Drive wet asphalt (roughness=1.0 so roughnessMap drives aggregate vs mirror water)
+    // 1. Main 4-lane Ocean Drive wet asphalt at base y = 0.0
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.asphaltTex.map,
       roughnessMap: this.asphaltTex.roughnessMap,
@@ -102,28 +136,29 @@ export class CityBuilder {
       normalScale: new THREE.Vector2(1.15, 1.15),
       roughness: 1.0,
       metalness: 0.08,
-      envMapIntensity: 1.55,
+      envMapIntensity: 1.45,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     });
 
     const roadGeo = new THREE.PlaneGeometry(WORLD.roadWidth, WORLD.size);
     roadGeo.rotateX(-Math.PI / 2);
     const road = new THREE.Mesh(roadGeo, roadMat);
-    road.position.y = 0;
+    road.position.y = 0.0;
     road.receiveShadow = true;
     road.name = 'OceanDriveAsphalt';
     this.group.add(road);
 
-    // Horizon road aprons extending Ocean Drive north & south across the expanded 600m world
+    // Non-overlapping north/south road aprons with coastal turnaround barriers at z = ±152
     const apronTexMap = this.asphaltTex.map.clone();
-    apronTexMap.repeat.set(1, 12);
+    apronTexMap.repeat.set(1, 2);
     apronTexMap.needsUpdate = true;
-
     const apronRoughMap = this.asphaltTex.roughnessMap.clone();
-    apronRoughMap.repeat.set(1, 12);
+    apronRoughMap.repeat.set(1, 2);
     apronRoughMap.needsUpdate = true;
-
     const apronNormMap = this.asphaltTex.normalMap.clone();
-    apronNormMap.repeat.set(1, 12);
+    apronNormMap.repeat.set(1, 2);
     apronNormMap.needsUpdate = true;
 
     const apronMat = new THREE.MeshStandardMaterial({
@@ -134,16 +169,25 @@ export class CityBuilder {
       roughness: 1.0,
       metalness: 0.08,
       envMapIntensity: 1.35,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
     });
+
+    const apronLength = 34;
     for (const dir of [-1, 1]) {
-      const apron = new THREE.Mesh(new THREE.PlaneGeometry(WORLD.roadWidth, 240), apronMat);
+      const apron = new THREE.Mesh(new THREE.PlaneGeometry(WORLD.roadWidth, apronLength), apronMat);
       apron.rotation.x = -Math.PI / 2;
-      apron.position.set(0, -0.001, dir * (WORLD.halfSize + 120));
+      apron.position.set(0, -0.002, dir * (WORLD.halfSize + apronLength * 0.5));
       apron.receiveShadow = true;
       this.group.add(apron);
     }
 
-    // 2. Side streets connecting west into Downtown Vice Plaza
+    // North & South Ocean Drive Turnaround Barriers (clearly closes dead-ends beyond the z = ±140 avenues)
+    this._buildCoastalTurnaroundBarrier(-154, 1);
+    this._buildCoastalTurnaroundBarrier(154, -1);
+
+    // 2. Side streets connecting west from -WORLD.roadHalfWidth (no overlap inside main road)
     const sideRoadMat = new THREE.MeshStandardMaterial({
       color: '#2c2f36',
       roughness: 0.72,
@@ -151,6 +195,9 @@ export class CityBuilder {
       normalMap: this.asphaltTex.normalMap,
       normalScale: new THREE.Vector2(0.75, 0.75),
       envMapIntensity: 1.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     for (const sz of WORLD.sideStreetsZ) {
       const alley = new THREE.Mesh(
@@ -158,7 +205,7 @@ export class CityBuilder {
         sideRoadMat
       );
       alley.rotation.x = -Math.PI / 2;
-      alley.position.set(-WORLD.roadHalfWidth - 57.5, 0.006, sz);
+      alley.position.set(-WORLD.roadHalfWidth - 57.5, 0.005, sz);
       alley.receiveShadow = true;
       this.group.add(alley);
     }
@@ -187,7 +234,7 @@ export class CityBuilder {
     eastSw.castShadow = true;
     this.group.add(eastSw);
 
-    // 4. True 3D Beveled Concrete Curbs along both sides of Ocean Drive
+    // 4. Beveled Concrete Curbs along Ocean Drive
     const curbMat = new THREE.MeshStandardMaterial({
       color: '#d8d0c7',
       normalMap: this.stuccoTex.normalMap,
@@ -251,12 +298,12 @@ export class CityBuilder {
     if (dfMesh) this.group.add(dfMesh);
     if (dsMesh) this.group.add(dsMesh);
 
-    // 6. Instanced reflective Cat's-Eye road studs along the center double-yellow divider
+    // 6. Instanced reflective Cat's-Eye road studs
     const studGeo = new THREE.BoxGeometry(0.11, 0.022, 0.14);
     const studMat = new THREE.MeshStandardMaterial({
       color: '#ffbe3b',
       emissive: '#ff9a1c',
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.45,
       roughness: 0.25,
       metalness: 0.4,
     });
@@ -271,13 +318,13 @@ export class CityBuilder {
     const studs = buildInstanced(studGeo, studMat, studMatrices);
     if (studs) this.group.add(studs);
 
-    // West under-city ground apron
+    // West under-city ground apron (cleanly separated well below road planes)
     const cityBase = new THREE.Mesh(
-      new THREE.PlaneGeometry(520, 620),
-      new THREE.MeshStandardMaterial({ color: '#24202a', roughness: 0.88, metalness: 0.05 })
+      new THREE.PlaneGeometry(660, 720),
+      new THREE.MeshStandardMaterial({ color: '#1d1b24', roughness: 0.9, metalness: 0.04 })
     );
     cityBase.rotation.x = -Math.PI / 2;
-    cityBase.position.set(-280, -0.025, 0);
+    cityBase.position.set(-300, -0.05, 0);
     cityBase.receiveShadow = true;
     this.group.add(cityBase);
 
@@ -291,8 +338,51 @@ export class CityBuilder {
     this.physicsWorld.addBody(groundBody);
   }
 
+  _buildCoastalTurnaroundBarrier(zPos, faceDir) {
+    const barrier = new THREE.Group();
+    barrier.position.set(0, 0, zPos);
+
+    const concreteMat = new THREE.MeshStandardMaterial({
+      color: '#d8d0c7',
+      normalMap: this.stuccoTex.normalMap,
+      roughness: 0.78,
+    });
+    const chevronMat = new THREE.MeshStandardMaterial({
+      color: '#e59f34',
+      emissive: '#b86812',
+      emissiveIntensity: 0.35,
+      roughness: 0.45,
+    });
+    const postMat = new THREE.MeshStandardMaterial({ color: '#262b35', roughness: 0.4, metalness: 0.75 });
+
+    // Concrete jersey-style turnaround curb + planter wall
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(WORLD.roadWidth + 2.4, 0.9, 1.2), concreteMat);
+    wall.position.y = 0.45;
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    barrier.add(wall);
+
+    // Reflective chevron panels facing traffic
+    for (let x = -8; x <= 8; x += 4) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 1.25, 8), postMat);
+      post.position.set(x, 0.625, faceDir * 0.75);
+      barrier.add(post);
+
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.45, 0.08), chevronMat);
+      sign.position.set(x, 1.05, faceDir * 0.8);
+      barrier.add(sign);
+    }
+
+    this.group.add(barrier);
+    this._registerBoxCollider(0, zPos, WORLD.roadHalfWidth + 1.2, 0.85);
+
+    const bBody = new CANNON.Body({ mass: 0 });
+    bBody.addShape(new CANNON.Box(new CANNON.Vec3(WORLD.roadHalfWidth + 1.2, 0.8, 0.7)));
+    bBody.position.set(0, 0.8, zPos);
+    this.physicsWorld.addBody(bBody);
+  }
+
   _buildCrosswalks() {
-    // Worn thermoplastic zebra stripes with grit & normal relief
     const stripeMat = new THREE.MeshStandardMaterial({
       map: this.crosswalkTex.map,
       normalMap: this.crosswalkTex.normalMap,
@@ -300,7 +390,8 @@ export class CityBuilder {
       roughness: 0.68,
       metalness: 0.02,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const rampMat = new THREE.MeshStandardMaterial({ color: '#c8b9af', roughness: 0.82 });
 
@@ -314,7 +405,7 @@ export class CityBuilder {
       const count = 13;
       const spacing = (WORLD.roadWidth - 2.4) / (count - 1);
       for (let i = 0; i < count; i++) {
-        dummy.position.set(-WORLD.roadHalfWidth + 1.2 + i * spacing, 0.008, cw.z);
+        dummy.position.set(-WORLD.roadHalfWidth + 1.2 + i * spacing, 0.011, cw.z);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         stripeMatrices.push(dummy.matrix.clone());
@@ -342,7 +433,7 @@ export class CityBuilder {
         this.group.add(housing);
 
         const signalMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0.2, 2.2, 1.3),
+          color: new THREE.Color(0.2, 1.8, 1.15),
         });
         const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.18), signalMat);
         lens.position.set(px - side * 0.17, WORLD.curbHeight + 3.12, pz);
@@ -358,13 +449,6 @@ export class CityBuilder {
     if (stripes) this.group.add(stripes);
   }
 
-  /**
-   * Builds 8 true 3D Art Deco hotels along Ocean Drive:
-   * - Recessed window bays (pier/spandrel exoskeleton 0.45m proud of glass wall)
-   * - Extruded sills, instanced mullions, 3D cantilevered balconies with metal railings
-   * - Arched ground-floor awnings & glowing interior lobby storefronts
-   * - Stepped parapets, vertical neon blade signs, rooftop AC units, stucco normal maps
-   */
   _buildArtDecoHotels() {
     const hotelDefs = [
       { name: 'DELANO', sub: 'MIAMI BEACH', z: -102, w: 24, h: 24, d: 22, body: '#f7eee8', trim: '#38e8ff', neon: '#ff49b0', accent: '#3cf2ff', style: 'tower' },
@@ -378,7 +462,7 @@ export class CityBuilder {
     ];
 
     const awningColors = ['#ff5a8a', '#2ec4b6', '#ff9f43', '#48dbfb', '#c56cf0'];
-    const glowTints = ['#ffdfb8', '#ffd2a8', '#ffe4c8', '#ffd6dd', '#ffe8bc'];
+    const glowTints = ['#ffcca0', '#ffc498', '#ffd2b0', '#ffbcc8', '#ffd8a8'];
     const rand = mulberry32(2026);
 
     const sillMatrices = [];
@@ -407,7 +491,7 @@ export class CityBuilder {
     const menuMat = new THREE.MeshStandardMaterial({
       color: '#191426',
       emissive: new THREE.Color('#ff8cd2'),
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 0.46,
       roughness: 0.35,
     });
     const pierStuccoMat = new THREE.MeshStandardMaterial({
@@ -445,18 +529,19 @@ export class CityBuilder {
         metalness: 0.03,
       });
 
+      // Normalized upper-floor window emissive so windows glow warmly without blinding bloom
       const glassMat = new THREE.MeshPhysicalMaterial({
         map: windowTex.map,
         emissiveMap: windowTex.emissiveMap,
         emissive: new THREE.Color(glowTints[idx % glowTints.length]),
-        emissiveIntensity: 0.82 + (idx % 3) * 0.1 + rand() * 0.12,
+        emissiveIntensity: 0.42 + (idx % 3) * 0.06 + rand() * 0.06,
         roughnessMap: windowTex.roughnessMap,
         roughness: 1.0,
-        metalness: 0.14,
-        clearcoat: 0.72,
-        clearcoatRoughness: 0.1,
-        reflectivity: 0.92,
-        envMapIntensity: 1.5,
+        metalness: 0.16,
+        clearcoat: 0.7,
+        clearcoatRoughness: 0.12,
+        reflectivity: 0.88,
+        envMapIntensity: 1.35,
       });
 
       const trimMat = new THREE.MeshStandardMaterial({
@@ -536,14 +621,20 @@ export class CityBuilder {
         }
       }
 
+      // Normalized ground-floor storefront glass (rich amber-lit interior, never blinding white)
       const lobbyGlass = new THREE.Mesh(
         new THREE.BoxGeometry(0.18, 3.3, cfg.w * 0.78),
-        new THREE.MeshStandardMaterial({
-          color: '#ffdcb4',
+        new THREE.MeshPhysicalMaterial({
+          color: '#2a2026',
+          map: windowTex.map,
+          emissiveMap: windowTex.emissiveMap,
           emissive: new THREE.Color(glowTints[idx % glowTints.length]),
-          emissiveIntensity: 1.18,
-          roughness: 0.18,
-          metalness: 0.1,
+          emissiveIntensity: 0.38,
+          roughness: 0.14,
+          metalness: 0.22,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+          envMapIntensity: 1.4,
         })
       );
       lobbyGlass.position.set(cfg.d * 0.5 - 0.16, 1.85, 0);
@@ -586,7 +677,7 @@ export class CityBuilder {
       building.add(parapet);
 
       const roofNeonMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(cfg.neon).multiplyScalar(1.38),
+        color: new THREE.Color(cfg.neon).multiplyScalar(1.22),
       });
       this.neonMaterials.push(roofNeonMat);
 
@@ -595,7 +686,7 @@ export class CityBuilder {
       building.add(frontNeon);
 
       const crownNeonMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(cfg.accent).multiplyScalar(1.42),
+        color: new THREE.Color(cfg.accent).multiplyScalar(1.24),
       });
       this.neonMaterials.push(crownNeonMat);
 
@@ -625,7 +716,7 @@ export class CityBuilder {
       });
       const hSignMat = new THREE.MeshBasicMaterial({
         map: hSignTex,
-        color: new THREE.Color(1.45, 1.45, 1.45),
+        color: new THREE.Color(1.12, 1.12, 1.12),
       });
       const hSign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(10.5, cfg.w * 0.65), 2.8), hSignMat);
       hSign.position.set(cfg.d * 0.5 + 0.28, cfg.h + 2.45, 0);
@@ -646,7 +737,7 @@ export class CityBuilder {
       });
       const vSignMat = new THREE.MeshBasicMaterial({
         map: vSignTex,
-        color: new THREE.Color(1.5, 1.5, 1.5),
+        color: new THREE.Color(1.15, 1.15, 1.15),
       });
       const vSideMat = new THREE.MeshStandardMaterial({ color: '#181122', roughness: 0.55, metalness: 0.6 });
       const bladeGeo = new THREE.BoxGeometry(1.7, 7.6, 0.28);
@@ -669,17 +760,20 @@ export class CityBuilder {
 
       if (idx === 2 || idx === 4) {
         const glowColor = idx === 2 ? cfg.neon : cfg.accent;
-        const pl = new THREE.PointLight(glowColor, 18, 38, 1.5);
+        const pl = new THREE.PointLight(glowColor, 16, 36, 1.5);
         pl.position.set(WORLD.hotelFrontX + 3.2, 5.4, cfg.z);
         this.group.add(pl);
       }
 
       this.group.add(building);
 
+      // Register both Cannon-es rigid collider AND player/AI perimeter wall colliders
       const hBody = new CANNON.Body({ mass: 0 });
       hBody.addShape(new CANNON.Box(new CANNON.Vec3(cfg.d * 0.5, cfg.h * 0.5, cfg.w * 0.5)));
       hBody.position.set(centerX, cfg.h * 0.5, cfg.z);
       this.physicsWorld.addBody(hBody);
+
+      this._registerBoxCollider(centerX, cfg.z, cfg.d * 0.5, cfg.w * 0.5);
     });
 
     const archLayers = [
@@ -705,7 +799,7 @@ export class CityBuilder {
       map: winTex.map,
       emissiveMap: winTex.emissiveMap,
       emissive: new THREE.Color('#ffd6b0'),
-      emissiveIntensity: 0.72,
+      emissiveIntensity: 0.45,
       roughnessMap: winTex.roughnessMap,
       roughness: 1.0,
       metalness: 0.22,
@@ -715,6 +809,8 @@ export class CityBuilder {
       reflectivity: 0.85,
       envMapIntensity: 1.35,
     });
+    const bandMatCyan = new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.3) });
+    const bandMatPink = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff4eb8').multiplyScalar(1.3) });
 
     for (let i = 0; i < 12; i++) {
       const h = 36 + rand() * 48;
@@ -725,12 +821,17 @@ export class CityBuilder {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), skylineMat);
       mesh.position.set(x, h * 0.5, z);
       this.group.add(mesh);
+      this._registerBoxCollider(x, z, d * 0.5, w * 0.5);
+
+      const bBody = new CANNON.Body({ mass: 0 });
+      bBody.addShape(new CANNON.Box(new CANNON.Vec3(d * 0.5, h * 0.5, w * 0.5)));
+      bBody.position.set(x, h * 0.5, z);
+      this.physicsWorld.addBody(bBody);
 
       if (rand() > 0.45) {
-        const bandCol = rand() > 0.5 ? '#ff4eb8' : '#3cf2ff';
         const band = new THREE.Mesh(
           new THREE.BoxGeometry(d + 0.4, 0.45, w + 0.4),
-          new THREE.MeshBasicMaterial({ color: new THREE.Color(bandCol).multiplyScalar(1.6) })
+          rand() > 0.5 ? bandMatPink : bandMatCyan
         );
         band.position.set(x, h - 1.2, z);
         this.group.add(band);
@@ -875,6 +976,7 @@ export class CityBuilder {
     stairs.castShadow = true;
     tower.add(stairs);
     this.group.add(tower);
+    this._registerBoxCollider(60, -18, 2.1, 2.1);
 
     const oceanGeo = new THREE.PlaneGeometry(1100, 1400, 32, 1);
     oceanGeo.rotateX(-Math.PI / 2);
@@ -1124,15 +1226,9 @@ export class CityBuilder {
     return geo;
   }
 
-  /**
-   * Builds rich Vice City street props & streetlamps using InstancedMesh for locked 50-60 FPS:
-   * - Streetlamps + warm light-pool decals on asphalt & sidewalks
-   * - Outdoor Art Deco cafe bistro tables, chairs & colorful umbrellas
-   * - Fire hydrants, parking meters, palm planter beds, coastal bollards
-   */
   _buildStreetPropsAndLamps() {
     const poleMat = new THREE.MeshStandardMaterial({ color: '#1f2833', roughness: 0.35, metalness: 0.82 });
-    const globeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.55, 1.0) });
+    const globeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.4, 0.92) });
 
     const lampPositions = [];
     for (let z = -98; z <= 98; z += 22) {
@@ -1155,8 +1251,8 @@ export class CityBuilder {
     poolCanvas.height = 128;
     const pCtx = poolCanvas.getContext('2d');
     const pGrad = pCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    pGrad.addColorStop(0, 'rgba(255, 195, 130, 0.34)');
-    pGrad.addColorStop(0.55, 'rgba(255, 165, 105, 0.12)');
+    pGrad.addColorStop(0, 'rgba(255, 195, 130, 0.30)');
+    pGrad.addColorStop(0.55, 'rgba(255, 165, 105, 0.10)');
     pGrad.addColorStop(1, 'rgba(255, 150, 90, 0.0)');
     pCtx.fillStyle = pGrad;
     pCtx.fillRect(0, 0, 128, 128);
@@ -1227,27 +1323,30 @@ export class CityBuilder {
     if (rims) this.group.add(rims);
     if (mulches) this.group.add(mulches);
 
+    // Sidewalk cafe tables & chairs grounded cleanly on sidewalk top (y = WORLD.curbHeight ~0.15)
     const tableMatrices = [];
     const tablePedMatrices = [];
     const chairSeatMatrices = [];
+    const chairLegMatrices = [];
     const chairBackMatrices = [];
     const umbrellaPoleMatrices = [];
     const umbrellaCapMatrices = [];
 
+    const sidewalkGroundY = Math.min(WORLD.curbHeight, 0.15);
     const hotelZs = [-102, -76, -36, -16, 14, 36, 76, 102];
     for (const hz of hotelZs) {
       for (const offset of [-5.2, 5.2]) {
         const tx = -14.8;
         const tz = hz + offset;
-        const ty = WORLD.curbHeight;
+        const ty = sidewalkGroundY;
 
-        dummy.position.set(tx, ty + 0.76, tz);
+        dummy.position.set(tx, ty + 0.75, tz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         tableMatrices.push(dummy.matrix.clone());
 
-        dummy.position.set(tx, ty + 0.38, tz);
+        dummy.position.set(tx, ty + 0.37, tz);
         dummy.updateMatrix();
         tablePedMatrices.push(dummy.matrix.clone());
 
@@ -1266,12 +1365,17 @@ export class CityBuilder {
           dummy.updateMatrix();
           chairSeatMatrices.push(dummy.matrix.clone());
 
-          dummy.position.set(tx, ty + 0.72, tz + czOff + dir * 0.18);
+          // Grounded chair pedestal connecting seat (ty + 0.44) down to sidewalk (ty)
+          dummy.position.set(tx, ty + 0.215, tz + czOff);
+          dummy.updateMatrix();
+          chairLegMatrices.push(dummy.matrix.clone());
+
+          dummy.position.set(tx, ty + 0.7, tz + czOff + dir * 0.18);
           dummy.updateMatrix();
           chairBackMatrices.push(dummy.matrix.clone());
         }
 
-        this.obstacles.push({ x: tx, z: tz, radius: 0.85 });
+        this.obstacles.push({ x: tx, z: tz, radius: 0.95 });
       }
     }
 
@@ -1283,6 +1387,7 @@ export class CityBuilder {
       buildInstanced(new THREE.CylinderGeometry(0.54, 0.54, 0.06, 12), whiteBistroMat, tableMatrices, { castShadow: true }),
       buildInstanced(new THREE.CylinderGeometry(0.06, 0.24, 0.74, 8), darkWroughtMat, tablePedMatrices, { castShadow: true }),
       buildInstanced(new THREE.CylinderGeometry(0.22, 0.22, 0.05, 10), whiteBistroMat, chairSeatMatrices, { castShadow: true }),
+      buildInstanced(new THREE.CylinderGeometry(0.04, 0.17, 0.43, 8), darkWroughtMat, chairLegMatrices, { castShadow: true }),
       buildInstanced(new THREE.BoxGeometry(0.38, 0.46, 0.05), darkWroughtMat, chairBackMatrices, { castShadow: true }),
       buildInstanced(new THREE.CylinderGeometry(0.035, 0.035, 2.25, 6), darkWroughtMat, umbrellaPoleMatrices),
       buildInstanced(new THREE.ConeGeometry(1.28, 0.42, 8), bistroCapMat, umbrellaCapMatrices, { castShadow: true }),
@@ -1403,7 +1508,7 @@ export class CityBuilder {
     this.crosswalkPhase += dt;
     const cycle = this.crosswalkPhase % 15;
     this.crosswalkGreen = cycle < 10;
-    const sigCol = this.crosswalkGreen ? [0.2, 2.2, 1.3] : [2.4, 0.35, 0.45];
+    const sigCol = this.crosswalkGreen ? [0.2, 1.8, 1.15] : [2.0, 0.35, 0.42];
     for (const s of this.trafficSignals) {
       s.mat.color.setRGB(sigCol[0], sigCol[1], sigCol[2]);
     }

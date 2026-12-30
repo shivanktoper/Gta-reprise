@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
-import { CharacterAnimator } from './AutoRigLoader.js';
+import { CharacterAnimator, restoreRigPose } from './AutoRigLoader.js';
 
 export function sampleGroundHeight(x, z) {
   void z;
@@ -18,14 +18,15 @@ export function sampleGroundHeight(x, z) {
 }
 
 /**
- * Multi-character GTA-style controller managing Marcus and Lucia with real-time Tab
- * camera swoop switching, inertia-driven locomotion, sprinting, over-the-shoulder
- * orbit camera, spring-arm collision raycasting, and 3-district bounds/ground sampling.
+ * Multi-character controller managing Marcus and Lucia with Tab camera swoop switching,
+ * clean upper-body bone reset on switch, smooth Ferrari cockpit camera transition,
+ * circle + AABB building wall collision, and 3-district ground sampling.
  */
 export class PlayerController {
   constructor(scene, camera, {
     occluders = [],
     obstacles = [],
+    boxObstacles = [],
     bounds = WORLD.bounds,
     groundSampler = sampleGroundHeight,
   } = {}) {
@@ -33,6 +34,7 @@ export class PlayerController {
     this.camera = camera;
     this.occluders = occluders;
     this.obstacles = obstacles;
+    this.boxObstacles = boxObstacles;
     this.bounds = bounds;
     this.groundSampler = groundSampler;
 
@@ -111,6 +113,23 @@ export class PlayerController {
     this.camera.lookAt(this.camLook);
   }
 
+  _resetUpperBodyRig(ch) {
+    if (!ch?.pivot) return;
+    ch.emoting = false;
+    const bm = ch.rig?.boneMap;
+    if (bm && ch.pivot.userData?._restPose) {
+      const upper = new Set([
+        bm.spine, bm.spine1, bm.spine2, bm.neck, bm.head,
+        bm.leftShoulder, bm.leftUpperArm, bm.leftLowerArm, bm.leftHand,
+        bm.rightShoulder, bm.rightUpperArm, bm.rightLowerArm, bm.rightHand,
+      ].filter(Boolean));
+      restoreRigPose(ch.pivot, (bone) => upper.has(bone));
+    }
+    ch.animator?.play('idle', { fadeDuration: 0.08, timeScale: 1 });
+    ch.animator?.mixer?.update(0);
+    ch.pivot.updateMatrixWorld(true);
+  }
+
   switchCharacter() {
     const keys = Object.keys(this.characters);
     if (keys.length < 2) return null;
@@ -123,6 +142,10 @@ export class PlayerController {
     const nextKey = keys[(keys.indexOf(this.activeKey) + 1) % keys.length];
     const next = this.characters[nextKey];
     if (!next) return current;
+
+    // Reset upper-body additive rotations cleanly on both characters during Tab switch
+    this._resetUpperBodyRig(current);
+    this._resetUpperBodyRig(next);
 
     this.switchAnim.fromPos.copy(this.camera.position);
     this.switchAnim.fromLook.copy(this.camLook);
@@ -142,7 +165,11 @@ export class PlayerController {
     const active = this.getActive();
     if (!active) return;
 
-    const driving = vehicle && vehicle.state === 'driving' && vehicle.driver === active;
+    const driving = Boolean(
+      vehicle &&
+      (vehicle.state === 'driving' || vehicle.state === 'entering') &&
+      vehicle.driver === active
+    );
 
     if (!this.cameraLocked) {
       const { dx, dy } = input.consumeMouseDelta();
@@ -169,10 +196,10 @@ export class PlayerController {
         active.speed = 0;
         active.isMoving = false;
         active.emoting = false;
-        if (Math.abs(dx) < 0.01 && vehicle.speedKmh > 6) {
+        if (Math.abs(dx) < 0.01 && (vehicle.speedKmh > 6 || vehicle.state === 'entering')) {
           const carForwardYaw = vehicle.getYaw() + Math.PI;
           const deltaYaw = normalizeAngle(carForwardYaw - this.camYaw);
-          this.camYaw += deltaYaw * Math.min(1, dt * 2.2);
+          this.camYaw += deltaYaw * Math.min(1, dt * (vehicle.state === 'entering' ? 6.0 : 2.2));
         }
       }
     } else {
@@ -232,10 +259,6 @@ export class PlayerController {
     const { forward, right } = input.getMoveAxes();
     const sprinting = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
 
-    if (input.consumePress('KeyE')) {
-      ch.emoting = !ch.emoting;
-    }
-
     const camForward = this._tmpVecA.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const camRight = this._tmpVecB.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
 
@@ -271,6 +294,7 @@ export class PlayerController {
     let nx = ch.pivot.position.x + ch.vel.x * dt;
     let nz = ch.pivot.position.z + ch.vel.z * dt;
 
+    // 1. Circle obstacles (trees, benches, lamps, pillars)
     for (let i = 0; i < this.obstacles.length; i++) {
       const ob = this.obstacles[i];
       const dx = nx - ob.x;
@@ -280,6 +304,35 @@ export class PlayerController {
       if (d2 < minR * minR && d2 > 0.0001) {
         const d = Math.sqrt(d2);
         const push = (minR - d) / d;
+        nx += dx * push;
+        nz += dz * push;
+      }
+    }
+
+    // 2. Solid AABB building/wall obstacles (hotels, skyscrapers, garage walls, yachts)
+    const charR = 0.38;
+    for (let i = 0; i < this.boxObstacles.length; i++) {
+      const b = this.boxObstacles[i];
+      const cx = THREE.MathUtils.clamp(nx, b.minX, b.maxX);
+      const cz = THREE.MathUtils.clamp(nz, b.minZ, b.maxZ);
+      const dx = nx - cx;
+      const dz = nz - cz;
+      const d2 = dx * dx + dz * dz;
+
+      if (d2 === 0) {
+        // Inside AABB: push out toward nearest face
+        const dLeft = nx - b.minX;
+        const dRight = b.maxX - nx;
+        const dTop = nz - b.minZ;
+        const dBot = b.maxZ - nz;
+        const m = Math.min(dLeft, dRight, dTop, dBot);
+        if (m === dLeft) nx = b.minX - charR;
+        else if (m === dRight) nx = b.maxX + charR;
+        else if (m === dTop) nz = b.minZ - charR;
+        else nz = b.maxZ + charR;
+      } else if (d2 < charR * charR) {
+        const d = Math.sqrt(d2);
+        const push = (charR - d) / d;
         nx += dx * push;
         nz += dz * push;
       }

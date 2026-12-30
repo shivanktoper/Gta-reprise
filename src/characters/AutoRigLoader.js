@@ -39,8 +39,21 @@ const CLIP_ALIASES = {
   agree: /\b(agree|nod|wave|greet)\b/i,
 };
 
+const NPC_WARDROBE_PALETTES = [
+  { skin: '#cf926a', shirt: '#e05b7b', pants: '#252b3b', shoe: '#e2dcd4', hair: '#1d1410' },
+  { skin: '#b5744e', shirt: '#299aa8', pants: '#c4b49a', shoe: '#f0ece6', hair: '#141110' },
+  { skin: '#dca47e', shirt: '#49b89c', pants: '#2e3444', shoe: '#dcd6ce', hair: '#3b2418' },
+  { skin: '#8d563a', shirt: '#f0b849', pants: '#1f232e', shoe: '#e8e4de', hair: '#121010' },
+  { skin: '#d89b74', shirt: '#8f6bd4', pants: '#343b4e', shoe: '#242730', hair: '#4a2618' },
+  { skin: '#c1815a', shirt: '#ede6dc', pants: '#26384d', shoe: '#d5cec4', hair: '#211815' },
+  { skin: '#e2ae8c', shirt: '#d9534f', pants: '#2b2d36', shoe: '#ece8e1', hair: '#5a3320' },
+  { skin: '#9d6244', shirt: '#4589d6', pants: '#bfb097', shoe: '#e4dfd7', hair: '#161211' },
+];
+
+let npcCloneCounter = 0;
 let sharedLoader = null;
 let sharedDraco = null;
+let sharedFabricNormalMap = null;
 
 export function getSharedGLTFLoader() {
   if (!sharedLoader) {
@@ -51,6 +64,33 @@ export function getSharedGLTFLoader() {
     sharedLoader.setDRACOLoader(sharedDraco);
   }
   return sharedLoader;
+}
+
+function getSharedFabricNormalMap() {
+  if (sharedFabricNormalMap) return sharedFabricNormalMap;
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const twill = ((x + y) % 4) < 2 ? 1.0 : -1.0;
+      const warp = Math.sin((x / size) * Math.PI * 16) * 0.45;
+      const weft = Math.sin((y / size) * Math.PI * 16) * 0.45;
+      const nx = THREE.MathUtils.clamp(0.5 + (warp + twill * 0.25) * 0.28, 0, 1);
+      const ny = THREE.MathUtils.clamp(0.5 + (weft - twill * 0.25) * 0.28, 0, 1);
+      const i = (y * size + x) * 4;
+      data[i] = Math.round(nx * 255);
+      data[i + 1] = Math.round(ny * 255);
+      data[i + 2] = 242;
+      data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 14);
+  tex.needsUpdate = true;
+  sharedFabricNormalMap = tex;
+  return tex;
 }
 
 function normalizeBoneKey(name) {
@@ -85,27 +125,62 @@ export function buildSemanticBoneMap(root) {
   return { boneMap, byName, byNormalized, primarySkinnedMesh };
 }
 
+/**
+ * Captures the rest-pose local transforms of all bones under a character root.
+ */
+export function captureRigRestPose(root) {
+  const rest = new Map();
+  root.traverse((obj) => {
+    if (obj.isBone) {
+      rest.set(obj, {
+        position: obj.position.clone(),
+        quaternion: obj.quaternion.clone(),
+        scale: obj.scale.clone(),
+      });
+    }
+  });
+  root.userData._restPose = rest;
+  return rest;
+}
+
+/**
+ * Cleanly restores captured rest-pose bone transforms (prevents stuck arms/torso on Tab switch or exit).
+ */
+export function restoreRigPose(root, filterFn = null) {
+  const rest = root?.userData?._restPose;
+  if (!rest) return;
+  for (const [bone, pose] of rest.entries()) {
+    if (!filterFn || filterFn(bone)) {
+      bone.position.copy(pose.position);
+      bone.quaternion.copy(pose.quaternion);
+      bone.scale.copy(pose.scale);
+    }
+  }
+}
+
 export const RIM_UNIFORMS = {
   uRimSunDirection: { value: new THREE.Vector3(-0.72, 0.26, -0.64).normalize() },
   uRimWarmColor: { value: new THREE.Color('#ff9a45') },
   uRimCoolColor: { value: new THREE.Color('#27e0ff') },
-  uRimWarmIntensity: { value: 0.95 },
-  uRimCoolIntensity: { value: 0.6 },
+  uRimWarmIntensity: { value: 0.9 },
+  uRimCoolIntensity: { value: 0.55 },
 };
 
 /**
- * Applies two-tone golden-hour Fresnel rim lighting, plus optional multi-zone Vice City
- * streetwear PBR shading (denim/linen cloth weave with sheen 0.45, warm SSS-feel skin,
- * dark hair, and sneakers) onto MeshPhysicalMaterial.
+ * Applies two-tone golden-hour Fresnel rim lighting, warm SSS wrap-diffuse on skin,
+ * anisotropic hair highlights, glossy eye catchlights, and multi-zone Vice City streetwear
+ * PBR shading (micro-weave fabric normal relief + sheen 0.45) onto MeshPhysicalMaterial.
  */
 function applyCharacterShaders(material) {
   const rim = material.userData.viceRim || { strength: 1.0, power: 3.2 };
+  const surfaceMode = material.userData.viceSurfaceType ?? 0.0; // 0=fabric/mixed, 1=skin, 2=hair, 3=eye
   const street = material.userData.viceStreetwear || null;
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, RIM_UNIFORMS);
     shader.uniforms.uRimStrength = { value: rim.strength };
     shader.uniforms.uRimPower = { value: rim.power };
+    shader.uniforms.uSurfaceType = { value: surfaceMode };
 
     if (street) {
       shader.uniforms.uViceBindToPivot = { value: street.bindToPivot };
@@ -114,6 +189,7 @@ function applyCharacterShaders(material) {
       shader.uniforms.uVicePantsColor = { value: street.pantsColor };
       shader.uniforms.uViceShoeColor = { value: street.shoeColor };
       shader.uniforms.uViceHairColor = { value: street.hairColor };
+      shader.uniforms.uViceJacketColor = { value: street.jacketColor };
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -143,13 +219,15 @@ function applyCharacterShaders(material) {
       uniform float uRimCoolIntensity;
       uniform float uRimStrength;
       uniform float uRimPower;
+      uniform float uSurfaceType;
       ${street ? `
       varying vec3 vViceBindPos;
       uniform vec3 uViceSkinColor;
       uniform vec3 uViceShirtColor;
       uniform vec3 uVicePantsColor;
       uniform vec3 uViceShoeColor;
-      uniform vec3 uViceHairColor;` : ''}`
+      uniform vec3 uViceHairColor;
+      uniform vec3 uViceJacketColor;` : ''}`
     );
 
     if (street) {
@@ -160,34 +238,48 @@ function applyCharacterShaders(material) {
           vec3 vp = vViceBindPos;
           float vZoneRough = 0.78;
           float vZoneSkin = 0.0;
+          float vZoneCloth = 0.0;
+          float vZoneHair = 0.0;
           vec3 zoneCol = uViceShirtColor;
 
-          float weave = sin( vp.x * 190.0 + vp.y * 190.0 ) * sin( vp.y * 190.0 - vp.z * 190.0 ) * 0.045;
+          float twill = sin( vp.x * 230.0 + vp.y * 230.0 ) * sin( vp.y * 230.0 - vp.z * 230.0 );
+          float weave = twill * 0.042;
 
           if ( vp.y < 0.115 ) {
-            float sole = smoothstep( 0.032, 0.024, vp.y );
-            zoneCol = mix( uViceShoeColor, vec3( 0.92, 0.91, 0.90 ), sole );
-            vZoneRough = 0.44;
+            float sole = smoothstep( 0.034, 0.024, vp.y );
+            zoneCol = mix( uViceShoeColor, vec3( 0.92, 0.91, 0.89 ), sole );
+            vZoneRough = mix( 0.42, 0.72, sole );
           } else if ( vp.y < 0.87 && abs( vp.x ) < 0.25 ) {
             float belt = smoothstep( 0.835, 0.845, vp.y ) * smoothstep( 0.875, 0.865, vp.y );
-            zoneCol = mix( uVicePantsColor + weave * 0.8, vec3( 0.09, 0.07, 0.06 ), belt );
-            vZoneRough = mix( 0.88, 0.38, belt );
+            float seam = smoothstep( 0.014, 0.0, abs( abs( vp.x ) - 0.115 ) ) * 0.06;
+            zoneCol = mix( uVicePantsColor + weave * 0.85 - seam, vec3( 0.08, 0.06, 0.05 ), belt );
+            vZoneRough = mix( 0.86, 0.34, belt );
+            vZoneCloth = 1.0 - belt;
           } else if ( abs( vp.x ) > 0.31 && vp.y > 0.45 && vp.y < 1.56 ) {
-            zoneCol = uViceSkinColor;
-            vZoneRough = 0.48;
-            vZoneSkin = 1.0;
+            float sleeve = smoothstep( 1.24, 1.28, vp.y );
+            zoneCol = mix( uViceSkinColor, uViceJacketColor + weave, sleeve );
+            vZoneRough = mix( 0.46, 0.78, sleeve );
+            vZoneSkin = 1.0 - sleeve;
+            vZoneCloth = sleeve;
           } else if ( vp.y < 1.44 ) {
-            float vNeck = step( 1.29, vp.y ) * smoothstep( 0.10, 0.04, abs( vp.x ) ) * step( 0.01, vp.z );
-            zoneCol = mix( uViceShirtColor + weave, uViceSkinColor, vNeck );
-            vZoneRough = mix( 0.78, 0.48, vZoneSkin = vNeck );
+            float chestOpen = smoothstep( 0.11, 0.06, abs( vp.x ) ) * step( 0.0, vp.z );
+            float vNeck = step( 1.31, vp.y ) * smoothstep( 0.08, 0.035, abs( vp.x ) ) * step( 0.01, vp.z );
+            vec3 torsoFabric = mix( uViceJacketColor + weave, uViceShirtColor + weave * 0.8, chestOpen );
+            zoneCol = mix( torsoFabric, uViceSkinColor, vNeck );
+            vZoneRough = mix( 0.78, 0.46, vNeck );
+            vZoneSkin = vNeck;
+            vZoneCloth = 1.0 - vNeck;
           } else {
             float hairMask = smoothstep( 1.63, 1.67, vp.y ) + smoothstep( 1.54, 1.60, vp.y ) * smoothstep( 0.02, -0.04, vp.z );
             hairMask = clamp( hairMask, 0.0, 1.0 );
             zoneCol = mix( uViceSkinColor, uViceHairColor, hairMask );
-            vZoneRough = mix( 0.48, 0.56, hairMask );
+            vZoneRough = mix( 0.46, 0.44, hairMask );
             vZoneSkin = 1.0 - hairMask;
+            vZoneHair = hairMask;
           }
-          diffuseColor.rgb = zoneCol;`
+          // Subtle warm ambient occlusion crease under arms/collar so silhouette reads naturally
+          float torsoAO = smoothstep( 0.92, 1.35, vp.y ) * 0.08 + 0.92;
+          diffuseColor.rgb = zoneCol * mix( 1.0, torsoAO, vZoneCloth );`
         )
         .replace(
           '#include <roughnessmap_fragment>',
@@ -198,6 +290,18 @@ function applyCharacterShaders(material) {
           '#include <metalnessmap_fragment>',
           `#include <metalnessmap_fragment>
           metalnessFactor = 0.0;`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          if ( vZoneCloth > 0.5 ) {
+            vec3 weaveGrad = vec3(
+              cos( vViceBindPos.x * 230.0 + vViceBindPos.y * 230.0 ),
+              cos( vViceBindPos.y * 230.0 - vViceBindPos.z * 230.0 ),
+              0.0
+            );
+            normal = normalize( normal + weaveGrad * 0.055 );
+          }`
         );
     }
 
@@ -213,9 +317,30 @@ function applyCharacterShaders(material) {
         float rimSkyMask = smoothstep( -0.85, 0.1, rimWorldNormal.y );
         vec3 rimAlbedo = mix( vec3( 1.0 ), diffuseColor.rgb, 0.35 );
         outgoingLight += rimTint * rimAlbedo * ( rimFresnel * rimSkyMask * uRimStrength );
-        ${street ? `
-        float sssWrap = saturate( dot( rimWorldNormal, uRimSunDirection ) * 0.5 + 0.5 );
-        outgoingLight += diffuseColor.rgb * vec3( 0.32, 0.12, 0.07 ) * ( sssWrap * vZoneSkin * 0.45 );` : ''}
+
+        // Warm subsurface wrap-diffuse for skin (both street-shader & textured characters)
+        float isSkinMask = ${street ? 'vZoneSkin' : '( uSurfaceType > 0.5 && uSurfaceType < 1.5 ? 1.0 : 0.0 )'};
+        if ( isSkinMask > 0.01 ) {
+          float sssWrap = saturate( ( dot( rimWorldNormal, uRimSunDirection ) + 0.45 ) / 1.45 );
+          float sssRim = pow( 1.0 - saturate( dot( normal, rimViewDir ) ), 2.2 );
+          outgoingLight += diffuseColor.rgb * vec3( 0.42, 0.15, 0.08 ) * ( ( sssWrap * 0.55 + sssRim * 0.25 ) * isSkinMask );
+        }
+
+        // Anisotropic strand-shifted highlight for hair
+        float isHairMask = ${street ? 'vZoneHair' : '( uSurfaceType > 1.5 && uSurfaceType < 2.5 ? 1.0 : 0.0 )'};
+        if ( isHairMask > 0.01 ) {
+          vec3 halfVec = normalize( uRimSunDirection + normalize( inverseTransformDirection( rimViewDir, viewMatrix ) ) );
+          float strandShift = saturate( 1.0 - abs( rimWorldNormal.y * 0.85 - halfVec.y * 0.85 ) );
+          float anisoSpec = pow( strandShift, 18.0 ) * saturate( rimWorldNormal.y * 0.5 + 0.65 );
+          outgoingLight += vec3( 0.48, 0.28, 0.18 ) * ( anisoSpec * 0.35 * isHairMask );
+        }
+
+        // Crisp glossy catchlight for eyes
+        if ( uSurfaceType > 2.5 ) {
+          vec3 eyeHalf = normalize( normalize( viewMatrix[2].xyz ) * 0.3 + rimViewDir );
+          float catchlight = pow( saturate( dot( normal, eyeHalf ) ), 64.0 );
+          outgoingLight += vec3( 1.0, 0.96, 0.92 ) * ( catchlight * 0.85 );
+        }
       }
       ${anchor}`
     );
@@ -223,7 +348,7 @@ function applyCharacterShaders(material) {
     shader.fragmentShader = frag;
   };
 
-  material.customProgramCacheKey = () => (street ? 'vice-streetwear-v1' : 'vice-rim-v1');
+  material.customProgramCacheKey = () => (street ? 'vice-streetwear-v2' : 'vice-char-pbr-v2');
   material.needsUpdate = true;
   return material;
 }
@@ -285,46 +410,60 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
 
   const surface = isCharacter ? classifySurface(srcMat.name, meshName) : 'prop';
   const rim = { strength: 1.0, power: 3.2 };
+  let surfaceType = 0.0;
 
   if (surface === 'eye' || (surface === 'prop' && /visor|glass|eye/i.test(srcMat.name || ''))) {
-    phys.roughness = 0.08;
-    phys.metalness = 0.35;
+    surfaceType = 3.0;
+    phys.roughness = 0.04;
+    phys.metalness = 0.12;
     phys.clearcoat = 1.0;
-    phys.clearcoatRoughness = 0.06;
-    phys.envMapIntensity = 1.8;
-    rim.strength = 0.25;
+    phys.clearcoatRoughness = 0.02;
+    phys.ior = 1.45;
+    phys.envMapIntensity = 2.4;
+    rim.strength = 0.2;
   } else if (surface === 'joint') {
     phys.roughness = 0.65;
-    phys.metalness = 0.02;
+    phys.metalness = 0.0;
     phys.sheen = 0.35;
     rim.strength = 0.7;
   } else if (surface === 'skin') {
-    phys.roughness = 0.48;
+    surfaceType = 1.0;
+    phys.roughness = 0.46;
     phys.roughnessMap = null;
     phys.metalness = 0.0;
     phys.metalnessMap = null;
-    phys.sheen = 0.22;
+    // Prevent chalky white plastic skin when donor material has no albedo texture
+    if (!phys.map && phys.color.r > 0.85 && phys.color.g > 0.85 && phys.color.b > 0.85) {
+      phys.color.set('#cb8b64');
+    }
+    phys.sheen = 0.12;
     phys.sheenColor = new THREE.Color('#ff8e66');
-    phys.clearcoat = 0.06;
-    phys.clearcoatRoughness = 0.52;
-    rim.strength = 0.85;
+    phys.clearcoat = 0.04;
+    phys.clearcoatRoughness = 0.55;
+    rim.strength = 0.82;
     rim.power = 3.0;
   } else if (surface === 'hair') {
-    phys.roughness = 0.48;
-    phys.metalness = Math.min(phys.metalness, 0.04);
-    phys.sheen = 0.26;
-    phys.sheenRoughness = 0.45;
-    phys.sheenColor = new THREE.Color(0xffc49a);
-    rim.strength = 1.25;
-    rim.power = 2.6;
+    surfaceType = 2.0;
+    phys.roughness = 0.42;
+    phys.metalness = 0.02;
+    phys.sheen = 0.32;
+    phys.sheenRoughness = 0.38;
+    phys.sheenColor = new THREE.Color('#e09068');
+    rim.strength = 1.15;
+    rim.power = 2.7;
   } else if (surface === 'fabric' || surface === 'mixed') {
-    if (!phys.roughnessMap) phys.roughness = surface === 'fabric' ? 0.82 : 0.62;
+    surfaceType = 0.0;
+    if (!phys.roughnessMap) phys.roughness = surface === 'fabric' ? 0.82 : 0.68;
     phys.metalness = 0.0;
     phys.metalnessMap = null;
     phys.sheen = 0.45;
     phys.sheenRoughness = 0.64;
-    phys.sheenColor = new THREE.Color(0xffd6c9);
+    phys.sheenColor = new THREE.Color('#ffd6c9');
     phys.clearcoat = 0.0;
+    if (!phys.normalMap) {
+      phys.normalMap = getSharedFabricNormalMap();
+      phys.normalScale.set(0.32, 0.32);
+    }
   }
 
   if (colorTint) {
@@ -332,6 +471,7 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
   }
 
   phys.userData.viceRim = rim;
+  phys.userData.viceSurfaceType = surfaceType;
   if (isCharacter) applyCharacterShaders(phys);
 
   phys.needsUpdate = true;
@@ -339,21 +479,23 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
 }
 
 /**
- * Applies multi-zone Vice City streetwear PBR styling onto human donor rigs (e.g. Xbot)
+ * Applies multi-zone Vice City streetwear PBR styling onto human donor rigs (e.g. npc_pedestrian)
  * and attaches sleek Vice Wayfarer sunglasses to Marcus's head bone.
  */
 function applyViceStreetwear(rig, style) {
   const presets = {
     marcus_vice: {
       skinColor: new THREE.Color('#c88860'),
-      shirtColor: new THREE.Color('#208c99'),
-      pantsColor: new THREE.Color('#1f2636'),
-      shoeColor: new THREE.Color('#e6dfd8'),
+      jacketColor: new THREE.Color('#197c8c'),
+      shirtColor: new THREE.Color('#ede7df'),
+      pantsColor: new THREE.Color('#1d2433'),
+      shoeColor: new THREE.Color('#e8e2da'),
       hairColor: new THREE.Color('#171210'),
     },
     pedestrian_vice: {
       skinColor: new THREE.Color('#d29a72'),
-      shirtColor: new THREE.Color('#e86b8b'),
+      jacketColor: new THREE.Color('#e86b8b'),
+      shirtColor: new THREE.Color('#f4ece2'),
       pantsColor: new THREE.Color('#2e3342'),
       shoeColor: new THREE.Color('#ded8d0'),
       hairColor: new THREE.Color('#231814'),
@@ -379,9 +521,11 @@ function applyViceStreetwear(rig, style) {
       mat.sheenRoughness = 0.65;
       mat.sheenColor = new THREE.Color('#ffd6c9');
       mat.userData.viceRim = { strength: 0.85, power: 3.1 };
+      mat.userData.viceSurfaceType = 0.0;
       mat.userData.viceStreetwear = {
         bindToPivot,
         skinColor: palette.skinColor.clone(),
+        jacketColor: palette.jacketColor.clone(),
         shirtColor: palette.shirtColor.clone(),
         pantsColor: palette.pantsColor.clone(),
         shoeColor: palette.shoeColor.clone(),
@@ -494,9 +638,7 @@ function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawO
   pivot.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(offsetGroup);
   const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
   box.getSize(size);
-  box.getCenter(center);
 
   const scale = size.y > 0.01 ? targetHeight / size.y : 1;
   offsetGroup.scale.setScalar(scale);
@@ -737,7 +879,7 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
 
 /**
  * Loads a character GLB, normalizes height to 1.78m, applies realistic modern streetwear PBR
- * materials (matte denim/cotton with sheen 0.45, warm skin, dark hair, sneakers),
+ * materials (matte denim/cotton with sheen 0.45, warm SSS skin, dark/auburn hair, sneakers),
  * and builds semantic bone & clip maps.
  */
 export async function loadCharacterRig(url, {
@@ -817,6 +959,7 @@ export async function loadCharacterRig(url, {
     applyViceStreetwear(rig, style);
   }
 
+  captureRigRestPose(pivot);
   return rig;
 }
 
@@ -830,6 +973,7 @@ export async function loadVehicleGLB(url, { onProgress = null } = {}) {
 export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null } = {}) {
   const clonedModel = SkeletonUtils.clone(baseRig.model);
   const clonedMaterials = [];
+  const wardrobe = NPC_WARDROBE_PALETTES[npcCloneCounter++ % NPC_WARDROBE_PALETTES.length];
 
   clonedModel.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
@@ -838,32 +982,40 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
       if (obj.isSkinnedMesh) {
         obj.frustumCulled = false;
       }
-      if (obj.material && !Array.isArray(obj.material)) {
-        const hasStreetShader = Boolean(obj.material.userData?.viceStreetwear);
-        const shouldTint = colorTint && (!tintFilter || tintFilter(obj.material.name || '', obj.name || ''));
-        if (shouldTint || hasStreetShader || obj.material.userData?.viceRim) {
-          const matCopy = obj.material.clone();
-          if (obj.material.userData?.viceRim) {
-            matCopy.userData.viceRim = { ...obj.material.userData.viceRim };
-          }
-          if (hasStreetShader) {
-            const srcStreet = obj.material.userData.viceStreetwear;
-            matCopy.userData.viceStreetwear = {
-              bindToPivot: srcStreet.bindToPivot,
-              skinColor: srcStreet.skinColor.clone(),
-              shirtColor: shouldTint ? srcStreet.shirtColor.clone().lerp(colorTint, 0.72) : srcStreet.shirtColor.clone(),
-              pantsColor: srcStreet.pantsColor.clone(),
-              shoeColor: srcStreet.shoeColor.clone(),
-              hairColor: srcStreet.hairColor.clone(),
-            };
-          } else if (shouldTint) {
-            matCopy.color.multiply(colorTint);
-          }
-          applyCharacterShaders(matCopy);
-          obj.material = matCopy;
-          clonedMaterials.push(matCopy);
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const nextMats = mats.map((srcMat) => {
+        if (!srcMat) return srcMat;
+        const hasStreetShader = Boolean(srcMat.userData?.viceStreetwear);
+        const shouldTint = colorTint && (!tintFilter || tintFilter(srcMat.name || '', obj.name || ''));
+        const matCopy = srcMat.clone();
+
+        if (srcMat.userData?.viceRim) {
+          matCopy.userData.viceRim = { ...srcMat.userData.viceRim };
         }
-      }
+        matCopy.userData.viceSurfaceType = srcMat.userData?.viceSurfaceType ?? 0.0;
+
+        if (hasStreetShader) {
+          const srcStreet = srcMat.userData.viceStreetwear;
+          const jacketBase = new THREE.Color(wardrobe.shirt);
+          if (shouldTint) jacketBase.lerp(colorTint, 0.55);
+          matCopy.userData.viceStreetwear = {
+            bindToPivot: srcStreet.bindToPivot,
+            skinColor: new THREE.Color(wardrobe.skin),
+            jacketColor: jacketBase,
+            shirtColor: new THREE.Color('#f4ede3'),
+            pantsColor: new THREE.Color(wardrobe.pants),
+            shoeColor: new THREE.Color(wardrobe.shoe),
+            hairColor: new THREE.Color(wardrobe.hair),
+          };
+        } else if (shouldTint && matCopy.userData.viceSurfaceType === 0.0) {
+          matCopy.color.lerp(colorTint, 0.65);
+        }
+
+        applyCharacterShaders(matCopy);
+        clonedMaterials.push(matCopy);
+        return matCopy;
+      });
+      obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
     }
   });
 
@@ -879,11 +1031,14 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
     offsetGroup.position.copy(srcOffset.position);
   }
 
+  captureRigRestPose(pivot);
+  const { boneMap } = buildSemanticBoneMap(clonedModel);
+
   return {
     pivot,
     model: clonedModel,
     clips: baseRig.clips,
-    boneMap: baseRig.boneMap,
+    boneMap,
     clonedMaterials,
     dispose() {
       for (const m of clonedMaterials) m.dispose();

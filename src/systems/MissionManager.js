@@ -4,13 +4,13 @@ const CAMPAIGN_MISSIONS = [
   {
     id: 1,
     title: '1. Sunset Pickup',
-    district: 'VICE HARBOR MARINA',
+    district: 'VICE HARBOR',
     summary: 'Drive north to Vice Harbor & recover the encrypted ledger from Pier 2.',
   },
   {
     id: 2,
     title: '2. Midnight Express',
-    district: 'DOWNTOWN VICE PLAZA',
+    district: 'DOWNTOWN PLAZA',
     summary: 'Beat the 75s clock & deliver the ledger to the Neon Plaza fountain.',
   },
   {
@@ -29,9 +29,9 @@ const CAMPAIGN_MISSIONS = [
 
 /**
  * 4-Mission "Neon Tide" Story Campaign Manager:
- * - Glowing 3D checkpoint beacon & rotating target halo
- * - M-key Mission Menu + top-center Objective Pill + Passed/Failed Banner
- * - Integrates DialogueSystem cutscenes, WantedSystem heat & Tab mid-mission switching
+ * - Visible Pier 2 glowing beacon at y = 1.5 with generous 6m trigger radius
+ * - Mission 2 timeout fail banner + [R] Retry state
+ * - Compact single-line top-center objective bar that never touches left/right HUD
  */
 export class MissionManager {
   constructor(scene, { player, vehicle, dialogue, wanted, districts } = {}) {
@@ -44,6 +44,7 @@ export class MissionManager {
 
     this.completed = new Set();
     this.activeMission = null;
+    this.failedMissionId = null;
     this.menuOpen = false;
     this.beaconPulse = 0;
 
@@ -57,22 +58,41 @@ export class MissionManager {
     this.beacon = new THREE.Group();
     this.beacon.visible = false;
 
-    const ringGeo = new THREE.RingGeometry(1.6, 2.35, 32);
+    const ringGeo = new THREE.RingGeometry(1.75, 2.55, 32);
     ringGeo.rotateX(-Math.PI / 2);
     this.ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#3cf2ff').multiplyScalar(1.6),
+      color: new THREE.Color('#d4b26a').multiplyScalar(1.45),
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     this.ringMesh = new THREE.Mesh(ringGeo, this.ringMat);
     this.ringMesh.position.y = 0.08;
 
-    const beamGeo = new THREE.CylinderGeometry(1.15, 1.55, 22, 20, 1, true);
+    // Prominent glowing floating beacon marker at y = 1.5m above pier/ground
+    this.coreMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.5),
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), this.coreMat);
+    this.coreMesh.position.y = 1.08; // 0.42 pier + 1.08 = 1.50m world Y
+
+    this.haloMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.95, 0.07, 8, 28),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#d4b26a').multiplyScalar(1.4),
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    this.haloMesh.position.y = 1.08;
+
+    const beamGeo = new THREE.CylinderGeometry(1.0, 1.5, 26, 20, 1, true);
     this.beamMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ff4eb8').multiplyScalar(1.2),
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.15),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.24,
@@ -80,55 +100,72 @@ export class MissionManager {
       blending: THREE.AdditiveBlending,
     });
     this.beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
-    this.beamMesh.position.y = 11;
+    this.beamMesh.position.y = 13;
 
-    this.beacon.add(this.ringMesh, this.beamMesh);
+    this.beaconLight = new THREE.PointLight('#3cf2ff', 14, 22, 1.5);
+    this.beaconLight.position.y = 1.8;
+
+    this.beacon.add(this.ringMesh, this.coreMesh, this.haloMesh, this.beamMesh, this.beaconLight);
     this.scene.add(this.beacon);
   }
 
   _buildUI() {
-    this.objBar = document.createElement('div');
-    this.objBar.id = 'mission-objective-bar';
-    Object.assign(this.objBar.style, {
-      position: 'fixed',
-      top: '18px',
-      left: '50%',
-      transform: 'translateX(-50%)',
-      padding: '8px 18px',
-      borderRadius: '999px',
-      background: 'rgba(12, 10, 24, 0.82)',
-      border: '1.5px solid rgba(60, 242, 255, 0.45)',
-      boxShadow: '0 6px 22px rgba(0,0,0,0.45)',
-      backdropFilter: 'blur(10px)',
-      color: '#f5f2fc',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
-      fontSize: '12px',
-      fontWeight: '700',
-      letterSpacing: '0.6px',
-      zIndex: '36',
-      pointerEvents: 'none',
-      textAlign: 'center',
-      maxWidth: '520px',
-    });
-    document.body.appendChild(this.objBar);
+    // Bind to index.html's compact top-center objective bar if present
+    const dockedBar = document.getElementById('mission-objective-bar');
+    if (dockedBar) {
+      this.dockedBar = true;
+      this.objBar = dockedBar;
+      this.objTag = document.getElementById('mission-objective-tag');
+      this.objText = document.getElementById('mission-objective-text');
+      dockedBar.classList.remove('hidden');
+    } else {
+      this.dockedBar = false;
+      this.objBar = document.createElement('div');
+      this.objBar.id = 'mission-objective-bar';
+      Object.assign(this.objBar.style, {
+        position: 'fixed',
+        top: '18px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        padding: '8px 16px',
+        borderRadius: '6px',
+        background: 'rgba(10, 12, 16, 0.55)',
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+        backdropFilter: 'blur(12px)',
+        color: '#eef0f4',
+        fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+        fontSize: '11px',
+        letterSpacing: '0.14em',
+        textTransform: 'uppercase',
+        zIndex: '36',
+        pointerEvents: 'none',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        maxWidth: 'min(440px, 34vw)',
+      });
+      document.body.appendChild(this.objBar);
+    }
 
     this.banner = document.createElement('div');
     Object.assign(this.banner.style, {
       position: 'fixed',
       top: '22%',
       left: '50%',
-      transform: 'translate(-50%, -50%) scale(0.92)',
-      padding: '16px 34px',
-      borderRadius: '14px',
-      background: 'rgba(10, 8, 22, 0.92)',
-      border: '2px solid #3cf2ff',
-      color: '#fff',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
+      transform: 'translate(-50%, -50%)',
+      padding: '18px 32px',
+      borderRadius: '6px',
+      background: 'rgba(10, 12, 16, 0.86)',
+      border: '1px solid rgba(255, 255, 255, 0.12)',
+      color: '#eef0f4',
+      fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       textAlign: 'center',
       zIndex: '60',
       display: 'none',
-      pointerEvents: 'none',
-      boxShadow: '0 0 40px rgba(60, 242, 255, 0.35)',
+      pointerEvents: 'auto',
+      backdropFilter: 'blur(14px)',
+      WebkitBackdropFilter: 'blur(14px)',
+      boxShadow: '0 16px 44px rgba(0, 0, 0, 0.55)',
     });
     document.body.appendChild(this.banner);
 
@@ -140,31 +177,32 @@ export class MissionManager {
       display: 'none',
       alignItems: 'center',
       justifyContent: 'center',
-      background: 'rgba(8, 6, 18, 0.72)',
-      backdropFilter: 'blur(10px)',
+      background: 'rgba(8, 10, 14, 0.72)',
+      backdropFilter: 'blur(12px)',
+      WebkitBackdropFilter: 'blur(12px)',
       zIndex: '65',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
+      fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
     });
 
     const card = document.createElement('div');
     Object.assign(card.style, {
       width: 'min(540px, calc(100vw - 32px))',
       padding: '22px',
-      borderRadius: '16px',
-      background: 'rgba(16, 13, 32, 0.96)',
-      border: '1.5px solid rgba(255, 78, 184, 0.5)',
+      borderRadius: '8px',
+      background: 'rgba(10, 12, 16, 0.92)',
+      border: '1px solid rgba(255, 255, 255, 0.08)',
       boxShadow: '0 18px 50px rgba(0,0,0,0.75)',
-      color: '#f8f5ff',
+      color: '#eef0f4',
     });
 
     const header = document.createElement('div');
     header.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
         <div>
-          <div style="font-size:11px;letter-spacing:2px;color:#3cf2ff;font-weight:800;">NEON TIDE CAMPAIGN</div>
-          <div style="font-size:20px;font-weight:900;margin-top:2px;">Vice City Missions</div>
+          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">NEON TIDE CAMPAIGN</div>
+          <div style="font-size:18px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;margin-top:3px;">Vice City Missions</div>
         </div>
-        <button id="close-mission-menu" style="background:rgba(255,255,255,0.1);border:none;color:#fff;padding:6px 12px;border-radius:8px;cursor:pointer;font-weight:700;">[M] Close</button>
+        <button id="close-mission-menu" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#eef0f4;padding:6px 12px;border-radius:4px;cursor:pointer;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">[M] Close</button>
       </div>
     `;
     card.appendChild(header);
@@ -202,9 +240,9 @@ export class MissionManager {
       const row = document.createElement('div');
       Object.assign(row.style, {
         padding: '12px 14px',
-        borderRadius: '12px',
-        background: isActive ? 'rgba(60, 242, 255, 0.12)' : 'rgba(255,255,255,0.04)',
-        border: `1px solid ${isActive ? '#3cf2ff' : isDone ? '#5ef2b8' : 'rgba(255,255,255,0.12)'}`,
+        borderRadius: '6px',
+        background: isActive ? 'rgba(212, 178, 106, 0.08)' : 'rgba(255,255,255,0.03)',
+        border: `1px solid ${isActive ? 'rgba(212, 178, 106, 0.45)' : 'rgba(255,255,255,0.08)'}`,
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
@@ -212,11 +250,11 @@ export class MissionManager {
       });
       row.innerHTML = `
         <div>
-          <div style="font-size:14px;font-weight:800;color:${isActive ? '#3cf2ff' : '#fff'};">${m.title}</div>
-          <div style="font-size:11px;color:#ff4eb8;font-weight:700;margin-top:2px;">${m.district}</div>
-          <div style="font-size:12px;color:#cfc9e2;margin-top:3px;">${m.summary}</div>
+          <div style="font-size:13px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${m.title}</div>
+          <div style="font-size:10px;letter-spacing:0.14em;color:rgba(238,240,244,0.55);margin-top:3px;">${m.district}${isDone ? ' · COMPLETED' : ''}</div>
+          <div style="font-size:12px;color:rgba(238,240,244,0.78);margin-top:4px;">${m.summary}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:8px 14px;border-radius:8px;border:none;font-weight:800;font-size:12px;cursor:pointer;background:${isActive ? '#ff4eb8' : '#3cf2ff'};color:#0c0a18;">
+        <button type="button" style="flex-shrink:0;padding:8px 14px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);font-weight:600;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;cursor:pointer;background:${isActive ? 'rgba(212,178,106,0.22)' : 'rgba(255,255,255,0.06)'};color:#eef0f4;">
           ${isActive ? 'RESTART' : isDone ? 'REPLAY' : 'START'}
         </button>
       `;
@@ -228,21 +266,42 @@ export class MissionManager {
     }
   }
 
-  _showBanner(title, subtitle, color = '#3cf2ff') {
-    this.banner.style.borderColor = color;
+  _showBanner(title, subtitle, accent = '#d4b26a', { persistent = false, showRetry = false } = {}) {
+    this.banner.style.borderColor = `${accent}88`;
     this.banner.innerHTML = `
-      <div style="font-size:12px;letter-spacing:2.4px;color:${color};font-weight:800;">NEON TIDE</div>
-      <div style="font-size:26px;font-weight:900;margin:4px 0;">${title}</div>
-      <div style="font-size:13px;color:#ded8f0;">${subtitle}</div>
+      <div style="font-size:10px;letter-spacing:0.2em;color:${accent};font-weight:600;text-transform:uppercase;">NEON TIDE</div>
+      <div style="font-size:22px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;margin:6px 0;">${title}</div>
+      <div style="font-size:12px;letter-spacing:0.04em;color:rgba(238,240,244,0.75);">${subtitle}</div>
+      ${showRetry ? '<button id="retry-mission-btn" type="button" style="margin-top:12px;padding:7px 16px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#eef0f4;font-size:10px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;">[R] Retry Mission</button>' : ''}
     `;
     this.banner.style.display = 'block';
     clearTimeout(this._bannerTimeout);
-    this._bannerTimeout = setTimeout(() => {
-      this.banner.style.display = 'none';
-    }, 3600);
+
+    if (showRetry) {
+      this.banner.querySelector('#retry-mission-btn')?.addEventListener('click', () => this.retryFailed());
+    }
+
+    if (!persistent) {
+      this._bannerTimeout = setTimeout(() => {
+        this.banner.style.display = 'none';
+      }, 3600);
+    }
+  }
+
+  retryFailed() {
+    if (!this.failedMissionId) return false;
+    const id = this.failedMissionId;
+    this.failedMissionId = null;
+    this.banner.style.display = 'none';
+    this.startMission(id, { silentIntro: false });
+    return true;
   }
 
   startMission(id, { silentIntro = false } = {}) {
+    this.failedMissionId = null;
+    clearTimeout(this._bannerTimeout);
+    this.banner.style.display = 'none';
+
     if (this.wanted && id !== 3) {
       this.wanted.setWantedLevel(0);
     }
@@ -253,8 +312,9 @@ export class MissionManager {
         step: 0,
         timer: null,
         waypoint: new THREE.Vector3(118, 0.42, -195),
-        radius: 4.5,
-        label: 'SUNSET PICKUP: Go to Vice Harbor Marina Pier 2',
+        radius: 6.0,
+        tag: 'M1',
+        label: 'GO TO VICE HARBOR PIER 2',
       };
       if (!silentIntro && this.dialogue) {
         const active = this.player?.getActive();
@@ -263,12 +323,10 @@ export class MissionManager {
           {
             speaker: 'RAFAEL',
             text: "Marcus, the ledger's waiting on Pier 2 at Vice Harbor. Grab the supercar and move before sunset clears.",
-            duration: 4.8,
           },
           {
             speaker: 'MARCUS',
             text: 'Copy that. Heading north up Ocean Drive to the Marina right now.',
-            duration: 3.8,
             cameraPos: new THREE.Vector3(pos.x + 2.4, pos.y + 1.85, pos.z + 2.6),
             cameraLook: new THREE.Vector3(pos.x, pos.y + 1.5, pos.z),
           },
@@ -281,14 +339,14 @@ export class MissionManager {
         timer: 75,
         waypoint: new THREE.Vector3(-158, 0.16, 0),
         radius: 6.5,
-        label: 'MIDNIGHT EXPRESS: Reach Downtown Neon Plaza Fountain',
+        tag: 'M2',
+        label: 'REACH DOWNTOWN PLAZA FOUNTAIN',
       };
       if (this.dialogue) {
         this.dialogue.startSequence([
           {
             speaker: 'LUCIA',
             text: "We've got 75 seconds before the Plaza buyers walk! Floor it west through North Neon Ave!",
-            duration: 4.5,
           },
         ]);
       }
@@ -297,9 +355,10 @@ export class MissionManager {
         id: 3,
         step: 0,
         timer: null,
-        waypoint: new THREE.Vector3(-112, 0.0, -86),
+        waypoint: new THREE.Vector3(-112, 0.44, -96),
         radius: 7.5,
-        label: 'HEAT ON OCEAN DRIVE: Lose the 3-Star VCPD Heat!',
+        tag: 'M3',
+        label: 'LOSE 3-STAR VCPD HEAT',
       };
       this.wanted?.setWantedLevel(3);
       if (this.dialogue) {
@@ -307,12 +366,10 @@ export class MissionManager {
           {
             speaker: 'DISPATCH',
             text: 'All VCPD units, suspect spotted in a high-performance coupe! Intercept and box them in!',
-            duration: 4.5,
           },
           {
             speaker: 'MARCUS',
-            text: 'Ambush! Shake the cruisers first, then stash the car at the Downtown Parking Garage!',
-            duration: 4.5,
+            text: 'Ambush! Shake the cruisers first, then stash the car inside the Downtown Parking Garage!',
           },
         ]);
       }
@@ -322,15 +379,15 @@ export class MissionManager {
         step: 0,
         timer: null,
         waypoint: new THREE.Vector3(-182, 0.16, 14),
-        radius: 5.0,
-        label: 'DUO HEIST: Reach Plaza Vault Terminal as MARCUS',
+        radius: 5.5,
+        tag: 'M4',
+        label: 'BREACH PLAZA VAULT AS MARCUS',
       };
       if (this.dialogue) {
         this.dialogue.startSequence([
           {
             speaker: 'MARCUS',
             text: "I'll breach the Plaza Vault terminal. Lucia, stay ready to hit [Tab] and bring the getaway car!",
-            duration: 4.6,
           },
         ]);
       }
@@ -346,14 +403,13 @@ export class MissionManager {
       this.activeMission.step = 2;
       this.activeMission.waypoint.set(-152, 0.0, 22);
       this.activeMission.radius = 6.5;
-      this.activeMission.label = 'DUO HEIST: Pick up Marcus at Plaza Extraction (Drive/Walk)';
+      this.activeMission.label = 'EXTRACT MARCUS AT PLAZA';
       this._syncBeacon();
       this._refreshUI();
       this.dialogue?.startSequence([
         {
           speaker: 'LUCIA',
           text: 'On my way, Marcus! Heading to the Plaza Extraction point now!',
-          duration: 3.6,
         },
       ]);
     }
@@ -367,17 +423,17 @@ export class MissionManager {
     this._refreshUI();
 
     const titles = {
-      1: ['MISSION PASSED', 'Sunset Pickup complete · Starting Midnight Express...'],
+      1: ['MISSION PASSED', 'Sunset Pickup complete · Starting Midnight Express…'],
       2: ['MISSION PASSED', 'Midnight Express delivered · Brace for Heat on Ocean Drive!'],
       3: ['MISSION PASSED', 'VCPD shaken · Ready for the Duo Heist Switch!'],
       4: ['CAMPAIGN COMPLETE', 'Neon Tide conquered · Marcus & Lucia own Vice City!'],
     };
     const [head, sub] = titles[id] || ['MISSION PASSED', ''];
-    this._showBanner(head, sub, id === 4 ? '#ff4eb8' : '#3cf2ff');
+    this._showBanner(head, sub, '#d4b26a');
 
     if (nextId) {
       setTimeout(() => {
-        if (!this.activeMission) {
+        if (!this.activeMission && !this.failedMissionId) {
           this.startMission(nextId, { silentIntro: false });
         }
       }, 2600);
@@ -387,14 +443,15 @@ export class MissionManager {
   _failMission(reason) {
     const failedId = this.activeMission?.id || 1;
     this.activeMission = null;
+    this.failedMissionId = failedId;
     this._syncBeacon();
     this._refreshUI();
-    this._showBanner('MISSION FAILED', `${reason} · Press [M] to Retry.`, '#ff5268');
-    setTimeout(() => {
-      if (!this.activeMission) {
-        this.startMission(failedId, { silentIntro: true });
-      }
-    }, 3200);
+    this._showBanner(
+      'MISSION FAILED',
+      `${reason} · Press [R] to Retry`,
+      '#d96c75',
+      { persistent: true, showRetry: true }
+    );
   }
 
   _syncBeacon() {
@@ -407,27 +464,49 @@ export class MissionManager {
   }
 
   _refreshUI() {
-    if (!this.activeMission) {
-      this.objBar.innerHTML = `<span style="color:#3cf2ff;">FREE ROAM</span> · Press <span style="color:#ff4eb8;">[M]</span> Missions · <span style="color:#5ef2b8;">[B]</span> Emotes · <span style="color:#ffd447;">[G]</span> Wanted`;
-      return;
+    let tag = 'FREE ROAM';
+    let text = 'PRESS [M] FOR MISSIONS';
+
+    if (this.failedMissionId) {
+      tag = 'FAILED';
+      text = 'PRESS [R] TO RETRY';
+    } else if (this.activeMission) {
+      const m = this.activeMission;
+      tag = m.timer !== null ? `${m.tag} · ${Math.ceil(Math.max(0, m.timer))}S` : m.tag;
+      text = m.label;
     }
-    const timerTxt = this.activeMission.timer !== null
-      ? ` <span style="color:#ffba52;margin-left:8px;">⏱ ${Math.ceil(this.activeMission.timer)}s</span>`
-      : '';
-    this.objBar.innerHTML = `${this.activeMission.label}${timerTxt} <span style="color:#9a92b8;margin-left:8px;">· [M]</span>`;
+
+    if (this.dockedBar && this.objTag && this.objText) {
+      this.objTag.textContent = tag;
+      this.objText.textContent = text;
+    } else {
+      this.objBar.textContent = `${tag} · ${text}`;
+    }
   }
 
   getActiveWaypoint() {
     return this.activeMission?.waypoint || null;
   }
 
-  update(dt) {
+  update(dt, input = null) {
     this.beaconPulse += dt;
     if (this.beacon.visible) {
       this.ringMesh.rotation.y = this.beaconPulse * 1.4;
       const sc = 1 + Math.sin(this.beaconPulse * 4.0) * 0.08;
       this.ringMesh.scale.set(sc, 1, sc);
+      this.coreMesh.rotation.y = this.beaconPulse * 1.8;
+      this.coreMesh.position.y = 1.08 + Math.sin(this.beaconPulse * 2.6) * 0.14;
+      this.haloMesh.rotation.x = Math.PI / 2 + Math.sin(this.beaconPulse * 1.7) * 0.25;
+      this.haloMesh.rotation.y = this.beaconPulse * 1.2;
+      this.haloMesh.position.y = this.coreMesh.position.y;
       this.beamMat.opacity = 0.2 + Math.sin(this.beaconPulse * 3.5) * 0.07;
+    }
+
+    if (this.failedMissionId) {
+      if (input && input.consumePress('KeyR')) {
+        this.retryFailed();
+      }
+      return;
     }
 
     if (!this.activeMission || this.dialogue?.isActive()) return;
@@ -436,7 +515,7 @@ export class MissionManager {
       this.activeMission.timer -= dt;
       this._refreshUI();
       if (this.activeMission.timer <= 0) {
-        this._failMission('Time expired before reaching Downtown Neon Plaza');
+        this._failMission('Time expired before reaching Downtown Plaza');
         return;
       }
     }
@@ -456,7 +535,6 @@ export class MissionManager {
         {
           speaker: 'MARCUS',
           text: 'Got the encrypted ledger right by the yacht pier. Lucia, prepping the Midnight Express run!',
-          duration: 3.8,
           cameraPos: new THREE.Vector3(playerPos.x - 3.2, playerPos.y + 2.0, playerPos.z + 3.2),
           cameraLook: new THREE.Vector3(playerPos.x, playerPos.y + 1.4, playerPos.z),
         },
@@ -466,7 +544,7 @@ export class MissionManager {
     } else if (m.id === 3) {
       if (m.step === 0 && this.wanted && this.wanted.stars === 0) {
         m.step = 1;
-        m.label = 'HEAT CLEARED: Park at Downtown Parking Garage';
+        m.label = 'PARK AT DOWNTOWN GARAGE';
         this._refreshUI();
       } else if (m.step === 1 && dist < m.radius) {
         this._completeMission(3);
@@ -474,20 +552,19 @@ export class MissionManager {
     } else if (m.id === 4) {
       if (m.step === 0 && activeChar.key === 'male' && dist < m.radius) {
         m.step = 1;
-        m.label = 'DUO HEIST: Press [Tab] to switch to LUCIA for extraction!';
+        m.label = 'PRESS [TAB] FOR LUCIA';
         this._refreshUI();
         this.dialogue?.startSequence([
           {
             speaker: 'MARCUS',
             text: "Vault's cracked! Press [Tab] and bring Lucia in for the pickup!",
-            duration: 3.8,
           },
         ]);
       } else if (m.step === 2 && activeChar.key === 'female' && dist < m.radius) {
         m.step = 3;
         m.waypoint.set(4, 0.0, -32);
         m.radius = 7.0;
-        m.label = 'DUO HEIST: Escape back to Ocean Drive Safe Spot!';
+        m.label = 'ESCAPE TO OCEAN DRIVE';
         this._syncBeacon();
         this._refreshUI();
         this.wanted?.setWantedLevel(2);
@@ -501,7 +578,7 @@ export class MissionManager {
   dispose() {
     clearTimeout(this._bannerTimeout);
     this.scene.remove(this.beacon);
-    this.objBar?.remove();
+    if (!this.dockedBar) this.objBar?.remove();
     this.banner?.remove();
     this.menu?.remove();
   }
