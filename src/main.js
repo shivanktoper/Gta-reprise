@@ -6,7 +6,7 @@ import { InputManager } from './core/InputManager.js';
 import { AtmospherePipeline } from './graphics/AtmospherePipeline.js';
 import { CityBuilder } from './world/CityBuilder.js';
 import { DistrictExpander } from './world/DistrictExpander.js';
-import { loadCharacterRig, retargetMissingClips } from './characters/AutoRigLoader.js';
+import { applyAnimationSet, loadAnimationSet, loadCharacterRig } from './characters/AutoRigLoader.js';
 import { PlayerController } from './characters/PlayerController.js';
 import { CrowdManager } from './characters/CrowdManager.js';
 import { EmoteController } from './characters/EmoteController.js';
@@ -201,36 +201,27 @@ class OceanDriveGame {
 
       let manifest = null;
       try {
-        const res = await fetch('/assets/manifest.json');
+        const res = await fetch('/models/asset-manifest.json');
         if (res.ok) manifest = await res.json();
       } catch {
         // Optional diagnostic manifest
       }
 
-      setLoading(48, 'Loading human pedestrian rig & casual Vice City PBR…');
-      const npcRig = await loadCharacterRig('/assets/characters/npc_pedestrian.glb', {
-        name: 'npc_pedestrian',
-        facingYawOffset: 0,
-        style: 'pedestrian_vice',
-      });
-
-      setLoading(60, 'Styling Marcus protagonist in modern Vice streetwear…');
-      const maleRig = await loadCharacterRig('/assets/characters/npc_pedestrian.glb', {
-        name: 'protagonist_male',
-        facingYawOffset: 0,
-        style: 'marcus_vice',
-      });
-
-      setLoading(72, 'Loading & retargeting Lucia protagonist rig…');
-      const femaleRig = await loadCharacterRig('/assets/characters/protagonist_female.glb', {
-        name: 'protagonist_female',
-        facingYawOffset: 0,
-      });
-      retargetMissingClips(femaleRig, npcRig, ['idle', 'walk', 'run']);
+      setLoading(48, 'Loading four textured, skeletal Rocketbox humans…');
+      const maleRig = await loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' });
+      const femaleRig = await loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' });
+      const npcRig = await loadCharacterRig('/models/chars/pedestrian_male_02.glb', { name: 'pedestrian_male_02' });
+      const npcAltRig = await loadCharacterRig('/models/chars/pedestrian_female_02.glb', { name: 'pedestrian_female_02' });
+      const maleAnimations = await loadAnimationSet('/models/chars/animations/rocketbox-anims-male.glb');
+      const femaleAnimations = await loadAnimationSet('/models/chars/animations/rocketbox-anims-female.glb');
+      applyAnimationSet(maleRig, maleAnimations);
+      applyAnimationSet(npcRig, maleAnimations);
+      applyAnimationSet(femaleRig, femaleAnimations);
+      applyAnimationSet(npcAltRig, femaleAnimations);
 
       setLoading(84, 'Loading supercar GLB & tuning RaycastVehicle physics…');
       this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
-      await this.vehicle.load('/assets/vehicles/supercar.glb');
+      await this.vehicle.load('/models/cars/ferrari.glb');
 
       const allOccluders = [
         ...this.city.cameraOccluders,
@@ -274,15 +265,22 @@ class OceanDriveGame {
 
       setLoading(94, 'Spawning AI traffic, VCPD cruisers, wildlife, crowd & Neon Tide campaign…');
       this.crowd = new CrowdManager(this.scene, allObstacles, { count: 15 });
-      this.crowd.populate([npcRig, femaleRig]);
+      this.crowd.populate([npcRig, npcAltRig]);
 
       this.emoteController = new EmoteController(this.scene, this.crowd);
       this.traffic = new TrafficManager(this.scene, this.districts.getTrafficLoops());
+      await this.traffic.loadModels([
+        '/models/cars/red-sports-car.glb',
+        '/models/cars/silver-sedan-car.glb',
+        '/models/cars/black-suv.glb',
+        '/models/cars/1990s-family-sedan.glb',
+      ]);
       this.wanted = new WantedSystem(this.scene, {
         obstacles: allObstacles,
         boxObstacles: allBoxObstacles,
         groundSampler,
       });
+      await this.wanted.loadCarModel('/models/cars/black-and-white-police-car.glb');
       this.dialogue = new DialogueSystem(this.camera);
 
       if (WildlifeSystemCtor) {

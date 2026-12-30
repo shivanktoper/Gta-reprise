@@ -1,5 +1,21 @@
 import * as THREE from 'three';
 
+const localPbrLoader = new THREE.TextureLoader();
+
+/** Loads a verified local Poly Haven PBR image triplet with repeatable UVs. */
+export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeatY = 1) {
+  const load = (suffix, color = false) => {
+    const texture = localPbrLoader.load(`/textures/${prefix}_${suffix}.jpg`);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(repeatX, repeatY);
+    texture.anisotropy = maxAnisotropy;
+    if (color) texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  };
+  return { map: load('albedo', true), normalMap: load('normal'), roughnessMap: load('roughness') };
+}
+
 /**
  * Deterministic seeded PRNG (Mulberry32) so procedural PBR maps look crisp and repeatable.
  */

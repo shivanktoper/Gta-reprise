@@ -1,5 +1,6 @@
 // src/systems/WantedSystem.js
 import * as THREE from 'three';
+import { instantiateCarAsset, loadCarAsset } from '../vehicles/CarAssetLoader.js';
 
 const SPAWN_CORNERS = [
   { x: 4.8, z: -120 },
@@ -12,8 +13,7 @@ const SPAWN_CORNERS = [
 /**
  * 1-5 Star Wanted & VCPD Interceptor Pursuit System:
  * - G key cycles wanted stars (1..5 -> 0)
- * - Sleek sculpted VCPD interceptors with carved wheel wells, aerodynamic greenhouse,
- *   push-bar, and flashing red/blue LED lightbars using shared GPU materials
+ * - Detailed GLB VCPD interceptors with flashing pursuit lights
  * - Grounded on roads/plazas with multi-feeler obstacle avoidance and stuck recovery
  */
 export class WantedSystem {
@@ -38,111 +38,13 @@ export class WantedSystem {
     this.sirenLight = new THREE.PointLight('#3b82ff', 0, 26, 1.5);
     this.scene.add(this.sirenLight);
 
-    this._sharedGeos = this._createSharedGeos();
-    this._sharedMats = this._createSharedMats();
+    this.carAsset = null;
     this._buildHUD();
   }
 
-  _createSharedGeos() {
-    const s = new THREE.Shape();
-    s.moveTo(-2.24, 0.24);
-    s.lineTo(-2.20, 0.70);
-    s.lineTo(-1.86, 0.82);
-    s.lineTo(-1.24, 1.29);
-    s.lineTo(0.28, 1.31);
-    s.lineTo(0.98, 0.83);
-    s.lineTo(2.04, 0.70);
-    s.lineTo(2.26, 0.45);
-    s.lineTo(2.22, 0.22);
-    s.lineTo(1.79, 0.22);
-    s.absarc(1.38, 0.33, 0.41, -0.22, Math.PI + 0.22, false);
-    s.lineTo(-0.97, 0.22);
-    s.absarc(-1.38, 0.33, 0.41, -0.22, Math.PI + 0.22, false);
-    s.lineTo(-2.24, 0.22);
-    s.closePath();
-
-    const width = 1.88;
-    const bodyGeo = new THREE.ExtrudeGeometry(s, {
-      depth: width,
-      bevelEnabled: true,
-      bevelThickness: 0.08,
-      bevelSize: 0.06,
-      bevelSegments: 2,
-      curveSegments: 8,
-    });
-    bodyGeo.translate(0, 0, -width * 0.5);
-    geoRotateYNeg90(bodyGeo);
-    bodyGeo.computeVertexNormals();
-
-    const gs = new THREE.Shape();
-    gs.moveTo(-1.68, 0.82);
-    gs.lineTo(-1.18, 1.26);
-    gs.lineTo(0.24, 1.28);
-    gs.lineTo(0.92, 0.82);
-    gs.closePath();
-
-    const glassWidth = 1.68;
-    const glassGeo = new THREE.ExtrudeGeometry(gs, {
-      depth: glassWidth,
-      bevelEnabled: true,
-      bevelThickness: 0.03,
-      bevelSize: 0.025,
-      bevelSegments: 1,
-      curveSegments: 4,
-    });
-    glassGeo.translate(0, 0, -glassWidth * 0.5);
-    geoRotateYNeg90(glassGeo);
-    glassGeo.computeVertexNormals();
-
-    return {
-      body: bodyGeo,
-      glass: glassGeo,
-      doorBand: new THREE.BoxGeometry(1.98, 0.42, 1.68),
-      wheelWellTub: new THREE.BoxGeometry(1.58, 0.5, 0.88),
-      ramBar: new THREE.BoxGeometry(1.48, 0.34, 0.16),
-      splitter: new THREE.BoxGeometry(1.86, 0.07, 0.24),
-      spoiler: new THREE.BoxGeometry(1.76, 0.07, 0.26),
-      mirror: new THREE.BoxGeometry(0.18, 0.09, 0.14),
-      exhaust: new THREE.CylinderGeometry(0.055, 0.055, 0.14, 8),
-      barMount: new THREE.BoxGeometry(1.36, 0.07, 0.26),
-      lightPod: new THREE.BoxGeometry(0.56, 0.11, 0.23),
-      centerPod: new THREE.BoxGeometry(0.22, 0.11, 0.23),
-      headlight: new THREE.BoxGeometry(0.36, 0.12, 0.08),
-      taillight: new THREE.BoxGeometry(1.66, 0.1, 0.08),
-      wheel: new THREE.CylinderGeometry(0.35, 0.35, 0.25, 14),
-      rim: new THREE.CylinderGeometry(0.22, 0.22, 0.265, 10),
-    };
-  }
-
-  _createSharedMats() {
-    return {
-      black: new THREE.MeshPhysicalMaterial({
-        color: '#13161f',
-        roughness: 0.22,
-        metalness: 0.42,
-        clearcoat: 0.88,
-      }),
-      white: new THREE.MeshPhysicalMaterial({
-        color: '#eceef4',
-        roughness: 0.24,
-        metalness: 0.15,
-        clearcoat: 0.88,
-      }),
-      glass: new THREE.MeshPhysicalMaterial({
-        color: '#0d1522',
-        roughness: 0.06,
-        clearcoat: 1.0,
-      }),
-      wheelWell: new THREE.MeshStandardMaterial({ color: '#0c0e13', roughness: 0.95 }),
-      tire: new THREE.MeshStandardMaterial({ color: '#15171d', roughness: 0.86 }),
-      alloy: new THREE.MeshStandardMaterial({ color: '#b4bac4', roughness: 0.3, metalness: 0.88 }),
-      chrome: new THREE.MeshStandardMaterial({ color: '#cfd6e0', roughness: 0.2, metalness: 0.92 }),
-      headlight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.36, 1.32, 1.15) }),
-      taillight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.38, 0.18, 0.22) }),
-      takedownBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.32, 1.36, 1.42) }),
-      redBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.16, 0.22) }),
-      blueBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.52, 1.5) }),
-    };
+  async loadCarModel(url) {
+    this.carAsset = await loadCarAsset(url);
+    return this.carAsset;
   }
 
   _buildHUD() {
@@ -229,88 +131,7 @@ export class WantedSystem {
   }
 
   _createCruiserMesh() {
-    const root = new THREE.Group();
-
-    const body = new THREE.Mesh(this._sharedGeos.body, this._sharedMats.black);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    root.add(body);
-
-    for (const wz of [1.38, -1.38]) {
-      const liner = new THREE.Mesh(this._sharedGeos.wheelWellTub, this._sharedMats.wheelWell);
-      liner.position.set(0, 0.44, wz);
-      root.add(liner);
-    }
-
-    const doorBand = new THREE.Mesh(this._sharedGeos.doorBand, this._sharedMats.white);
-    doorBand.position.set(0, 0.54, -0.05);
-    root.add(doorBand);
-
-    const glass = new THREE.Mesh(this._sharedGeos.glass, this._sharedMats.glass);
-    root.add(glass);
-
-    for (const sx of [-1.06, 1.06]) {
-      const mirror = new THREE.Mesh(this._sharedGeos.mirror, this._sharedMats.black);
-      mirror.position.set(sx, 0.92, 0.58);
-      root.add(mirror);
-    }
-
-    const splitter = new THREE.Mesh(this._sharedGeos.splitter, this._sharedMats.black);
-    splitter.position.set(0, 0.24, 2.2);
-    root.add(splitter);
-
-    const ramBar = new THREE.Mesh(this._sharedGeos.ramBar, this._sharedMats.black);
-    ramBar.position.set(0, 0.44, 2.31);
-    root.add(ramBar);
-
-    const spoiler = new THREE.Mesh(this._sharedGeos.spoiler, this._sharedMats.black);
-    spoiler.position.set(0, 0.86, -2.02);
-    root.add(spoiler);
-
-    for (const ex of [-0.58, 0.58]) {
-      const pipe = new THREE.Mesh(this._sharedGeos.exhaust, this._sharedMats.chrome);
-      pipe.rotation.x = Math.PI / 2;
-      pipe.position.set(ex, 0.27, -2.26);
-      root.add(pipe);
-    }
-
-    const barMount = new THREE.Mesh(this._sharedGeos.barMount, this._sharedMats.black);
-    barMount.position.set(0, 1.33, -0.28);
-    root.add(barMount);
-
-    const redPod = new THREE.Mesh(this._sharedGeos.lightPod, this._sharedMats.redBar);
-    redPod.position.set(-0.39, 1.39, -0.28);
-    const centerPod = new THREE.Mesh(this._sharedGeos.centerPod, this._sharedMats.takedownBar);
-    centerPod.position.set(0, 1.39, -0.28);
-    const bluePod = new THREE.Mesh(this._sharedGeos.lightPod, this._sharedMats.blueBar);
-    bluePod.position.set(0.39, 1.39, -0.28);
-    root.add(redPod, centerPod, bluePod);
-
-    for (const lx of [-0.68, 0.68]) {
-      const hl = new THREE.Mesh(this._sharedGeos.headlight, this._sharedMats.headlight);
-      hl.position.set(lx, 0.54, 2.23);
-      root.add(hl);
-    }
-
-    const tailbar = new THREE.Mesh(this._sharedGeos.taillight, this._sharedMats.taillight);
-    tailbar.position.set(0, 0.64, -2.23);
-    root.add(tailbar);
-
-    const wheels = [];
-    for (const [wx, wy, wz] of [[-0.93, 0.35, 1.38], [0.93, 0.35, 1.38], [-0.93, 0.35, -1.38], [0.93, 0.35, -1.38]]) {
-      const wp = new THREE.Group();
-      wp.position.set(wx, wy, wz);
-      const tire = new THREE.Mesh(this._sharedGeos.wheel, this._sharedMats.tire);
-      tire.rotation.z = Math.PI / 2;
-      tire.castShadow = true;
-      const rim = new THREE.Mesh(this._sharedGeos.rim, this._sharedMats.alloy);
-      rim.rotation.z = Math.PI / 2;
-      wp.add(tire, rim);
-      root.add(wp);
-      wheels.push(wp);
-    }
-
-    return { root, wheels };
+    return instantiateCarAsset(this.carAsset, 4.5);
   }
 
   _sampleFloorHeight(x, z) {

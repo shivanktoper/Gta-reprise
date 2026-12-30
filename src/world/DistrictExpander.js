@@ -4,11 +4,9 @@ import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { InteriorBuilder } from './InteriorBuilder.js';
 import {
+  loadPbrTextureSet,
   createFacadeWindowTextures,
   createNeonSignTexture,
-  createBoardwalkTextures,
-  createPlazaTileTextures,
-  createWetAsphaltTextures,
 } from './ProceduralTextures.js';
 
 /**
@@ -234,10 +232,10 @@ export class DistrictExpander {
   }
 
   _buildTextures() {
-    this.asphaltTex = createWetAsphaltTextures(this.maxAnisotropy);
+    this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 60, 90);
     this._smoothPuddleMaps(this.asphaltTex);
-    this.plazaTex = createPlazaTileTextures(this.maxAnisotropy);
-    this.boardwalkTex = createBoardwalkTextures(this.maxAnisotropy);
+    this.plazaTex = loadPbrTextureSet('marble', this.maxAnisotropy, 18, 18);
+    this.boardwalkTex = loadPbrTextureSet('wood_planks', this.maxAnisotropy, 18, 90);
     this.towerWinTex = createFacadeWindowTextures({
       cols: 10,
       rows: 18,

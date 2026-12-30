@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const TARGET_HEIGHT = 1.78;
@@ -72,6 +73,7 @@ export function getSharedGLTFLoader() {
     sharedDraco.setDecoderPath('/draco/gltf/');
     sharedDraco.preload();
     sharedLoader.setDRACOLoader(sharedDraco);
+    sharedLoader.setMeshoptDecoder(MeshoptDecoder);
   }
   return sharedLoader;
 }
@@ -663,7 +665,7 @@ function attachHeadAccessories(headBone, rigScale, {
 
 /**
  * Applies multi-zone Vice City streetwear PBR styling onto human/mannequin donor rigs
- * (such as Xbot.glb or npc_pedestrian), hides mechanical ball-joint spheres, and
+ * (such as a skinned pedestrian), hides mechanical ball-joint spheres, and
  * equips Marcus with textured streetwear, cap, Wayfarers, and 3D facial stubble.
  */
 function applyViceStreetwear(rig, style) {
@@ -698,7 +700,7 @@ function applyViceStreetwear(rig, style) {
   rig.model.traverse((obj) => {
     if (!(obj.isMesh || obj.isSkinnedMesh)) return;
 
-    // Completely hide Xbot mechanical ball-joint spheres (Beta_Joints)
+    // Hide mechanical joint spheres included by some donor rigs.
     if (isMechanicalJointMesh(obj)) {
       obj.visible = false;
       obj.castShadow = false;
@@ -1059,7 +1061,7 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
 
 /**
  * Loads a character GLB, normalizes height to 1.78m, hides mechanical ball-joint spheres,
- * applies tailored Rockstar PBR Vice City streetwear onto mannequin/human donor rigs,
+ * preserves textured human materials while applying physical PBR shading,
  * and builds semantic bone & clip maps.
  */
 export async function loadCharacterRig(url, {
@@ -1145,13 +1147,13 @@ export async function loadCharacterRig(url, {
     const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
     return mats.some((m) => Boolean(m?.map));
   });
-  const isMannequinMaterial = skinnedMeshes.some((sm) => {
+  const isPlaceholderMaterial = skinnedMeshes.some((sm) => {
     const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
-    return mats.some((m) => /beta_surface|alpha_surface|mannequin|xbot|robot/i.test(m?.name || ''));
+    return mats.some((m) => /beta_surface|alpha_surface|mannequin|robot/i.test(m?.name || ''));
   });
 
   let resolvedStyle = style;
-  if (resolvedStyle === 'default' && (!hasAlbedoMap || isMannequinMaterial || /xbot/i.test(url))) {
+  if (resolvedStyle === 'default' && (!hasAlbedoMap || isPlaceholderMaterial)) {
     resolvedStyle = /npc|ped|crowd/i.test(`${name} ${url}`) ? 'pedestrian_vice' : 'marcus_vice';
   }
 
@@ -1175,6 +1177,28 @@ export async function loadVehicleGLB(url, { onProgress = null } = {}) {
   return new Promise((resolve, reject) => {
     loader.load(url, resolve, onProgress, reject);
   });
+}
+
+export async function loadAnimationSet(url) {
+  const gltf = await getSharedGLTFLoader().loadAsync(url);
+  if (!Array.isArray(gltf.animations) || gltf.animations.length === 0) {
+    throw new Error(`Animation GLB has no clips: ${url}`);
+  }
+  return gltf.animations;
+}
+
+export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'run', 'turn', 'dance', 'agree']) {
+  const donorClips = classifyClips(sourceClips || []);
+  const applied = [];
+  for (const state of states) {
+    const clip = donorClips[state];
+    if (!clip) continue;
+    const copy = clip.clone();
+    copy.name = state;
+    rig.clips[state] = copy;
+    applied.push(state);
+  }
+  return applied;
 }
 
 /**

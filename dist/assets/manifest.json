@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-30T03:27:17.416Z",
+  "generatedAt": "2026-12-30T11:50:23.622Z",
   "assets": {
     "protagonist_male.glb": {
       "role": "protagonist_male",
@@ -21,16 +21,6 @@
       "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
       "bytes": 3276888
     },
-    "npc_pedestrian.glb": {
-      "role": "npc_pedestrian",
-      "path": "/characters/npc_pedestrian.glb",
-      "mode": "fallback",
-      "source": "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb",
-      "title": "Xbot.glb",
-      "license": "See the source repository and model-specific license before redistribution.",
-      "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
-      "bytes": 2930032
-    },
     "supercar.glb": {
       "role": "supercar",
       "path": "/vehicles/supercar.glb",
@@ -41,5 +31,6 @@
       "attribution": "Three.js example asset; verify model-specific attribution and license before redistribution.",
       "bytes": 1681572
     }
-  }
+  },
+  "note": "Legacy Xbot fallback removed; runtime pedestrians load the textured rigged GLBs in /models/chars/."
 }

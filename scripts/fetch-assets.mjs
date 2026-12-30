@@ -13,10 +13,10 @@ const assetsRoot = path.join(projectRoot, 'public', 'assets');
 const roles = [
   { key: 'protagonist_male', dir: 'characters', filename: 'protagonist_male.glb', queries: ['realistic rigged male human character', 'male human character rigged'], fallback: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb' },
   { key: 'protagonist_female', dir: 'characters', filename: 'protagonist_female.glb', queries: ['realistic rigged female human character', 'female human character rigged'], fallback: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb' },
-  { key: 'npc_pedestrian', dir: 'characters', filename: 'npc_pedestrian.glb', queries: ['rigged human pedestrian character', 'animated human character rigged'], fallback: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb' },
+  { key: 'npc_pedestrian', dir: 'characters', filename: 'npc_pedestrian.glb', queries: ['textured rigged human pedestrian character', 'animated human character rigged'], fallback: 'https://huggingface.co/three-ws/avatars/resolve/main/michelle.glb' },
   { key: 'supercar', dir: 'vehicles', filename: 'supercar.glb', queries: ['sports car detailed pbr', 'supercar 3d model'], fallback: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/ferrari.glb' },
 ];
-const rejectWords = /\b(low[ -]?poly|roblox|minecraft|anime)\b/i;
+const rejectWords = /\b(low[ -]?poly|roblox|minecraft|anime|xbot|mannequin|robot)\b/i;
 const headers = { 'User-Agent': 'Gta-reprise-asset-fetcher/1.0', Accept: 'application/json' };
 
 function readDotEnv(text) {
@@ -117,8 +117,8 @@ async function main() {
         mode: 'fallback',
         source: role.fallback,
         title: path.basename(new URL(role.fallback).pathname),
-        license: 'See the source repository and model-specific license before redistribution.',
-        attribution: 'Three.js example asset; verify model-specific attribution and license before redistribution.',
+        license: role.key === 'npc_pedestrian' ? 'MIT (three-ws/avatars repository)' : 'See the source repository and model-specific license before redistribution.',
+        attribution: role.key === 'npc_pedestrian' ? 'three-ws/avatars; MIT license' : 'Three.js example asset; verify model-specific attribution and license before redistribution.',
         bytes,
       };
       console.log(`Downloaded fallback ${role.filename} (${bytes} bytes).`);

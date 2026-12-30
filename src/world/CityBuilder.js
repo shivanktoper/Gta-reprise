@@ -6,14 +6,10 @@ import { WorldPhysicsFoley } from './WorldPhysicsFoley.js';
 import { WildlifeSystem } from './WildlifeSystem.js';
 import { InteriorBuilder } from './InteriorBuilder.js';
 import {
-  createWetAsphaltTextures,
-  createSidewalkTextures,
-  createBoardwalkTextures,
-  createSandTextures,
+  loadPbrTextureSet,
   createFacadeWindowTextures,
   createNeonSignTexture,
   createWaterNormalMap,
-  createStuccoTextures,
   createCrosswalkTexture,
 } from './ProceduralTextures.js';
 
@@ -276,12 +272,13 @@ export class CityBuilder {
   }
 
   _buildTextures() {
-    this.asphaltTex = createWetAsphaltTextures(this.maxAnisotropy);
+    this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 8, 80);
     this._smoothPuddleMaps(this.asphaltTex);
-    this.sidewalkTex = createSidewalkTextures(this.maxAnisotropy);
-    this.boardwalkTex = createBoardwalkTextures(this.maxAnisotropy);
-    this.sandTex = createSandTextures(this.maxAnisotropy);
-    this.stuccoTex = createStuccoTextures(this.maxAnisotropy);
+    this.sidewalkTex = loadPbrTextureSet('concrete', this.maxAnisotropy, 8, 30);
+    this.boardwalkTex = loadPbrTextureSet('wood_planks', this.maxAnisotropy, 12, 55);
+    this.sandTex = loadPbrTextureSet('sand', this.maxAnisotropy, 24, 36);
+    this.grassTex = loadPbrTextureSet('grass', this.maxAnisotropy, 18, 42);
+    this.stuccoTex = loadPbrTextureSet('stucco', this.maxAnisotropy, 2, 2);
     this.crosswalkTex = createCrosswalkTexture(this.maxAnisotropy);
     this.waterNormalMap = createWaterNormalMap();
   }
@@ -1099,6 +1096,9 @@ export class CityBuilder {
   _buildCoastalParkAndBoardwalk() {
     const parkWidth = WORLD.parkOuterX - WORLD.parkInnerX + 0.6;
     const grassMat = new THREE.MeshStandardMaterial({
+      map: this.grassTex.map,
+      roughnessMap: this.grassTex.roughnessMap,
+      normalMap: this.grassTex.normalMap,
       color: '#2e5e3d',
       roughness: 0.92,
       metalness: 0.0,
