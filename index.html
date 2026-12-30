@@ -1,3 +1,4 @@
+<!-- index.html -->
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -13,6 +14,7 @@
         --hud-text: #eef0f4;
         --hud-muted: rgba(238, 240, 244, 0.58);
         --hud-gold: #d4b26a;
+        --hud-health: #68d391;
         --hud-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
       }
 
@@ -151,24 +153,24 @@
       .hud-topleft {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
-        left: clamp(8px, 2vw, 20px);
-        max-width: calc(30vw - 12px);
+        left: clamp(8px, 1.8vw, 20px);
+        max-width: calc(25vw - 12px);
       }
 
       .location-pill {
         display: inline-flex;
         align-items: center;
-        gap: clamp(5px, 1vw, 9px);
+        gap: clamp(5px, 0.8vw, 8px);
         max-width: 100%;
-        padding: clamp(5px, 1vw, 8px) clamp(8px, 1.4vw, 13px);
+        padding: clamp(5px, 0.85vw, 7px) clamp(8px, 1.2vw, 12px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8.5px, 1.3vw, 11px);
+        font-size: clamp(8px, 1.05vw, 10.5px);
         font-weight: 500;
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        letter-spacing: clamp(0.05em, 0.1vw, 0.12em);
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
@@ -189,13 +191,13 @@
         text-overflow: ellipsis;
       }
 
-      /* Top-Center: Compact single-line Mission Objective Bar */
+      /* Top-Center: Compact single-line Mission Objective Bar (wide enough for full M2 text) */
       .hud-topcenter {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
         left: 50%;
         transform: translateX(-50%);
-        max-width: clamp(150px, 31vw, 440px);
+        max-width: clamp(230px, 46vw, 560px);
         display: flex;
         justify-content: center;
       }
@@ -203,16 +205,16 @@
       .mission-objective-bar {
         display: inline-flex;
         align-items: center;
-        gap: clamp(5px, 1vw, 10px);
+        gap: clamp(5px, 0.85vw, 9px);
         max-width: 100%;
-        padding: clamp(5px, 1vw, 8px) clamp(8px, 1.5vw, 16px);
+        padding: clamp(5px, 0.85vw, 7px) clamp(10px, 1.4vw, 15px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8.5px, 1.3vw, 11px);
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        font-size: clamp(8.5px, 0.98vw, 10.5px);
+        letter-spacing: clamp(0.04em, 0.08vw, 0.1em);
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
@@ -231,33 +233,33 @@
         text-overflow: ellipsis;
       }
 
-      /* Top-Right: Strict vertical stack (Character -> FPS/Quality -> Wanted Stars) */
+      /* Top-Right: Strict vertical stack (Character -> Credits/HP -> FPS/Quality -> Wanted Stars) */
       .hud-topright {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
-        right: clamp(8px, 2vw, 20px);
+        right: clamp(8px, 1.8vw, 20px);
         display: flex;
         flex-direction: column;
         align-items: flex-end;
-        gap: clamp(4px, 0.8vh, 6px);
-        max-width: calc(28vw - 12px);
+        gap: clamp(4px, 0.65vh, 5px);
+        max-width: calc(25vw - 12px);
         pointer-events: auto;
       }
 
       .char-badge {
         display: inline-flex;
         align-items: center;
-        gap: clamp(5px, 0.9vw, 8px);
+        gap: clamp(5px, 0.8vw, 8px);
         max-width: 100%;
-        padding: clamp(4px, 0.8vw, 7px) clamp(7px, 1.2vw, 12px);
+        padding: clamp(4px, 0.75vw, 6px) clamp(7px, 1.1vw, 11px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8.5px, 1.3vw, 11px);
+        font-size: clamp(8px, 1.05vw, 10.5px);
         font-weight: 600;
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        letter-spacing: clamp(0.05em, 0.1vw, 0.12em);
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
@@ -278,22 +280,74 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 2px clamp(4px, 0.7vw, 6px);
+        padding: 2px clamp(4px, 0.6vw, 6px);
         background: rgba(255, 255, 255, 0.06);
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 4px;
-        font-size: clamp(7.5px, 1vw, 9px);
+        font-size: clamp(7px, 0.9vw, 9px);
         font-weight: 600;
         letter-spacing: 0.1em;
         color: var(--hud-gold);
         flex-shrink: 0;
       }
 
+      /* Sleek Hairline Credits & Health Row */
+      .status-row {
+        display: inline-flex;
+        align-items: center;
+        gap: clamp(6px, 0.9vw, 10px);
+        max-width: 100%;
+        padding: clamp(4px, 0.65vw, 5px) clamp(7px, 1.1vw, 10px);
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        white-space: nowrap;
+      }
+
+      .credits-pill {
+        font-size: clamp(8.5px, 1.05vw, 10.5px);
+        font-weight: 600;
+        letter-spacing: clamp(0.05em, 0.1vw, 0.11em);
+        color: var(--hud-gold);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .health-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .health-label {
+        font-size: clamp(7px, 0.85vw, 8.5px);
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        color: var(--hud-muted);
+      }
+
+      .health-track {
+        width: clamp(36px, 4.6vw, 58px);
+        height: 4px;
+        background: rgba(255, 255, 255, 0.1);
+        border-radius: 999px;
+        overflow: hidden;
+      }
+
+      .health-fill {
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(90deg, #49b675, #84e1a7);
+        border-radius: 999px;
+        transition: width 0.2s ease, background 0.2s ease;
+      }
+
       .perf-row {
         display: inline-flex;
         align-items: center;
-        gap: clamp(4px, 0.8vw, 8px);
-        padding: clamp(4px, 0.7vw, 5px) clamp(7px, 1.1vw, 10px);
+        gap: clamp(4px, 0.75vw, 8px);
+        padding: clamp(3px, 0.6vw, 5px) clamp(7px, 1.05vw, 10px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
@@ -303,16 +357,17 @@
       }
 
       .fps-pill {
-        font-size: clamp(8px, 1.15vw, 10px);
+        font-size: clamp(7.5px, 1vw, 9.5px);
         font-weight: 500;
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        letter-spacing: clamp(0.05em, 0.11vw, 0.12em);
         text-transform: uppercase;
         color: var(--hud-muted);
+        font-variant-numeric: tabular-nums;
       }
 
       .perf-sep {
         color: rgba(255, 255, 255, 0.18);
-        font-size: clamp(8px, 1.1vw, 10px);
+        font-size: clamp(8px, 1vw, 10px);
       }
 
       /* Non-focusable custom div pill for graphics quality (eliminates select focus trap) */
@@ -327,12 +382,12 @@
         outline: none;
         color: var(--hud-gold);
         font-family: var(--hud-font);
-        font-size: clamp(8px, 1.15vw, 10px);
+        font-size: clamp(7.5px, 1vw, 9.5px);
         font-weight: 600;
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        letter-spacing: clamp(0.05em, 0.11vw, 0.12em);
         text-transform: uppercase;
         cursor: pointer;
-        padding: 2px 4px;
+        padding: 1px 4px;
         border-radius: 4px;
         transition: background 0.15s ease;
       }
@@ -344,15 +399,15 @@
       .wanted-row {
         display: inline-flex;
         align-items: center;
-        gap: clamp(2px, 0.5vw, 4px);
-        padding: clamp(4px, 0.7vw, 5px) clamp(7px, 1.1vw, 10px);
+        gap: clamp(2px, 0.45vw, 4px);
+        padding: clamp(3px, 0.6vw, 5px) clamp(7px, 1.05vw, 10px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(9.5px, 1.4vw, 12px);
-        letter-spacing: clamp(0.1em, 0.18vw, 0.18em);
+        font-size: clamp(9px, 1.25vw, 11.5px);
+        letter-spacing: clamp(0.08em, 0.15vw, 0.16em);
         color: rgba(255, 255, 255, 0.16);
         white-space: nowrap;
       }
@@ -364,10 +419,10 @@
       /* Bottom-Left Minimap */
       .minimap-wrap {
         position: fixed;
-        left: clamp(8px, 2vw, 20px);
+        left: clamp(8px, 1.8vw, 20px);
         bottom: 48px;
-        width: clamp(118px, 18vw, 156px);
-        height: clamp(118px, 18vw, 156px);
+        width: clamp(114px, 17vw, 152px);
+        height: clamp(114px, 17vw, 152px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
@@ -409,7 +464,7 @@
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(9px, 1.3vw, 11px);
+        font-size: clamp(9px, 1.2vw, 11px);
         letter-spacing: 0.14em;
         text-transform: uppercase;
         color: var(--hud-text);
@@ -419,9 +474,9 @@
       /* Bottom-Right Speedometer (visible when driving) */
       .speedo-card {
         position: fixed;
-        right: clamp(8px, 2vw, 20px);
+        right: clamp(8px, 1.8vw, 20px);
         bottom: 48px;
-        min-width: clamp(132px, 20vw, 168px);
+        min-width: clamp(132px, 19vw, 168px);
         padding: 12px 15px;
         background: var(--hud-bg);
         border: var(--hud-border);
@@ -439,7 +494,7 @@
       }
 
       .speed-val {
-        font-size: clamp(24px, 3.6vw, 30px);
+        font-size: clamp(24px, 3.4vw, 30px);
         font-weight: 600;
         letter-spacing: 0.06em;
         line-height: 1;
@@ -504,16 +559,16 @@
         transform: translateX(-50%);
         display: inline-flex;
         align-items: center;
-        gap: clamp(6px, 1.4vw, 12px);
-        max-width: calc(100vw - 24px);
-        padding: 6px clamp(8px, 1.8vw, 14px);
+        gap: clamp(4px, 0.85vw, 10px);
+        max-width: calc(100vw - 20px);
+        padding: 6px clamp(8px, 1.4vw, 14px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8px, 1.2vw, 10px);
-        letter-spacing: clamp(0.06em, 0.14vw, 0.14em);
+        font-size: clamp(7.5px, 0.85vw, 9.5px);
+        letter-spacing: clamp(0.03em, 0.08vw, 0.1em);
         text-transform: uppercase;
         color: var(--hud-muted);
         white-space: nowrap;
@@ -577,12 +632,23 @@
         </div>
       </div>
 
-      <!-- Top-Right Vertical Stack: Character -> FPS/Quality -> Wanted Stars -->
+      <!-- Top-Right Vertical Stack: Character -> Credits/HP -> FPS/Quality -> Wanted Stars -->
       <div class="hud-topright">
         <div id="char-badge" class="char-badge">
           <span id="char-dot" class="char-dot"></span>
           <span id="char-name">MARCUS</span>
           <span class="key-cap">TAB</span>
+        </div>
+
+        <div class="status-row" aria-label="Credits and Health">
+          <span id="hud-credits" class="credits-pill">$ 2,500</span>
+          <span class="perf-sep">·</span>
+          <div class="health-wrap">
+            <span class="health-label">HP</span>
+            <div id="hud-health-bar" class="health-track">
+              <div id="hud-health-fill" class="health-fill"></div>
+            </div>
+          </div>
         </div>
 
         <div class="perf-row">
@@ -615,7 +681,7 @@
 
       <!-- Dynamic Interaction Prompt -->
       <div id="prompt-pill" class="prompt-pill hidden">
-        <span class="key-cap">F</span>
+        <span id="prompt-key" class="key-cap">F</span>
         <span id="prompt-text">ENTER SUPERCAR</span>
       </div>
 
@@ -644,6 +710,12 @@
         <span><kbd>TAB</kbd> Switch</span>
         <span class="controls-sep">·</span>
         <span><kbd>F</kbd> Car</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>Click</kbd> Punch</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>E</kbd> Interact</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>H/T</kbd> NPC</span>
         <span class="controls-sep">·</span>
         <span><kbd>B</kbd> Emotes</span>
         <span class="controls-sep">·</span>
@@ -695,7 +767,7 @@
         // 2. Permanent Focus-Trap Prevention & Mission Menu M-key Close Safety Net
         function findMissionModal() {
           return document.querySelector(
-            '#mission-menu, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
+            '#mission-menu, #mission-menu-overlay, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
           );
         }
 
@@ -713,7 +785,6 @@
         window.addEventListener(
           'keydown',
           function (e) {
-            // Never allow Space / KeyM / KeyR / Tab to get trapped on a focused HUD button/control
             var active = document.activeElement;
             if (active && active !== document.body && active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA') {
               active.blur();
@@ -727,7 +798,7 @@
                   var mNow = findMissionModal();
                   if (isElementVisible(mNow)) {
                     var closeBtn = mNow.querySelector(
-                      '#mission-close-btn, .mission-close, .close-btn, [data-close-mission], button[aria-label*="Close" i]'
+                      '#close-mission-menu, #mission-close-btn, .mission-close, .close-btn, [data-close-mission], button[aria-label*="Close" i]'
                     );
                     if (closeBtn) {
                       closeBtn.click();

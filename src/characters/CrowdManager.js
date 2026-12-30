@@ -1,7 +1,9 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import { cloneCharacterRig, CharacterAnimator } from './AutoRigLoader.js';
 import { sampleGroundHeight } from './PlayerController.js';
+import { NpcInteractionSystem } from '../systems/NpcInteractionSystem.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -14,7 +16,7 @@ function mulberry32(seed) {
   };
 }
 
-// Tasteful Miami pastel/sunset outfit tints applied to cloned NPC meshes
+// Curated Miami pastel/sunset/coastal outfit palettes applied to pedestrian rigs (never cloning Lucia)
 const NPC_TINTS = [
   '#f4f0ec',
   '#f2a6c4',
@@ -24,18 +26,25 @@ const NPC_TINTS = [
   '#96e0b8',
   '#e0b4a8',
   '#9ec4f4',
+  '#ff9a8b',
+  '#d8e8a8',
 ];
 
 /**
- * Spawns and updates 15 autonomous skeletal pedestrians cloned with SkeletonUtils.clone()
- * from both npc_pedestrian.glb (Xbot) and protagonist_female.glb (Michelle).
- * Uses sidewalk waypoint loops, crosswalk wait signals, and a lightweight spatial hash grid
- * for obstacle/actor avoidance.
+ * Spawns and updates autonomous skeletal pedestrians cloned with SkeletonUtils.clone()
+ * strictly from civilian NPC templates (never spawning duplicate Lucia protagonist clones).
+ * Uses sidewalk waypoint loops, crosswalk wait signals, spatial hash grid avoidance
+ * for cafe tables/chairs & props, plus interactive [H] Help & [T] Street Side-Tasks.
  */
 export class CrowdManager {
-  constructor(scene, obstacles = [], { count = 15 } = {}) {
+  constructor(
+    scene,
+    obstacles = [],
+    { count = 15, enableInteractions = true, onCreditsChange = null, boxObstacles = null } = {}
+  ) {
     this.scene = scene;
     this.obstacles = obstacles;
+    this.boxObstacles = boxObstacles || [];
     this.targetCount = count;
     this.npcs = [];
     this.group = new THREE.Group();
@@ -45,38 +54,39 @@ export class CrowdManager {
     this.spatialGrid = new Map();
     this.cellSize = 5.0;
     this._tmpA = new THREE.Vector3();
+    this._elapsed = 0;
+
+    this.interaction = enableInteractions
+      ? new NpcInteractionSystem(this.scene, this, { onCreditsChange })
+      : null;
   }
 
-  /**
-   * Builds sidewalk waypoint loops covering west promenade, east promenade,
-   * boardwalk, and crosswalk transitions.
-   */
   _createRoute(routeIndex) {
     const westX = WORLD.westWalkX;
     const eastX = WORLD.eastWalkX;
     const bwX = WORLD.boardwalkWalkX;
 
     switch (routeIndex % 4) {
-      case 0: // West hotel boulevard loop crossing center & north crosswalks
+      case 0:
         return [
           { x: westX, z: -56, isCrosswalk: true },
           { x: eastX, z: -56, isCrosswalk: true },
           { x: eastX, z: 0, isCrosswalk: true },
           { x: westX, z: 0, isCrosswalk: true },
         ];
-      case 1: // South hotel loop
+      case 1:
         return [
           { x: westX, z: 0, isCrosswalk: true },
           { x: eastX, z: 0, isCrosswalk: true },
           { x: eastX, z: 56, isCrosswalk: true },
           { x: westX, z: 56, isCrosswalk: true },
         ];
-      case 2: // Full west-side Art Deco stroll
+      case 2:
         return [
-          { x: westX - 0.55, z: -98, isCrosswalk: false },
-          { x: westX + 0.45, z: 98, isCrosswalk: false },
+          { x: westX + 0.35, z: -98, isCrosswalk: false },
+          { x: westX + 0.55, z: 98, isCrosswalk: false },
         ];
-      default: // Boardwalk + east palm promenade scenic loop
+      default:
         return [
           { x: bwX, z: -92, isCrosswalk: false },
           { x: bwX, z: 92, isCrosswalk: false },
@@ -87,25 +97,32 @@ export class CrowdManager {
   }
 
   populate(baseRigs) {
-    // Expect array of loaded rigged character templates: [npc_pedestrian (Xbot), protagonist_female (Michelle)]
-    const validRigs = baseRigs.filter((r) => r && r.hasSkeleton);
+    const validRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton);
     if (validRigs.length === 0) {
       console.warn('[CrowdManager] No valid rigged character GLBs available for crowd.');
       return;
     }
 
+    // Filter out protagonist_female / Lucia clones whenever civilian NPC rigs exist
+    const nonProtagonistRigs = validRigs.filter(
+      (r) => !/protagonist|lucia|female_hero|michelle/i.test(r.name || '')
+    );
+    const crowdTemplates = nonProtagonistRigs.length > 0 ? nonProtagonistRigs : validRigs;
+
     const rand = mulberry32(9001);
 
     for (let i = 0; i < this.targetCount; i++) {
-      // Alternate between Xbot (npc_pedestrian.glb) and Michelle.glb so both appear vividly!
-      const template = validRigs[i % validRigs.length];
+      const template = crowdTemplates[i % crowdTemplates.length];
       const tintHex = NPC_TINTS[i % NPC_TINTS.length];
-      const isXbot = /npc|xbot/i.test(template.name);
 
       const clone = cloneCharacterRig(template, {
-        colorTint: isXbot ? new THREE.Color(tintHex) : null,
-        tintFilter: (matName) => !/joint/i.test(matName),
+        colorTint: new THREE.Color(tintHex),
+        tintFilter: (matName) => !/joint|skin|eye|hair/i.test(matName),
       });
+
+      // Subtle height & build diversity across pedestrians
+      const heightScale = 0.94 + (i % 5) * 0.03;
+      clone.pivot.scale.setScalar(heightScale);
 
       const route = this._createRoute(i);
       const startWpIdx = i % route.length;
@@ -167,7 +184,18 @@ export class CrowdManager {
     }
   }
 
-  update(dt, { crosswalkGreen = true, playerPos = null, cameraPos = null, carPos = null } = {}) {
+  update(
+    dt,
+    {
+      crosswalkGreen = true,
+      playerPos = null,
+      cameraPos = null,
+      carPos = null,
+      inVehicle = false,
+      extraObstacles = null,
+    } = {}
+  ) {
+    this._elapsed += dt;
     if (this.npcs.length === 0) return;
 
     this._rebuildSpatialGrid();
@@ -177,11 +205,18 @@ export class CrowdManager {
       const pos = npc.pivot.position;
       const wp = npc.route[npc.waypointIdx];
 
+      if (npc.pausedTimer > 0) {
+        npc.pausedTimer -= dt;
+        npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 8));
+        npc.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
+        npc.animator.update(dt);
+        continue;
+      }
+
       const dx = wp.x - pos.x;
       const dz = wp.z - pos.z;
       const distSq = dx * dx + dz * dz;
 
-      // Crosswalk curb wait logic: if stepping from curb onto road while signal is red, pause cleanly
       const onRoad = Math.abs(pos.x) < WORLD.roadHalfWidth + 0.35;
       const targetAcrossRoad = Math.sign(wp.x) !== Math.sign(pos.x) && Math.abs(wp.x) > WORLD.roadHalfWidth;
       const nearCurb = Math.abs(Math.abs(pos.x) - WORLD.roadHalfWidth) < 2.2;
@@ -191,7 +226,6 @@ export class CrowdManager {
         npc.waiting = true;
       }
 
-      // Also wait if supercar is right in front of the crosswalk
       if (carPos && wp.isCrosswalk && Math.abs(pos.z - carPos.z) < 6 && Math.abs(pos.x - carPos.x) < 4.5 && !onRoad) {
         npc.waiting = true;
       }
@@ -208,7 +242,6 @@ export class CrowdManager {
         dirZ = dz * inv;
       }
 
-      // Spatial-grid neighbor separation (no O(n^2) full scan)
       let steerX = 0;
       let steerZ = 0;
       const cx = Math.floor(pos.x / this.cellSize);
@@ -234,7 +267,6 @@ export class CrowdManager {
         }
       }
 
-      // Avoid player softly
       if (playerPos) {
         const px = pos.x - playerPos.x;
         const pz = pos.z - playerPos.z;
@@ -246,23 +278,26 @@ export class CrowdManager {
         }
       }
 
-      // Avoid static poles, café umbrellas & palm trunks
-      for (let k = 0; k < this.obstacles.length; k++) {
-        const ob = this.obstacles[k];
-        const ox = pos.x - ob.x;
-        const oz = pos.z - ob.z;
-        const minR = ob.radius + 0.72;
-        const d2 = ox * ox + oz * oz;
-        if (d2 < minR * minR && d2 > 0.0001) {
-          const d = Math.sqrt(d2);
-          steerX += (ox / d) * (minR - d) * 3.0;
-          steerZ += (oz / d) * (minR - d) * 3.0;
+      // Steer cleanly around poles, palm trunks, cafe tables, cafe chairs, trash bins & benches
+      const avoidList = extraObstacles ? [this.obstacles, extraObstacles] : [this.obstacles];
+      for (let listIdx = 0; listIdx < avoidList.length; listIdx++) {
+        const list = avoidList[listIdx];
+        for (let k = 0; k < list.length; k++) {
+          const ob = list[k];
+          const ox = pos.x - ob.x;
+          const oz = pos.z - ob.z;
+          const minR = ob.radius + 0.78;
+          const d2 = ox * ox + oz * oz;
+          if (d2 < minR * minR && d2 > 0.0001) {
+            const d = Math.sqrt(d2);
+            steerX += (ox / d) * (minR - d) * 3.4;
+            steerZ += (oz / d) * (minR - d) * 3.4;
+          }
         }
       }
 
-      // Blend desired direction with steering avoidance
-      let vx = dirX + steerX * 0.65;
-      let vz = dirZ + steerZ * 0.65;
+      let vx = dirX + steerX * 0.72;
+      let vz = dirZ + steerZ * 0.72;
       const vLen = Math.hypot(vx, vz);
 
       if (npc.waiting && vLen < 0.35) {
@@ -285,20 +320,31 @@ export class CrowdManager {
         npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, dt * 6));
       }
 
-      // Clamp softly inside walkable corridor
+      // Hard fallback push-out against cafe tables/chairs & solid obstacle circles so NPCs never clip inside
+      for (let k = 0; k < this.obstacles.length; k++) {
+        const ob = this.obstacles[k];
+        const ox = pos.x - ob.x;
+        const oz = pos.z - ob.z;
+        const hardR = ob.radius + 0.38;
+        const d2 = ox * ox + oz * oz;
+        if (d2 < hardR * hardR && d2 > 0.0001) {
+          const d = Math.sqrt(d2);
+          pos.x = ob.x + (ox / d) * hardR;
+          pos.z = ob.z + (oz / d) * hardR;
+        }
+      }
+
       pos.x = THREE.MathUtils.clamp(pos.x, WORLD.bounds.minX + 0.5, WORLD.bounds.maxX - 4);
       pos.z = THREE.MathUtils.clamp(pos.z, WORLD.bounds.minZ + 1, WORLD.bounds.maxZ - 1);
       pos.y = THREE.MathUtils.lerp(pos.y, sampleGroundHeight(pos.x, pos.z), Math.min(1, dt * 12));
       npc.pivot.rotation.y = npc.yaw;
 
-      // Crossfade animation state
       if (npc.speed > 0.45) {
         npc.animator.play('walk', { fadeDuration: 0.25, timeScale: Math.max(0.7, npc.speed / 1.55) });
       } else {
         npc.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
       }
 
-      // Distance-based animation mixer throttling for smooth 60 FPS
       let distToCam = 10;
       if (cameraPos) {
         distToCam = pos.distanceTo(cameraPos);
@@ -310,9 +356,12 @@ export class CrowdManager {
         npc.animAccum = 0;
       }
     }
+
+    this.interaction?.update(dt, this._elapsed, { playerPos, inVehicle });
   }
 
   dispose() {
+    this.interaction?.dispose();
     for (const npc of this.npcs) {
       npc.animator.dispose();
       npc.clone.dispose();

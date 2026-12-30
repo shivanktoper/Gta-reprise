@@ -149,7 +149,7 @@ function createBrushedAlloyMaterial(name, mesh) {
 
 /**
  * Drivable convertible supercar backed by supercar.glb and Cannon-es RaycastVehicle.
- * Accelerates cleanly through Gears 1->5 up to 140+ KM/H with Space handbrake drifting,
+ * Accelerates briskly through Gears 1->5 up to 155 KM/H with crisp Space handbrake drifting,
  * symmetric front/rear wheel arch alignment, and deep cockpit driver seating.
  */
 export class VehiclePhysics {
@@ -179,8 +179,8 @@ export class VehiclePhysics {
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
 
-    // Cockpit anchor in `this.root` local space (-0.38m lower & slightly forward inside bucket seat)
-    this.seatLocalPos = new THREE.Vector3(-0.37, -0.74, 0.16);
+    // Cockpit anchor lowered by an additional -0.18m so Marcus's head & shoulders sit cleanly below windshield header
+    this.seatLocalPos = new THREE.Vector3(-0.37, -0.92, 0.16);
     this.steeringCenterLocal = new THREE.Vector3(-0.37, 0.22, -0.35);
 
     this.currentSteer = 0;
@@ -290,7 +290,6 @@ export class VehiclePhysics {
     this.wheelNodes = wheelNames.map((n) => this.carModel.getObjectByName(n)).filter(Boolean);
     this.steeringWheelNode = this.carModel.getObjectByName('steering_wheel');
 
-    // Measure wheel arch centers & radii, then enforce symmetric left/right X & front/rear Z
     this.carModel.updateMatrixWorld(true);
     const rawCoords = [];
     const wheelRadii = [];
@@ -326,7 +325,6 @@ export class VehiclePhysics {
       this.wheelVisualMeshes.push(wheelPivot);
     }
 
-    // Symmetrize wheel X/Y/Z so rear wheels align symmetrically with front wheels inside the arches
     const symmetricCoords = this._symmetrizeWheelCoords(rawCoords);
 
     this.carModel.position.y = CAR_MODEL_Y_OFFSET;
@@ -338,11 +336,10 @@ export class VehiclePhysics {
       const swCenterWorld = swBox.getCenter(new THREE.Vector3());
       this.root.worldToLocal(swCenterWorld);
       this.steeringCenterLocal.copy(swCenterWorld);
-      // Lowered by -0.38m (from -0.62 to -1.00) and shifted slightly forward (from +0.56 to +0.44)
-      // so driver sits deep inside the leather bucket seat below the windshield header
+      // Lowered by an additional -0.18m (to -1.18m below steering center) so head & shoulders stay below header
       this.seatLocalPos.set(
         swCenterWorld.x,
-        swCenterWorld.y - 1.00,
+        swCenterWorld.y - 1.18,
         swCenterWorld.z + 0.44
       );
     }
@@ -376,7 +373,6 @@ export class VehiclePhysics {
     ];
     if (rawCoords.length < 4) return fallback;
 
-    // Use front half-track symmetrically for both front and rear wheels so track & arches match cleanly
     const frontHalfTrack = (Math.abs(rawCoords[0].x) + Math.abs(rawCoords[1].x)) * 0.5;
     const frontY = (rawCoords[0].y + rawCoords[1].y) * 0.5;
     const rearY = (rawCoords[2].y + rawCoords[3].y) * 0.5;
@@ -394,17 +390,20 @@ export class VehiclePhysics {
   _initPhysics(wheelOffsets, wheelRadii) {
     const sp = WORLD.spawns.supercar;
 
-    // High-clearance chassis shape (bottom at +0.02 in chassis space) so it never scrapes road/curbs
-    const chassisShape = new CANNON.Box(new CANNON.Vec3(0.92, 0.32, 2.08));
+    const chassisMaterial = new CANNON.Material('chassis');
+    chassisMaterial.friction = 0.02;
+    chassisMaterial.restitution = 0.05;
+
+    const chassisShape = new CANNON.Box(new CANNON.Vec3(0.92, 0.30, 2.08));
     this.chassisBody = new CANNON.Body({
       mass: 1480,
-      material: new CANNON.Material('chassis'),
-      linearDamping: 0.008,
-      angularDamping: 0.12,
+      material: chassisMaterial,
+      linearDamping: 0.01,
+      angularDamping: 0.14,
       allowSleep: false,
     });
-    this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.34, 0.06));
-    this.chassisBody.position.set(sp.x, Math.max(0.55, sp.y + 0.55), sp.z);
+    this.chassisBody.addShape(chassisShape, new CANNON.Vec3(0, 0.38, 0.06));
+    this.chassisBody.position.set(sp.x, Math.max(0.58, sp.y + 0.58), sp.z);
     this.chassisBody.quaternion.setFromEuler(0, sp.yaw, 0);
 
     this.vehicle = new CANNON.RaycastVehicle({
@@ -430,13 +429,13 @@ export class VehiclePhysics {
         directionLocal: new CANNON.Vec3(0, -1, 0),
         suspensionStiffness: SUSPENSION_STIFFNESS,
         suspensionRestLength: SUSPENSION_REST_LENGTH,
-        frictionSlip: isFront ? 4.4 : 3.9,
+        frictionSlip: isFront ? 4.8 : 4.2,
         dampingRelaxation: 2.3,
         dampingCompression: 3.8,
-        maxSuspensionForce: 120000,
-        rollInfluence: 0.06,
+        maxSuspensionForce: 140000,
+        rollInfluence: 0.05,
         axleLocal: new CANNON.Vec3(1, 0, 0),
-        maxSuspensionTravel: 0.24,
+        maxSuspensionTravel: 0.28,
         customSlidingRotationalSpeed: -30,
         useCustomSlidingRotationalSpeed: true,
         chassisConnectionPointLocal: new CANNON.Vec3(wc.x, connectionY, wc.z),
@@ -728,15 +727,18 @@ export class VehiclePhysics {
 
     // Responsive handbrake drift: drop rear lateral friction on Space
     if (this.vehicle.wheelInfos[2] && this.vehicle.wheelInfos[3]) {
-      const rearGrip = handbrake ? 1.45 : 3.9;
+      const rearGrip = handbrake ? 1.15 : 4.2;
       this.vehicle.wheelInfos[2].frictionSlip = rearGrip;
       this.vehicle.wheelInfos[3].frictionSlip = rearGrip;
     }
 
-    // Decoupled continuous torque curve accelerating smoothly through Gears 1->5 up to 145+ KM/H
-    const maxEngineForce = 12800;
-    const maxReverseForce = 4800;
-    const topSpeedMs = 45.0; // ~162 KM/H peak
+    const wheelsOnGround =
+      this.vehicle.wheelInfos.some((w) => w.raycastResult?.hasHit) ||
+      (this.chassisBody.position.y < 1.25 && Math.abs(vel.y) < 1.5);
+
+    // Frame-rate-independent Ferrari torque curve (Gears 1 -> 5 up to 155 KM/H / 43.2 m/s)
+    const topSpeedMs = 43.2; // ~155 KM/H
+    const maxReverseMs = 18.0;
     let engineForce = 0;
     let brakeForce = 0;
 
@@ -744,29 +746,68 @@ export class VehiclePhysics {
     this.isReversing = false;
 
     if (handbrake) {
-      brakeForce = 24;
+      brakeForce = 28;
       this.isBraking = true;
+      if (wheelsOnGround && Math.abs(forwardSpeed) > 1.5) {
+        const decel = Math.sign(forwardSpeed) * Math.min(Math.abs(forwardSpeed), 8.5 * safeDt);
+        vel.x -= forwardVec.x * decel;
+        vel.z -= forwardVec.z * decel;
+      }
     } else if (forward > 0) {
       if (forwardSpeed < -1.2) {
-        brakeForce = 110;
+        brakeForce = 115;
         this.isBraking = true;
+        if (wheelsOnGround) {
+          const stopStep = Math.min(Math.abs(forwardSpeed), 22.0 * safeDt);
+          vel.x += forwardVec.x * stopStep;
+          vel.z += forwardVec.z * stopStep;
+        }
       } else if (forwardSpeed < topSpeedMs) {
-        const speedRatio = Math.min(0.72, Math.max(0, forwardSpeed) / (topSpeedMs * 1.15));
-        engineForce = -maxEngineForce * (1 - speedRatio);
+        const normSpeed = Math.max(0, forwardSpeed) / topSpeedMs;
+        const accelCurve = 11.4 * (1.0 - 0.72 * Math.pow(normSpeed, 1.3));
+        const aeroDrag = 0.0012 * forwardSpeed * Math.abs(forwardSpeed);
+        const netAccel = Math.max(0.4, accelCurve - aeroDrag);
+        engineForce = -2200;
+
+        if (wheelsOnGround) {
+          const dv = Math.min(topSpeedMs - forwardSpeed, netAccel * safeDt);
+          vel.x += forwardVec.x * dv;
+          vel.z += forwardVec.z * dv;
+        }
+      } else {
+        // Gentle speed limiter around 155 KM/H
+        const excess = forwardSpeed - topSpeedMs;
+        vel.x -= forwardVec.x * Math.min(excess, 4.0 * safeDt);
+        vel.z -= forwardVec.z * Math.min(excess, 4.0 * safeDt);
       }
     } else if (forward < 0) {
       if (forwardSpeed > 1.2) {
-        brakeForce = 115;
+        brakeForce = 120;
         this.isBraking = true;
-      } else if (forwardSpeed > -18.0) {
-        engineForce = maxReverseForce;
+        if (wheelsOnGround) {
+          const stopStep = Math.min(forwardSpeed, 24.0 * safeDt);
+          vel.x -= forwardVec.x * stopStep;
+          vel.z -= forwardVec.z * stopStep;
+        }
+      } else if (forwardSpeed > -maxReverseMs) {
+        engineForce = 1800;
         this.isReversing = true;
+        if (wheelsOnGround) {
+          const revDv = Math.min(maxReverseMs + forwardSpeed, 7.2 * safeDt);
+          vel.x -= forwardVec.x * revDv;
+          vel.z -= forwardVec.z * revDv;
+        }
       }
     } else {
-      brakeForce = 1.4;
+      brakeForce = 0.8;
+      if (wheelsOnGround && Math.abs(forwardSpeed) > 0.05) {
+        const coastDrag = Math.min(Math.abs(forwardSpeed), (1.35 + 0.04 * Math.abs(forwardSpeed)) * safeDt);
+        const s = Math.sign(forwardSpeed);
+        vel.x -= forwardVec.x * coastDrag * s;
+        vel.z -= forwardVec.z * coastDrag * s;
+      }
     }
 
-    // AWD with rear sports bias
     this.vehicle.applyEngineForce(engineForce * 0.35, 0);
     this.vehicle.applyEngineForce(engineForce * 0.35, 1);
     this.vehicle.applyEngineForce(engineForce * 0.78, 2);
@@ -774,8 +815,10 @@ export class VehiclePhysics {
 
     this.vehicle.setBrake(brakeForce, 0);
     this.vehicle.setBrake(brakeForce, 1);
-    this.vehicle.setBrake(handbrake ? 130 : brakeForce, 2);
-    this.vehicle.setBrake(handbrake ? 130 : brakeForce, 3);
+    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 2);
+    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
+
+    this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
 
     // Subtle high-speed downforce keeps the chassis planted above 100 KM/H
     if (Math.abs(forwardSpeed) > 12) {
@@ -789,8 +832,16 @@ export class VehiclePhysics {
       this.gear = 'R';
     } else if (this.speedKmh < 3) {
       this.gear = 'N';
+    } else if (this.speedKmh < 32) {
+      this.gear = '1';
+    } else if (this.speedKmh < 64) {
+      this.gear = '2';
+    } else if (this.speedKmh < 98) {
+      this.gear = '3';
+    } else if (this.speedKmh < 128) {
+      this.gear = '4';
     } else {
-      this.gear = String(Math.min(5, Math.max(1, Math.ceil(this.speedKmh / 29))));
+      this.gear = '5';
     }
 
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.root.quaternion);

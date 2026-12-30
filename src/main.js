@@ -1,3 +1,4 @@
+// src/main.js
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './world/WorldLayout.js';
@@ -15,8 +16,36 @@ import { WantedSystem } from './systems/WantedSystem.js';
 import { DialogueSystem } from './ui/DialogueSystem.js';
 import { MissionManager } from './systems/MissionManager.js';
 
+// Stage 7 Batch 1/2 optional modules resolved cleanly across world/systems/characters
+const STAGE7_MODULES = import.meta.glob(
+  [
+    './world/InteriorBuilder.js',
+    './systems/InteriorBuilder.js',
+    './world/WildlifeSystem.js',
+    './systems/WildlifeSystem.js',
+    './systems/NpcInteractionSystem.js',
+    './characters/NpcInteractionSystem.js',
+  ],
+  { eager: true }
+);
+
+function resolveStage7Export(exportName) {
+  for (const [path, mod] of Object.entries(STAGE7_MODULES)) {
+    if (path.endsWith(`/${exportName}.js`) && mod) {
+      return mod[exportName] || mod.default || null;
+    }
+  }
+  return null;
+}
+
+const InteriorBuilderCtor = resolveStage7Export('InteriorBuilder');
+const WildlifeSystemCtor = resolveStage7Export('WildlifeSystem');
+const NpcInteractionSystemCtor = resolveStage7Export('NpcInteractionSystem');
+
 const FIXED_STEP = 1 / 60;
-const MAX_SUBSTEPS = 4;
+const MAX_SUBSTEPS = 3;
+const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
+const QUALITY_MAX_DPR = { high: 1.25, medium: 1.0, low: 0.85 };
 
 // DOM refs
 const canvas = document.getElementById('game-canvas');
@@ -30,9 +59,12 @@ const hud = document.getElementById('hud');
 const hudMode = document.getElementById('hud-mode');
 const charName = document.getElementById('char-name');
 const charDot = document.getElementById('char-dot');
+const hudCredits = document.getElementById('hud-credits');
+const hudHealthFill = document.getElementById('hud-health-fill');
 const fpsCounter = document.getElementById('fps-counter');
 const qualitySelect = document.getElementById('quality-select');
 const promptPill = document.getElementById('prompt-pill');
+const promptKey = document.getElementById('prompt-key');
 const promptText = document.getElementById('prompt-text');
 const speedoCard = document.getElementById('speedo-card');
 const speedVal = document.getElementById('speed-val');
@@ -69,6 +101,9 @@ class OceanDriveGame {
     this.atmosphere = null;
     this.city = null;
     this.districts = null;
+    this.interiors = null;
+    this.wildlife = null;
+    this.npcInteraction = null;
     this.player = null;
     this.crowd = null;
     this.emoteController = null;
@@ -77,6 +112,9 @@ class OceanDriveGame {
     this.wanted = null;
     this.dialogue = null;
     this.missions = null;
+
+    this.credits = 2500;
+    this.health = 100;
 
     this.rafId = 0;
     this.lastTime = 0;
@@ -88,6 +126,14 @@ class OceanDriveGame {
     this.fpsAccum = 0;
     this.currentFps = 60;
     this._minimapFrame = 0;
+    this._sleepFrame = 0;
+    this._wildlifeAccum = 0;
+    this._npcAccum = 0;
+    this._crowdAccum = 0;
+    this._lastHudMode = '';
+    this._lastSpeedText = '';
+    this._lastGearText = '';
+    this._lastPromptKey = '';
 
     this._wasPlayerGrounded = true;
     this._prevPlayerPos = new THREE.Vector3();
@@ -104,10 +150,10 @@ class OceanDriveGame {
     }
 
     try {
-      setLoading(10, 'Creating WebGL2 renderer & physics world…');
+      setLoading(10, 'Creating WebGL2 renderer & sleeping physics world…');
 
       const initialQuality = qualitySelect.value || 'high';
-      const maxDpr = initialQuality === 'high' ? 1.5 : initialQuality === 'medium' ? 1.2 : 1.0;
+      const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.25;
 
       this.renderer = new THREE.WebGLRenderer({
         canvas,
@@ -130,7 +176,7 @@ class OceanDriveGame {
 
       this.input = new InputManager(canvas);
 
-      setLoading(20, 'Generating Miami sunset atmosphere & PMREM reflections…');
+      setLoading(20, 'Generating Miami sunset atmosphere, god-rays & PMREM reflections…');
       this.atmosphere = new AtmospherePipeline(this.renderer, this.scene, this.camera, {
         quality: initialQuality,
       });
@@ -144,6 +190,14 @@ class OceanDriveGame {
       this.districts = new DistrictExpander(this.scene, this.physicsWorld, {
         maxAnisotropy: maxAniso,
       });
+
+      if (InteriorBuilderCtor) {
+        this.interiors = new InteriorBuilderCtor(this.scene, this.physicsWorld, {
+          maxAnisotropy: maxAniso,
+          districts: this.districts,
+          city: this.city,
+        });
+      }
 
       let manifest = null;
       try {
@@ -178,9 +232,21 @@ class OceanDriveGame {
       this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
       await this.vehicle.load('/assets/vehicles/supercar.glb');
 
-      const allOccluders = [...this.city.cameraOccluders, ...this.districts.cameraOccluders];
-      const allObstacles = [...this.city.obstacles, ...this.districts.obstacles];
-      const allBoxObstacles = [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])];
+      const allOccluders = [
+        ...this.city.cameraOccluders,
+        ...this.districts.cameraOccluders,
+        ...(this.interiors?.cameraOccluders || []),
+      ];
+      const allObstacles = [
+        ...this.city.obstacles,
+        ...this.districts.obstacles,
+        ...(this.interiors?.obstacles || []),
+      ];
+      const allBoxObstacles = [
+        ...(this.city.boxObstacles || []),
+        ...(this.districts.boxObstacles || []),
+        ...(this.interiors?.boxObstacles || []),
+      ];
       const groundSampler = (x, z) => this.districts.sampleGroundHeight(x, z);
 
       this.player = new PlayerController(this.scene, this.camera, {
@@ -206,7 +272,7 @@ class OceanDriveGame {
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
 
-      setLoading(94, 'Spawning AI traffic, VCPD cruisers, crowd & Neon Tide campaign…');
+      setLoading(94, 'Spawning AI traffic, VCPD cruisers, wildlife, crowd & Neon Tide campaign…');
       this.crowd = new CrowdManager(this.scene, allObstacles, { count: 15 });
       this.crowd.populate([npcRig, femaleRig]);
 
@@ -218,14 +284,41 @@ class OceanDriveGame {
         groundSampler,
       });
       this.dialogue = new DialogueSystem(this.camera);
+
+      if (WildlifeSystemCtor) {
+        this.wildlife = new WildlifeSystemCtor(this.scene, {
+          districts: this.districts,
+          city: this.city,
+          bounds: this.districts.bounds,
+          groundSampler,
+        });
+      }
+
+      if (NpcInteractionSystemCtor) {
+        this.npcInteraction = new NpcInteractionSystemCtor(this.scene, {
+          input: this.input,
+          player: this.player,
+          crowd: this.crowd,
+          dialogue: this.dialogue,
+          wanted: this.wanted,
+          vehicle: this.vehicle,
+          camera: this.camera,
+          onCreditsChange: (delta) => this._addCredits(delta),
+          onHealthChange: (delta) => this._addHealth(delta),
+        });
+      }
+
       this.missions = new MissionManager(this.scene, {
         player: this.player,
         vehicle: this.vehicle,
         dialogue: this.dialogue,
         wanted: this.wanted,
         districts: this.districts,
+        onCreditsAwarded: (amount) => this._addCredits(amount),
       });
 
+      this._configurePhysicsSleep();
+      this._syncStatusHUD();
       this._bindUI();
 
       window.__GAME__ = {
@@ -234,6 +327,8 @@ class OceanDriveGame {
           const carPos = this.vehicle.getPosition();
           return {
             fps: this.currentFps,
+            credits: this.credits,
+            health: this.health,
             district: this.districts.getDistrictAt(active.pivot.position.x, active.pivot.position.z),
             activeCharacter: active?.key,
             activeName: active?.displayName,
@@ -254,6 +349,9 @@ class OceanDriveGame {
             trafficCount: this.traffic.vehicles.length,
             activeMission: this.missions.activeMission?.id || null,
             npcCount: this.crowd.npcs.length,
+            interiorsLoaded: Boolean(this.interiors),
+            wildlifeLoaded: Boolean(this.wildlife),
+            npcInteractionLoaded: Boolean(this.npcInteraction),
             manifestLoaded: Boolean(manifest),
             drawCalls: this.renderer.info.render.calls,
             triangles: this.renderer.info.render.triangles,
@@ -264,6 +362,8 @@ class OceanDriveGame {
         cyclePaint: () => this.vehicle.cyclePaint(),
         testWanted: () => this.wanted.cycleTestStar(),
         startMission: (id) => this.missions.startMission(id),
+        addCredits: (amount) => this._addCredits(amount),
+        setHealth: (hp) => this._setHealth(hp),
       };
 
       this.atmosphere.update(0, this.player.getActive().pivot.position);
@@ -280,6 +380,69 @@ class OceanDriveGame {
     } catch (err) {
       console.error('[OceanDrive] Startup failed:', err);
       showFatalError(err?.message || String(err));
+    }
+  }
+
+  _configurePhysicsSleep() {
+    const vehicleChassis = this.vehicle?.chassisBody || this.vehicle?.body || null;
+    for (let i = 0; i < this.physicsWorld.bodies.length; i++) {
+      const b = this.physicsWorld.bodies[i];
+      if (b === vehicleChassis || b.type !== CANNON.Body.DYNAMIC) continue;
+      b.allowSleep = true;
+      b.sleepSpeedLimit = 0.25;
+      b.sleepTimeLimit = 0.5;
+      b.sleep();
+    }
+  }
+
+  _updatePhysicsSleep(focusPos) {
+    if (!focusPos) return;
+    const vehicleChassis = this.vehicle?.chassisBody || this.vehicle?.body || null;
+    const fx = focusPos.x;
+    const fz = focusPos.z;
+    for (let i = 0; i < this.physicsWorld.bodies.length; i++) {
+      const b = this.physicsWorld.bodies[i];
+      if (b === vehicleChassis || b.type !== CANNON.Body.DYNAMIC) continue;
+      const dx = b.position.x - fx;
+      const dz = b.position.z - fz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > PHYSICS_SLEEP_RADIUS_SQ) {
+        if (b.sleepState !== CANNON.Body.SLEEPING) b.sleep();
+      }
+    }
+  }
+
+  _addCredits(delta) {
+    if (!Number.isFinite(delta) || delta === 0) return this.credits;
+    this.credits = Math.max(0, Math.round(this.credits + delta));
+    this._syncStatusHUD();
+    return this.credits;
+  }
+
+  _addHealth(delta) {
+    if (!Number.isFinite(delta) || delta === 0) return this.health;
+    return this._setHealth(this.health + delta);
+  }
+
+  _setHealth(hp) {
+    this.health = Math.max(0, Math.min(100, Math.round(hp)));
+    this._syncStatusHUD();
+    return this.health;
+  }
+
+  _syncStatusHUD() {
+    if (hudCredits) {
+      hudCredits.textContent = `$ ${this.credits.toLocaleString('en-US')}`;
+    }
+    if (hudHealthFill) {
+      hudHealthFill.style.width = `${this.health}%`;
+      if (this.health <= 30) {
+        hudHealthFill.style.background = 'linear-gradient(90deg, #e05260, #f58a94)';
+      } else if (this.health <= 60) {
+        hudHealthFill.style.background = 'linear-gradient(90deg, #d4a64a, #f2cd7c)';
+      } else {
+        hudHealthFill.style.background = 'linear-gradient(90deg, #49b675, #84e1a7)';
+      }
     }
   }
 
@@ -389,22 +552,53 @@ class OceanDriveGame {
 
     const focusPos = driving ? carPos : active.pivot.position;
     const districtName = this.districts.getDistrictAt(focusPos.x, focusPos.z);
-    hudMode.textContent = `${driving ? 'DRIVING' : 'ON FOOT'} · ${districtName}`;
+    const nextModeText = `${driving ? 'DRIVING' : 'ON FOOT'} · ${districtName}`;
+    if (nextModeText !== this._lastHudMode) {
+      this._lastHudMode = nextModeText;
+      hudMode.textContent = nextModeText;
+    }
 
     speedoCard.classList.toggle('hidden', !driving);
     if (driving) {
-      speedVal.textContent = String(this.vehicle.speedKmh);
-      gearVal.textContent = this.vehicle.gear;
+      const spd = String(this.vehicle.speedKmh);
+      if (spd !== this._lastSpeedText) {
+        this._lastSpeedText = spd;
+        speedVal.textContent = spd;
+      }
+      if (this.vehicle.gear !== this._lastGearText) {
+        this._lastGearText = this.vehicle.gear;
+        gearVal.textContent = this.vehicle.gear;
+      }
     }
 
+    let activePrompt = null;
     if (nearCar) {
-      promptPill.classList.remove('hidden');
-      promptText.textContent = 'ENTER SUPERCAR';
-    } else {
-      promptPill.classList.add('hidden');
+      activePrompt = { key: 'F', text: 'ENTER SUPERCAR' };
+    } else if (this.interiors?.getPrompt) {
+      const intPrompt = this.interiors.getPrompt(focusPos);
+      if (intPrompt) {
+        activePrompt = typeof intPrompt === 'string' ? { key: 'E', text: intPrompt } : intPrompt;
+      }
+    } else if (this.npcInteraction?.getPrompt) {
+      const npcPrompt = this.npcInteraction.getPrompt();
+      if (npcPrompt) {
+        activePrompt = typeof npcPrompt === 'string' ? { key: 'E', text: npcPrompt } : npcPrompt;
+      }
     }
 
-    if ((this._minimapFrame++ & 1) === 0) {
+    const promptSig = activePrompt ? `${activePrompt.key || 'E'}|${activePrompt.text}` : '';
+    if (promptSig !== this._lastPromptKey) {
+      this._lastPromptKey = promptSig;
+      if (activePrompt) {
+        if (promptKey) promptKey.textContent = activePrompt.key || 'E';
+        promptText.textContent = activePrompt.text;
+        promptPill.classList.remove('hidden');
+      } else {
+        promptPill.classList.add('hidden');
+      }
+    }
+
+    if (this._minimapFrame++ % 3 === 0) {
       this._renderMinimap(active, carPos, driving);
     }
   }
@@ -555,7 +749,10 @@ class OceanDriveGame {
     const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
     const playerWorldPos = driving ? carPos : active.pivot.position;
 
-    // Derive player velocity & jump-into-water state for WorldPhysicsFoley
+    if (this._sleepFrame++ % 10 === 0) {
+      this._updatePhysicsSleep(playerWorldPos);
+    }
+
     if (!driving && active) {
       if (this._hasPrevPlayerPos) {
         this._tmpPlayerVel.copy(active.pivot.position).sub(this._prevPlayerPos).divideScalar(dt);
@@ -583,11 +780,55 @@ class OceanDriveGame {
       ((!this._wasPlayerGrounded && isGrounded) || this._tmpPlayerVel.y < -2.2);
     this._wasPlayerGrounded = isGrounded;
 
-    this.crowd.update(dt, {
-      crosswalkGreen: this.city.crosswalkGreen,
-      playerPos: active.inVehicle ? null : active.pivot.position,
-      cameraPos: this.camera.position,
-      carPos,
+    // Throttle far-district crowd/wildlife/NPC AI to keep integrated GPU/CPU at 50-60 FPS
+    this._crowdAccum += dt;
+    if (this._crowdAccum >= 0.025) {
+      const cDt = this._crowdAccum;
+      this._crowdAccum = 0;
+      this.crowd.update(cDt, {
+        crosswalkGreen: this.city.crosswalkGreen,
+        playerPos: active.inVehicle ? null : active.pivot.position,
+        cameraPos: this.camera.position,
+        carPos,
+      });
+    }
+
+    if (this.wildlife) {
+      this._wildlifeAccum += dt;
+      if (this._wildlifeAccum >= 0.032) {
+        const wDt = this._wildlifeAccum;
+        this._wildlifeAccum = 0;
+        this.wildlife.update?.(wDt, {
+          elapsed: this.elapsed,
+          playerPos: playerWorldPos,
+          cameraPos: this.camera.position,
+        });
+      }
+    }
+
+    if (this.npcInteraction) {
+      this._npcAccum += dt;
+      if (this._npcAccum >= 0.022) {
+        const nDt = this._npcAccum;
+        this._npcAccum = 0;
+        this.npcInteraction.update?.(nDt, {
+          input: this.input,
+          player: active,
+          playerPos: playerWorldPos,
+          vehicle: this.vehicle,
+          driving,
+          cameraPos: this.camera.position,
+          elapsed: this.elapsed,
+          consumePress: (code) => this.input.consumePress(code),
+          isDown: (code) => this.input.isDown(code),
+        });
+      }
+    }
+
+    this.interiors?.update?.(dt, {
+      elapsed: this.elapsed,
+      playerPos: playerWorldPos,
+      input: this.input,
     });
 
     this.traffic.update(dt, {
@@ -639,6 +880,9 @@ class OceanDriveGame {
     this.dialogue?.dispose();
     this.wanted?.dispose();
     this.traffic?.dispose();
+    this.npcInteraction?.dispose?.();
+    this.wildlife?.dispose?.();
+    this.interiors?.dispose?.();
     this.emoteController?.dispose();
     this.crowd?.dispose();
     this.vehicle?.dispose();

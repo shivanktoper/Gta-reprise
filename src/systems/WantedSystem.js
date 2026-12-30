@@ -1,3 +1,4 @@
+// src/systems/WantedSystem.js
 import * as THREE from 'three';
 
 const SPAWN_CORNERS = [
@@ -13,7 +14,7 @@ const SPAWN_CORNERS = [
  * - G key cycles wanted stars (1..5 -> 0)
  * - Sleek sculpted VCPD interceptors with carved wheel wells, aerodynamic greenhouse,
  *   push-bar, and flashing red/blue LED lightbars using shared GPU materials
- * - Building, boardwalk, ocean/marina water, and raised Downtown Plaza height handling
+ * - Grounded on roads/plazas with multi-feeler obstacle avoidance and stuck recovery
  */
 export class WantedSystem {
   constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
@@ -54,10 +55,8 @@ export class WantedSystem {
     s.lineTo(2.26, 0.45);
     s.lineTo(2.22, 0.22);
     s.lineTo(1.79, 0.22);
-    // Front wheel arch cutout
     s.absarc(1.38, 0.33, 0.41, -0.22, Math.PI + 0.22, false);
     s.lineTo(-0.97, 0.22);
-    // Rear wheel arch cutout
     s.absarc(-1.38, 0.33, 0.41, -0.22, Math.PI + 0.22, false);
     s.lineTo(-2.24, 0.22);
     s.closePath();
@@ -75,7 +74,6 @@ export class WantedSystem {
     geoRotateYNeg90(bodyGeo);
     bodyGeo.computeVertexNormals();
 
-    // Sculpted sloped cabin glass greenhouse
     const gs = new THREE.Shape();
     gs.moveTo(-1.68, 0.82);
     gs.lineTo(-1.18, 1.26);
@@ -139,11 +137,11 @@ export class WantedSystem {
       tire: new THREE.MeshStandardMaterial({ color: '#15171d', roughness: 0.86 }),
       alloy: new THREE.MeshStandardMaterial({ color: '#b4bac4', roughness: 0.3, metalness: 0.88 }),
       chrome: new THREE.MeshStandardMaterial({ color: '#cfd6e0', roughness: 0.2, metalness: 0.92 }),
-      headlight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.42, 1.38, 1.2) }),
-      taillight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.18, 0.22) }),
-      takedownBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.38, 1.42, 1.48) }),
-      redBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.55, 0.16, 0.22) }),
-      blueBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.56, 1.6) }),
+      headlight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.36, 1.32, 1.15) }),
+      taillight: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.38, 0.18, 0.22) }),
+      takedownBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.32, 1.36, 1.42) }),
+      redBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.16, 0.22) }),
+      blueBar: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.52, 1.5) }),
     };
   }
 
@@ -317,9 +315,9 @@ export class WantedSystem {
 
   _sampleFloorHeight(x, z) {
     if (this.groundSampler) {
-      return this.groundSampler(x, z);
+      const sampled = this.groundSampler(x, z);
+      if (Number.isFinite(sampled)) return Math.max(0, sampled);
     }
-    // Fallback for raised Downtown Plaza floor & Parking Garage deck
     if (x >= -205 && x <= -159 && z >= -24 && z <= 24) return 0.16;
     if (x >= -125 && x <= -99 && z >= -116 && z <= -92) return 0.44;
     if (x >= 12 && x <= 56 && z >= -264 && z <= -132) return 0.28;
@@ -344,11 +342,18 @@ export class WantedSystem {
       const mesh = this._createCruiserMesh();
       const gy = this._sampleFloorHeight(sp.x, sp.z);
       mesh.root.position.set(sp.x, gy, sp.z);
+      this._resolveCruiserCollisions(mesh.root.position);
+      mesh.root.position.y = this._sampleFloorHeight(mesh.root.position.x, mesh.root.position.z);
       this.group.add(mesh.root);
       this.cruisers.push({
         ...mesh,
         yaw: 0,
         speed: 14,
+        lastX: mesh.root.position.x,
+        lastZ: mesh.root.position.z,
+        stuckTime: 0,
+        evadeBoost: 0,
+        evadeSign: this.cruisers.length % 2 === 0 ? 1 : -1,
       });
     }
 
@@ -399,7 +404,6 @@ export class WantedSystem {
   }
 
   _isBlockedPoint(x, z, pad = 1.75) {
-    // Keep cruisers off Ocean Drive beach/water and Vice Harbor marina water
     if (z > -130 && x > 18.0) return true;
     if (z <= -130 && x > 50.0) return true;
     if (x < -275 || z < -275 || z > 275) return true;
@@ -431,7 +435,7 @@ export class WantedSystem {
     for (const d of [3.5, 7.5, 13.0, 19.0]) {
       const px = x + Math.sin(yaw) * d;
       const pz = z + Math.cos(yaw) * d;
-      if (this._isBlockedPoint(px, pz, 1.6)) {
+      if (this._isBlockedPoint(px, pz, 1.65)) {
         return d / 19.0;
       }
     }
@@ -445,7 +449,7 @@ export class WantedSystem {
     if (nz > -130 && nx > 17.5) nx = 17.5;
     if (nz <= -130 && nx > 49.5) nx = 49.5;
 
-    const pad = 1.55;
+    const pad = 1.6;
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this.boxObstacles.length; i++) {
         const b = this.boxObstacles[i];
@@ -468,7 +472,7 @@ export class WantedSystem {
 
       for (let i = 0; i < this.obstacles.length; i++) {
         const o = this.obstacles[i];
-        const minR = (o.radius || 0.7) + 1.2;
+        const minR = (o.radius || 0.7) + 1.25;
         const dx = nx - o.x;
         const dz = nz - o.z;
         const d2 = dx * dx + dz * dz;
@@ -496,8 +500,8 @@ export class WantedSystem {
     this.flashPhase += safeDt * 11.0;
     const redOn = Math.sin(this.flashPhase) > 0;
 
-    this._sharedMats.redBar.color.setRGB(redOn ? 1.55 : 0.18, 0.12, 0.16);
-    this._sharedMats.blueBar.color.setRGB(0.14, 0.46, redOn ? 0.18 : 1.65);
+    this._sharedMats.redBar.color.setRGB(redOn ? 1.45 : 0.16, 0.12, 0.15);
+    this._sharedMats.blueBar.color.setRGB(0.14, 0.44, redOn ? 0.16 : 1.5);
 
     let minDist = Infinity;
     let nearestCruiser = null;
@@ -524,11 +528,16 @@ export class WantedSystem {
         const candZ = THREE.MathUtils.clamp(playerPos.z + (i === 0 ? -95 : 95), -230, 230);
         c.root.position.set(candX, this._sampleFloorHeight(candX, candZ), candZ);
         this._resolveCruiserCollisions(c.root.position);
+        c.root.position.y = this._sampleFloorHeight(c.root.position.x, c.root.position.z);
       }
 
       let desiredYaw = Math.atan2(dx, dz);
 
-      // Multi-feeler building, plaza-fountain & ocean steering avoidance
+      if (c.evadeBoost > 0) {
+        c.evadeBoost = Math.max(0, c.evadeBoost - safeDt);
+        desiredYaw += c.evadeSign * 1.15;
+      }
+
       const centerClear = this._probeClearance(c.root.position.x, c.root.position.z, desiredYaw);
       if (centerClear < 0.99) {
         let bestYaw = desiredYaw;
@@ -548,20 +557,58 @@ export class WantedSystem {
       let diff = desiredYaw - c.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      c.yaw += diff * Math.min(1, safeDt * 4.8);
+      c.yaw += diff * Math.min(1, safeDt * 5.0);
 
       const forwardClear = this._probeClearance(c.root.position.x, c.root.position.z, c.yaw);
-      const speedCap = forwardClear < 0.45 ? chaseSpeed * 0.42 : chaseSpeed;
+      const speedCap = forwardClear < 0.45 ? chaseSpeed * 0.45 : chaseSpeed;
       const desiredSpeed = distToPlayer > 8.5 ? speedCap : 0;
-      c.speed = THREE.MathUtils.lerp(c.speed, desiredSpeed, Math.min(1, safeDt * 3.6));
+      c.speed = THREE.MathUtils.lerp(c.speed, desiredSpeed, Math.min(1, safeDt * 3.8));
 
       c.root.position.x += Math.sin(c.yaw) * c.speed * safeDt;
       c.root.position.z += Math.cos(c.yaw) * c.speed * safeDt;
       this._resolveCruiserCollisions(c.root.position);
 
-      // Ride smoothly on top of raised Downtown Plaza / Garage / Harbor floors
+      // Avoid cruiser-to-cruiser overlap
+      for (let j = i + 1; j < this.cruisers.length; j++) {
+        const other = this.cruisers[j];
+        const cx = c.root.position.x - other.root.position.x;
+        const cz = c.root.position.z - other.root.position.z;
+        const d2 = cx * cx + cz * cz;
+        if (d2 < 14.0 && d2 > 0.001) {
+          const d = Math.sqrt(d2);
+          const push = (3.75 - d) * 0.5;
+          c.root.position.x += (cx / d) * push;
+          c.root.position.z += (cz / d) * push;
+          other.root.position.x -= (cx / d) * push;
+          other.root.position.z -= (cz / d) * push;
+        }
+      }
+
+      // Stuck recovery when wedged against corners
+      if (distToPlayer > 10.5 && c.speed > 2.0) {
+        const moved = Math.hypot(c.root.position.x - c.lastX, c.root.position.z - c.lastZ);
+        if (moved < 0.5 * safeDt) {
+          c.stuckTime += safeDt;
+          if (c.stuckTime > 0.55) {
+            c.stuckTime = 0;
+            c.evadeSign *= -1;
+            c.evadeBoost = 0.85;
+          }
+        } else {
+          c.stuckTime = Math.max(0, c.stuckTime - safeDt);
+        }
+      } else {
+        c.stuckTime = 0;
+      }
+      c.lastX = c.root.position.x;
+      c.lastZ = c.root.position.z;
+
       const targetY = this._sampleFloorHeight(c.root.position.x, c.root.position.z);
-      c.root.position.y = THREE.MathUtils.lerp(c.root.position.y, targetY, Math.min(1, safeDt * 18));
+      if (Math.abs(targetY - c.root.position.y) > 0.6) {
+        c.root.position.y = targetY;
+      } else {
+        c.root.position.y = THREE.MathUtils.lerp(c.root.position.y, targetY, Math.min(1, safeDt * 24));
+      }
       c.root.rotation.y = c.yaw;
 
       const spin = (c.speed * safeDt) / 0.35;
@@ -575,7 +622,7 @@ export class WantedSystem {
         nearestCruiser.root.position.z
       );
       this.sirenLight.color.set(redOn ? '#ff294c' : '#297bff');
-      this.sirenLight.intensity = minDist < 90 ? 14 : 0;
+      this.sirenLight.intensity = minDist < 90 ? 12 : 0;
     }
 
     if (minDist > 78) {

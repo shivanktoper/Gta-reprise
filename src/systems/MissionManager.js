@@ -1,3 +1,4 @@
+// src/systems/MissionManager.js
 import * as THREE from 'three';
 
 const CAMPAIGN_MISSIONS = [
@@ -5,24 +6,28 @@ const CAMPAIGN_MISSIONS = [
     id: 1,
     title: '1. Sunset Pickup',
     district: 'VICE HARBOR',
+    reward: 500,
     summary: 'Drive north to Vice Harbor & recover the encrypted ledger from Pier 2.',
   },
   {
     id: 2,
     title: '2. Midnight Express',
     district: 'DOWNTOWN PLAZA',
+    reward: 1000,
     summary: 'Beat the 75s clock & deliver the ledger to the Downtown Plaza fountain square.',
   },
   {
     id: 3,
     title: '3. Heat on Ocean Drive',
     district: 'OCEAN DRIVE -> GARAGE',
+    reward: 1500,
     summary: 'Lose the 3-Star VCPD ambush and reach the Downtown Parking Garage.',
   },
   {
     id: 4,
     title: '4. Duo Heist Switch',
     district: 'DOWNTOWN -> OCEAN DRIVE',
+    reward: 5000,
     summary: 'Crack the Plaza vault as Marcus, press [Tab] for Lucia & extract to Ocean Drive.',
   },
 ];
@@ -31,23 +36,25 @@ const CAMPAIGN_MISSIONS = [
  * 4-Mission "Neon Tide" Story Campaign Manager:
  * - Visible Pier 2 glowing beacon at y = 1.5m with generous 6m trigger radius
  * - Mission 2 beacon aligned directly onto the grounded Downtown Plaza fountain square
- *   at (-170, 0.16, 0) with a 6.0m completion radius clear of the stone basin
- * - Mission 2 timeout fail banner + [R] Retry state
+ *   at (-170, 0.16, 0) with full untruncated HUD objective bar text
+ * - Mission 2 timeout fail banner + [R] Retry state & Credits payouts
  */
 export class MissionManager {
-  constructor(scene, { player, vehicle, dialogue, wanted, districts } = {}) {
+  constructor(scene, { player, vehicle, dialogue, wanted, districts, onCreditsAwarded = null } = {}) {
     this.scene = scene;
     this.player = player;
     this.vehicle = vehicle;
     this.dialogue = dialogue;
     this.wanted = wanted;
     this.districts = districts;
+    this.onCreditsAwarded = onCreditsAwarded;
 
     this.completed = new Set();
     this.activeMission = null;
     this.failedMissionId = null;
     this.menuOpen = false;
     this.beaconPulse = 0;
+    this._lastObjectiveKey = '';
 
     this._createBeacon();
     this._buildUI();
@@ -62,7 +69,7 @@ export class MissionManager {
     const ringGeo = new THREE.RingGeometry(1.75, 2.55, 32);
     ringGeo.rotateX(-Math.PI / 2);
     this.ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#d4b26a').multiplyScalar(1.16),
+      color: new THREE.Color('#d4b26a').multiplyScalar(1.14),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.92,
@@ -73,7 +80,7 @@ export class MissionManager {
     this.ringMesh.position.y = 0.08;
 
     this.coreMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#3cf2ff').multiplyScalar(1.18),
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.15),
       transparent: true,
       opacity: 0.95,
     });
@@ -83,7 +90,7 @@ export class MissionManager {
     this.haloMesh = new THREE.Mesh(
       new THREE.TorusGeometry(0.95, 0.07, 8, 28),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color('#d4b26a').multiplyScalar(1.16),
+        color: new THREE.Color('#d4b26a').multiplyScalar(1.14),
         transparent: true,
         opacity: 0.85,
       })
@@ -92,7 +99,7 @@ export class MissionManager {
 
     const beamGeo = new THREE.CylinderGeometry(1.0, 1.5, 26, 20, 1, true);
     this.beamMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#3cf2ff').multiplyScalar(1.05),
+      color: new THREE.Color('#3cf2ff').multiplyScalar(1.02),
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.22,
@@ -102,7 +109,7 @@ export class MissionManager {
     this.beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
     this.beamMesh.position.y = 13;
 
-    this.beaconLight = new THREE.PointLight('#3cf2ff', 12, 20, 1.5);
+    this.beaconLight = new THREE.PointLight('#3cf2ff', 10, 20, 1.5);
     this.beaconLight.position.y = 1.8;
 
     this.beacon.add(this.ringMesh, this.coreMesh, this.haloMesh, this.beamMesh, this.beaconLight);
@@ -126,22 +133,22 @@ export class MissionManager {
         top: '18px',
         left: '50%',
         transform: 'translateX(-50%)',
-        padding: '8px 16px',
+        padding: '7px 15px',
         borderRadius: '6px',
         background: 'rgba(10, 12, 16, 0.55)',
         border: '1px solid rgba(255, 255, 255, 0.08)',
         backdropFilter: 'blur(12px)',
         color: '#eef0f4',
         fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
-        fontSize: '11px',
-        letterSpacing: '0.14em',
+        fontSize: '10.5px',
+        letterSpacing: '0.1em',
         textTransform: 'uppercase',
         zIndex: '36',
         pointerEvents: 'none',
         whiteSpace: 'nowrap',
         overflow: 'hidden',
         textOverflow: 'ellipsis',
-        maxWidth: 'min(440px, 34vw)',
+        maxWidth: 'min(560px, 46vw)',
       });
       document.body.appendChild(this.objBar);
     }
@@ -250,7 +257,7 @@ export class MissionManager {
       row.innerHTML = `
         <div>
           <div style="font-size:13px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${m.title}</div>
-          <div style="font-size:10px;letter-spacing:0.14em;color:rgba(238,240,244,0.55);margin-top:3px;">${m.district}${isDone ? ' · COMPLETED' : ''}</div>
+          <div style="font-size:10px;letter-spacing:0.14em;color:rgba(238,240,244,0.55);margin-top:3px;">${m.district} · +$${m.reward.toLocaleString('en-US')}${isDone ? ' · COMPLETED' : ''}</div>
           <div style="font-size:12px;color:rgba(238,240,244,0.78);margin-top:4px;">${m.summary}</div>
         </div>
         <button type="button" style="flex-shrink:0;padding:8px 14px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);font-weight:600;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;cursor:pointer;background:${isActive ? 'rgba(212,178,106,0.22)' : 'rgba(255,255,255,0.06)'};color:#eef0f4;">
@@ -332,7 +339,6 @@ export class MissionManager {
         ]);
       }
     } else if (id === 2) {
-      // Grounded directly on Downtown Plaza fountain arrival court (-170, 0.16, 0) clear of the 8.45m stone plinth
       this.activeMission = {
         id: 2,
         step: 0,
@@ -416,19 +422,24 @@ export class MissionManager {
   }
 
   _completeMission(id) {
+    const firstClear = !this.completed.has(id);
     this.completed.add(id);
+    const meta = CAMPAIGN_MISSIONS.find((m) => m.id === id);
+    const payout = meta ? (firstClear ? meta.reward : Math.round(meta.reward * 0.4)) : 500;
+    this.onCreditsAwarded?.(payout, id);
+
     const nextId = id < 4 ? id + 1 : null;
     this.activeMission = null;
     this._syncBeacon();
     this._refreshUI();
 
     const titles = {
-      1: ['MISSION PASSED', 'Sunset Pickup complete · Starting Midnight Express…'],
-      2: ['MISSION PASSED', 'Midnight Express delivered · Brace for Heat on Ocean Drive!'],
-      3: ['MISSION PASSED', 'VCPD shaken · Ready for the Duo Heist Switch!'],
-      4: ['CAMPAIGN COMPLETE', 'Neon Tide conquered · Marcus & Lucia own Vice City!'],
+      1: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · Sunset Pickup complete · Starting Midnight Express…`],
+      2: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · Midnight Express delivered · Brace for Heat on Ocean Drive!`],
+      3: ['MISSION PASSED', `+$${payout.toLocaleString('en-US')} · VCPD shaken · Ready for the Duo Heist Switch!`],
+      4: ['CAMPAIGN COMPLETE', `+$${payout.toLocaleString('en-US')} · Neon Tide conquered · Marcus & Lucia own Vice City!`],
     };
-    const [head, sub] = titles[id] || ['MISSION PASSED', ''];
+    const [head, sub] = titles[id] || ['MISSION PASSED', `+$${payout.toLocaleString('en-US')}`];
     this._showBanner(head, sub, '#d4b26a');
 
     if (nextId) {
@@ -475,6 +486,10 @@ export class MissionManager {
       tag = m.timer !== null ? `${m.tag} · ${Math.ceil(Math.max(0, m.timer))}S` : m.tag;
       text = m.label;
     }
+
+    const key = `${tag}|${text}`;
+    if (key === this._lastObjectiveKey) return;
+    this._lastObjectiveKey = key;
 
     if (this.dockedBar && this.objTag && this.objText) {
       this.objTag.textContent = tag;

@@ -1,3 +1,4 @@
+// src/vehicles/TrafficManager.js
 import * as THREE from 'three';
 
 const CAR_PALETTES = [
@@ -11,13 +12,13 @@ const CAR_PALETTES = [
   { body: '#1f2530', style: 'sedan' },
 ];
 
-const MIN_BUMPER_DIST = 14.5;
-const SLOW_DIST = 24.0;
+const MIN_BUMPER_DIST = 9.0;
+const SLOW_DIST = 17.5;
 
 /**
  * Spawns and updates 8 autonomous lane-following AI traffic cars with sculpted aerodynamic
  * sports/sedan silhouettes, carved wheel wells, shared GPU materials for 60 FPS, and
- * smooth crosswalk flow without stalling or bunching.
+ * deadlock-free intersection yielding.
  */
 export class TrafficManager {
   constructor(scene, loops = []) {
@@ -58,10 +59,8 @@ export class TrafficManager {
     s.lineTo(2.20, 0.44);
     s.lineTo(2.16, 0.22);
     s.lineTo(1.74, 0.22);
-    // Front wheel arch cutout
     s.absarc(1.34, 0.32, 0.40, -0.22, Math.PI + 0.22, false);
     s.lineTo(-0.94, 0.22);
-    // Rear wheel arch cutout
     s.absarc(-1.34, 0.32, 0.40, -0.22, Math.PI + 0.22, false);
     s.lineTo(-2.14, 0.22);
     s.closePath();
@@ -182,7 +181,6 @@ export class TrafficManager {
     body.receiveShadow = true;
     root.add(body);
 
-    // Dark recessed wheel-well liners behind front & rear arches
     for (const wz of [1.34, -1.34]) {
       const liner = new THREE.Mesh(this._sharedGeos.wheelWellTub, this._sharedMats.wheelWell);
       liner.position.set(0, 0.44, wz);
@@ -205,7 +203,6 @@ export class TrafficManager {
       root.add(glass);
     }
 
-    // Side mirrors
     for (const sx of [-1.02, 1.02]) {
       const mirror = new THREE.Mesh(this._sharedGeos.mirror, paintMat);
       mirror.position.set(sx, 0.9, 0.56);
@@ -304,8 +301,10 @@ export class TrafficManager {
         loop,
         wpIndex: nextWp,
         yaw,
-        cruiseSpeed: 11.4 + (i % 3) * 1.2,
+        cruiseSpeed: 11.6 + (i % 3) * 1.1,
         speed: 9.5,
+        waitTime: 0,
+        creepTimer: 0,
       });
     }
   }
@@ -328,66 +327,103 @@ export class TrafficManager {
       let diff = desiredYaw - car.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      car.yaw += diff * Math.min(1, safeDt * 5.0);
+      car.yaw += diff * Math.min(1, safeDt * 5.2);
 
       const fwdX = Math.sin(car.yaw);
       const fwdZ = Math.cos(car.yaw);
 
       let targetSpeed = car.cruiseSpeed;
       let emergencyStop = false;
+      let blockedByPlayer = false;
 
-      // Only yield at a crosswalk if the player is actively crossing near that crosswalk
+      if (car.creepTimer > 0) {
+        car.creepTimer = Math.max(0, car.creepTimer - safeDt);
+      }
+
+      // Yield cleanly at crosswalks only when player is actively crossing nearby
       if (crosswalkGreen && playerPos && Math.abs(car.root.position.x) < 9.5 && Math.abs(playerPos.x) < 13.0) {
         for (const cz of [-68, 0, 68]) {
           if (Math.abs(playerPos.z - cz) > 6.5) continue;
           const toCross = (cz - car.root.position.z) * fwdZ;
-          if (toCross > 3.5 && toCross < 12.5) {
+          if (toCross > 3.5 && toCross < 12.0) {
             targetSpeed = 0;
+            blockedByPlayer = true;
           }
         }
       }
 
-      const checkObstacle = (obsPos, minDist, slowStart, obsSpeed = 0, allowPriorityPass = false, otherIndex = -1) => {
+      const checkObstacle = (obsPos, minDist, slowStart, obsSpeed = 0, isAI = false, other = null, otherIndex = -1) => {
         if (!obsPos) return;
         const ox = obsPos.x - car.root.position.x;
         const oz = obsPos.z - car.root.position.z;
         const fwdDot = ox * fwdX + oz * fwdZ;
+        if (fwdDot <= 0.25) return;
+
         const sideDist = Math.abs(ox * fwdZ - oz * fwdX);
         const radial = Math.hypot(ox, oz);
 
-        // If two AI cars approach an intersection corner simultaneously, lower-index car keeps priority
-        if (allowPriorityPass && otherIndex > i && radial > minDist * 0.75 && fwdDot < 3.5) {
-          return;
+        if (isAI && other) {
+          const otherFwdX = Math.sin(other.yaw);
+          const otherFwdZ = Math.cos(other.yaw);
+          const headingDot = fwdX * otherFwdX + fwdZ * otherFwdZ;
+          const isCrossing = headingDot < 0.45;
+
+          // Crossing intersection priority: lower-index or faster-moving car clears first,
+          // and deadlock-recovery creep prevents multi-way stalls.
+          if (isCrossing) {
+            if (car.creepTimer > 0) return;
+            const otherSeesMe = (-ox * otherFwdX - oz * otherFwdZ) > 0.25;
+            if (otherSeesMe && (otherIndex > i || other.speed < car.speed - 1.2)) {
+              return;
+            }
+          } else if (car.creepTimer > 0 && radial > 5.8) {
+            return;
+          }
         }
 
-        const inCorridor = fwdDot > 0.5 && fwdDot < slowStart && sideDist < 3.0;
-        const cornerClose = radial < minDist * 0.85 && fwdDot > 0.0;
+        const inCorridor = fwdDot < slowStart && sideDist < 2.55;
+        const cornerClose = radial < minDist * 0.85 && sideDist < 3.4;
         if (!inCorridor && !cornerClose) return;
 
-        const effectiveDist = Math.min(fwdDot > 0 ? fwdDot : radial, radial);
+        const effectiveDist = Math.min(fwdDot, radial);
         if (effectiveDist <= minDist) {
           targetSpeed = 0;
-          if (effectiveDist < minDist * 0.72) {
+          if (!isAI) blockedByPlayer = true;
+          if (effectiveDist < minDist * 0.68) {
             emergencyStop = true;
           }
         } else {
           const ratio = (effectiveDist - minDist) / Math.max(0.1, slowStart - minDist);
-          targetSpeed = Math.min(targetSpeed, obsSpeed + (car.cruiseSpeed - obsSpeed) * ratio);
+          const matchSpeed = obsSpeed > 1.5 ? Math.max(obsSpeed * 0.96, 3.0) : 0;
+          targetSpeed = Math.min(targetSpeed, matchSpeed + (car.cruiseSpeed - matchSpeed) * ratio);
+          if (!isAI && ratio < 0.35) blockedByPlayer = true;
         }
       };
 
-      checkObstacle(playerCarPos, MIN_BUMPER_DIST, SLOW_DIST, 0);
-      checkObstacle(playerPos, 7.5, 13.0, 0);
+      checkObstacle(playerCarPos, 9.5, 18.0, 0, false);
+      checkObstacle(playerPos, 6.5, 12.0, 0, false);
 
       for (let j = 0; j < this.vehicles.length; j++) {
         if (i === j) continue;
         const other = this.vehicles[j];
-        checkObstacle(other.root.position, MIN_BUMPER_DIST, SLOW_DIST, other.speed, true, j);
+        checkObstacle(other.root.position, MIN_BUMPER_DIST, SLOW_DIST, other.speed, true, other, j);
       }
 
-      const accelRate = emergencyStop ? 16.0 : targetSpeed < car.speed ? 7.5 : 3.2;
+      if (car.speed < 0.85 && targetSpeed < 1.0 && !blockedByPlayer) {
+        car.waitTime += safeDt;
+        if (car.waitTime > 1.8) {
+          car.waitTime = 0;
+          car.creepTimer = 1.6;
+          targetSpeed = Math.min(car.cruiseSpeed, 7.2);
+          emergencyStop = false;
+        }
+      } else {
+        car.waitTime = Math.max(0, car.waitTime - safeDt * 2.0);
+      }
+
+      const accelRate = emergencyStop ? 15.0 : targetSpeed < car.speed ? 7.2 : 3.6;
       car.speed = THREE.MathUtils.lerp(car.speed, targetSpeed, 1 - Math.exp(-accelRate * safeDt));
-      if (emergencyStop && car.speed < 1.0) car.speed = 0;
+      if (emergencyStop && car.speed < 0.8) car.speed = 0;
 
       car.root.position.x += fwdX * car.speed * safeDt;
       car.root.position.z += fwdZ * car.speed * safeDt;
