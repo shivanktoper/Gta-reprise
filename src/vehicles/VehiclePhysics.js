@@ -11,6 +11,139 @@ const PAINT_PALETTE = [
   { name: 'Obsidian Pearl', color: '#1b2029' },
 ];
 
+// HDR emissive levels: values well above 1.0 are what a bloom pass picks up
+const LAMP = {
+  headOn: 6.0,
+  headOff: 0.1,
+  tailBrake: 7.5,
+  tailRunning: 1.6,
+  tailOff: 0.25,
+};
+
+/** Dual-layer paint: flaked metallic base under a smooth clearcoat. Needs no UVs. */
+function createPaintMaterial(name, color) {
+  const paint = new THREE.MeshPhysicalMaterial({
+    name,
+    color: new THREE.Color(color),
+    metalness: 0.72,
+    roughness: 0.28,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.035,
+    envMapIntensity: 1.75,
+  });
+
+  paint.onBeforeCompile = (shader) => {
+    shader.uniforms.uFlakeFrequency = { value: 140.0 }; // flakes per metre
+    shader.uniforms.uFlakeStrength = { value: 0.16 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vFlakePosition;
+        varying mat3 vFlakeNormalMatrix;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vFlakePosition = position * length( modelMatrix[ 0 ].xyz );
+        vFlakeNormalMatrix = normalMatrix;`
+      );
+
+    // Only the base-layer normal is perturbed; the clearcoat keeps the smooth geometry normal
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFlakeFrequency;
+        uniform float uFlakeStrength;
+        varying vec3 vFlakePosition;
+        varying mat3 vFlakeNormalMatrix;
+
+        vec3 flakeHash( vec3 p ) {
+          p = fract( p * vec3( 0.1031, 0.1030, 0.0973 ) );
+          p += dot( p, p.yxz + 33.33 );
+          return fract( ( p.xxy + p.yxx ) * p.zyx );
+        }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          vec3 flakeCoord = vFlakePosition * uFlakeFrequency;
+          // Fade out once flakes shrink below a pixel to avoid shimmer
+          float flakeFade = 1.0 - smoothstep( 0.6, 1.6, length( fwidth( flakeCoord ) ) );
+          vec3 flakeTilt = flakeHash( floor( flakeCoord ) ) * 2.0 - 1.0;
+          normal = normalize( normal + vFlakeNormalMatrix * normalize( flakeTilt + 1e-4 ) * uFlakeStrength * flakeFade );
+        }`
+      );
+  };
+  paint.customProgramCacheKey = () => 'vice-flake-paint-v1';
+  return paint;
+}
+
+/**
+ * Brushed alloy rim: concentric machining rings around the axle, taken as the thinnest axis
+ * of the rim geometry. Procedural, so it needs no UVs or tangents.
+ */
+function createBrushedAlloyMaterial(name, mesh) {
+  const geometry = mesh.geometry;
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const center = geometry.boundingBox.getCenter(new THREE.Vector3());
+  const size = geometry.boundingBox.getSize(new THREE.Vector3());
+  const axle = size.x <= size.y && size.x <= size.z
+    ? new THREE.Vector3(1, 0, 0)
+    : size.y <= size.z
+      ? new THREE.Vector3(0, 1, 0)
+      : new THREE.Vector3(0, 0, 1);
+  mesh.updateWorldMatrix(true, false);
+  const worldScale = mesh.getWorldScale(new THREE.Vector3()).x;
+
+  const alloy = new THREE.MeshPhysicalMaterial({
+    name,
+    color: new THREE.Color('#b8bec8'),
+    metalness: 1.0,
+    roughness: 0.3,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.9,
+  });
+
+  alloy.onBeforeCompile = (shader) => {
+    shader.uniforms.uBrushCenter = { value: center };
+    shader.uniforms.uBrushAxle = { value: axle };
+    shader.uniforms.uBrushFrequency = { value: 320.0 * Math.abs(worldScale) }; // rings per metre
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBrushPosition;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBrushPosition = position;');
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uBrushCenter;
+        uniform vec3 uBrushAxle;
+        uniform float uBrushFrequency;
+        varying vec3 vBrushPosition;`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        {
+          vec3 brushOffset = vBrushPosition - uBrushCenter;
+          float brushRadius = length( brushOffset - uBrushAxle * dot( brushOffset, uBrushAxle ) ) * uBrushFrequency;
+          float brushFade = 1.0 - smoothstep( 0.5, 1.5, fwidth( brushRadius ) );
+          float brushNoise = fract( sin( floor( brushRadius ) * 12.9898 ) * 43758.5453 ) - 0.5;
+          roughnessFactor = clamp( roughnessFactor + brushNoise * 0.24 * brushFade, 0.08, 1.0 );
+          diffuseColor.rgb *= 1.0 + brushNoise * 0.16 * brushFade;
+        }`
+      );
+  };
+  alloy.customProgramCacheKey = () => 'vice-brushed-alloy-v1';
+  return alloy;
+}
+
 /**
  * Drivable supercar backed by the authored GLB (ferrari.glb) and a Cannon-es RaycastVehicle.
  * Forward axis matches the GLB's local -Z orientation.
@@ -72,56 +205,59 @@ export class VehiclePhysics {
         const oName = obj.name || '';
 
         if (/Body_Color/i.test(mName) || /^body$/i.test(oName)) {
-          const paint = new THREE.MeshPhysicalMaterial({
-            name: mName,
-            color: new THREE.Color(PAINT_PALETTE[this.paintIndex].color),
-            metalness: 0.72,
-            roughness: 0.2,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.04,
-            envMapIntensity: 1.85,
-          });
-          this.bodyMaterial = paint;
-          return paint;
+          // One shared paint so the C switcher recolors every body panel
+          if (!this.bodyMaterial) {
+            this.bodyMaterial = createPaintMaterial(mName, PAINT_PALETTE[this.paintIndex].color);
+          }
+          return this.bodyMaterial;
         }
 
         if (/Glass_Gray/i.test(mName) || /^glass$/i.test(oName)) {
           return new THREE.MeshPhysicalMaterial({
             name: mName,
-            color: '#18242e',
-            metalness: 0.25,
-            roughness: 0.06,
+            color: '#0a1118',
+            metalness: 0.2,
+            roughness: 0.03,
             clearcoat: 1.0,
+            clearcoatRoughness: 0.03,
+            ior: 1.52,
             transparent: true,
-            opacity: 0.68,
-            envMapIntensity: 2.0,
+            opacity: 0.74,
+            depthWrite: false,
+            envMapIntensity: 2.3,
           });
+        }
+
+        if (/(^|[_\s])(rim|alloy)s?([_\s]|$)/i.test(mName) || /^rim_[fr][lr]/i.test(oName)) {
+          return createBrushedAlloyMaterial(mName, obj);
         }
 
         if (/Taillight_Glass|lights_red/i.test(mName) || /lights_red/i.test(oName)) {
-          const tail = new THREE.MeshStandardMaterial({
-            name: mName,
-            color: '#5a050b',
-            emissive: new THREE.Color('#ff182a'),
-            emissiveIntensity: 0.9,
-            roughness: 0.15,
-            metalness: 0.2,
-          });
-          this.taillightLensMat = tail;
-          return tail;
+          if (!this.taillightLensMat) {
+            this.taillightLensMat = new THREE.MeshStandardMaterial({
+              name: mName,
+              color: '#2a0206',
+              emissive: new THREE.Color('#ff0a1e'),
+              emissiveIntensity: LAMP.tailRunning,
+              roughness: 0.12,
+              metalness: 0.1,
+            });
+          }
+          return this.taillightLensMat;
         }
 
         if (/Projector_Glass|Turn_Signal_LED/i.test(mName) || /^leds$|^lights$/i.test(oName)) {
-          const head = new THREE.MeshStandardMaterial({
-            name: mName,
-            color: '#eef6ff',
-            emissive: new THREE.Color('#fff2d4'),
-            emissiveIntensity: 2.6,
-            roughness: 0.08,
-            metalness: 0.1,
-          });
-          this.headlightLensMat = head;
-          return head;
+          if (!this.headlightLensMat) {
+            this.headlightLensMat = new THREE.MeshStandardMaterial({
+              name: mName,
+              color: '#20252c',
+              emissive: new THREE.Color('#e6f1ff'),
+              emissiveIntensity: LAMP.headOn,
+              roughness: 0.06,
+              metalness: 0.1,
+            });
+          }
+          return this.headlightLensMat;
         }
 
         if (/metal_chrome/i.test(mName)) {
@@ -161,7 +297,7 @@ export class VehiclePhysics {
 
     // Add real working SpotLight headlights mounted at front of the supercar (-Z forward)
     for (const hx of [-0.68, 0.68]) {
-      const spot = new THREE.SpotLight('#fff0d1', 42, 65, Math.PI / 4.2, 0.52, 1.4);
+      const spot = new THREE.SpotLight('#eef4ff', 42, 65, Math.PI / 4.2, 0.52, 1.4);
       spot.position.set(hx, 0.62, -2.05);
       spot.target.position.set(hx * 0.9, 0.08, -14);
       this.root.add(spot);
@@ -269,9 +405,10 @@ export class VehiclePhysics {
 
   toggleHeadlights() {
     this.headlightsOn = !this.headlightsOn;
-    for (const h of this.headlights) h.visible = this.headlightsOn;
+    // Dim instead of hiding: a changed light count would recompile every lit shader (frame hitch)
+    for (const h of this.headlights) h.intensity = this.headlightsOn ? 42 : 0;
     if (this.headlightLensMat) {
-      this.headlightLensMat.emissiveIntensity = this.headlightsOn ? 2.6 : 0.1;
+      this.headlightLensMat.emissiveIntensity = this.headlightsOn ? LAMP.headOn : LAMP.headOff;
     }
     return this.headlightsOn;
   }
@@ -420,7 +557,9 @@ export class VehiclePhysics {
 
     // Keep headlights & dynamic brake lights updated
     if (this.taillightLensMat) {
-      this.taillightLensMat.emissiveIntensity = this.isBraking ? 4.2 : this.headlightsOn ? 1.1 : 0.25;
+      this.taillightLensMat.emissiveIntensity = this.isBraking
+        ? LAMP.tailBrake
+        : this.headlightsOn ? LAMP.tailRunning : LAMP.tailOff;
     }
     if (this.rearGlow) {
       this.rearGlow.intensity = this.isBraking ? 14 : 3.5;
@@ -447,7 +586,7 @@ export class VehiclePhysics {
     const vel = this.chassisBody.velocity;
     this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
     if (this.taillightLensMat) {
-      this.taillightLensMat.emissiveIntensity = this.headlightsOn ? 0.95 : 0.15;
+      this.taillightLensMat.emissiveIntensity = this.headlightsOn ? LAMP.tailRunning : LAMP.tailOff;
     }
     if (this.rearGlow) {
       this.rearGlow.intensity = this.headlightsOn ? 3.0 : 0.5;

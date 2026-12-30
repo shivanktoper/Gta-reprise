@@ -92,65 +92,179 @@ export function buildSemanticBoneMap(root) {
 }
 
 /**
+ * Shared golden-hour rim lighting uniforms. Every character material references these same
+ * objects, so the scene can retune them at runtime, e.g.
+ *   RIM_UNIFORMS.uRimSunDirection.value.copy(sunLight.position).sub(sunLight.target.position).normalize();
+ */
+export const RIM_UNIFORMS = {
+  uRimSunDirection: { value: new THREE.Vector3(-0.72, 0.26, -0.64).normalize() }, // world space, towards the sun
+  uRimWarmColor: { value: new THREE.Color('#ff9a45') }, // sunset amber
+  uRimCoolColor: { value: new THREE.Color('#27e0ff') }, // neon cyan
+  uRimWarmIntensity: { value: 0.95 },
+  uRimCoolIntensity: { value: 0.6 },
+};
+
+/**
+ * Injects a two-tone Fresnel rim into a MeshPhysicalMaterial. Settings live in userData so the
+ * effect can be re-applied after material.clone() (which does not copy onBeforeCompile).
+ */
+function applyRimLight(material, { strength = 1.0, power = 3.2 } = {}) {
+  material.userData.viceRim = { strength, power };
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, RIM_UNIFORMS);
+    shader.uniforms.uRimStrength = { value: strength };
+    shader.uniforms.uRimPower = { value: power };
+
+    const anchor = shader.fragmentShader.includes('#include <opaque_fragment>')
+      ? '#include <opaque_fragment>'
+      : '#include <output_fragment>'; // three.js < r154
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uRimSunDirection;
+        uniform vec3 uRimWarmColor;
+        uniform vec3 uRimCoolColor;
+        uniform float uRimWarmIntensity;
+        uniform float uRimCoolIntensity;
+        uniform float uRimStrength;
+        uniform float uRimPower;`
+      )
+      .replace(
+        anchor,
+        `{
+          vec3 rimViewDir = normalize( vViewPosition );
+          float rimFresnel = pow( 1.0 - saturate( dot( normal, rimViewDir ) ), uRimPower );
+          vec3 rimWorldNormal = inverseTransformDirection( normal, viewMatrix );
+          float rimSunSide = saturate( dot( rimWorldNormal, uRimSunDirection ) * 0.5 + 0.5 );
+          vec3 rimTint = uRimWarmColor * uRimWarmIntensity * rimSunSide * rimSunSide
+            + uRimCoolColor * uRimCoolIntensity * ( 1.0 - rimSunSide ) * ( 1.0 - rimSunSide );
+          // Suppress rim on ground-facing surfaces; keep a little albedo so it reads as light, not paint
+          float rimSkyMask = smoothstep( -0.85, 0.1, rimWorldNormal.y );
+          vec3 rimAlbedo = mix( vec3( 1.0 ), diffuseColor.rgb, 0.35 );
+          outgoingLight += rimTint * rimAlbedo * ( rimFresnel * rimSkyMask * uRimStrength );
+        }
+        ${anchor}`
+      );
+  };
+  material.customProgramCacheKey = () => 'vice-rim-v1';
+  material.needsUpdate = true;
+  return material;
+}
+
+/**
+ * Classifies a material by name tokens. Single-atlas characters (skin and clothing in one
+ * material) fall through to 'mixed'.
+ */
+function classifySurface(materialName = '', meshName = '') {
+  const rules = [
+    ['joint', /^joints?$/],
+    ['hair', /^(hair\w*|(eye)?brows?|(eye)?lash(es)?|beard|mustache|moustache)$/],
+    ['eye', /^(eyes?|eyeballs?|cornea|iris|visor|glass(es)?|lens)$/],
+    ['skin', /^(skin|face|head|hands?|flesh)$/],
+    ['fabric', /^(cloth(es|ing)?|fabric|shirt|tshirt|pants?|jeans|shorts|dress|skirt|jacket|coat|hoodie|vest|suit|top|bottom|shoes?|sneakers?|boots?|socks?|hat|cap)$/],
+  ];
+  for (const name of [materialName, meshName]) {
+    const tokens = String(name)
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .filter(Boolean);
+    for (const [surface, regex] of rules) {
+      if (tokens.some((t) => regex.test(t))) return surface;
+    }
+  }
+  return 'mixed';
+}
+
+/**
  * Upgrades a standard GLB material into a physically rich MeshPhysicalMaterial,
  * preserving all embedded PBR textures and alpha properties.
  */
-function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = null } = {}) {
+function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = null, meshName = '' } = {}) {
   if (!srcMat) return srcMat;
-  if (srcMat.isMeshPhysicalMaterial && !colorTint) {
-    srcMat.envMapIntensity = isCharacter ? 1.15 : 1.35;
-    return srcMat;
+
+  let phys;
+  if (srcMat.isMeshPhysicalMaterial) {
+    phys = srcMat.clone(); // keeps KHR extension maps authored in the GLB
+  } else {
+    phys = new THREE.MeshPhysicalMaterial({
+      name: srcMat.name,
+      color: srcMat.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
+      map: srcMat.map || null,
+      normalMap: srcMat.normalMap || null,
+      normalScale: srcMat.normalScale ? srcMat.normalScale.clone() : new THREE.Vector2(1, 1),
+      roughnessMap: srcMat.roughnessMap || null,
+      roughness: srcMat.roughness !== undefined ? srcMat.roughness : 0.62,
+      metalnessMap: srcMat.metalnessMap || null,
+      metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.08,
+      emissive: srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
+      emissiveMap: srcMat.emissiveMap || null,
+      emissiveIntensity: srcMat.emissiveIntensity ?? 1.0,
+      aoMap: srcMat.aoMap || null,
+      aoMapIntensity: srcMat.aoMapIntensity ?? 1.0,
+      alphaMap: srcMat.alphaMap || null,
+      transparent: Boolean(srcMat.transparent),
+      opacity: srcMat.opacity ?? 1.0,
+      alphaTest: srcMat.alphaTest ?? 0,
+      side: srcMat.side ?? THREE.FrontSide,
+      depthWrite: srcMat.depthWrite ?? true,
+      vertexColors: Boolean(srcMat.vertexColors),
+      flatShading: Boolean(srcMat.flatShading),
+    });
   }
+  phys.envMapIntensity = isCharacter ? 1.15 : 1.3;
 
-  const isVisorOrGlass = /visor|glass|eye/i.test(srcMat.name || '');
-  const isJoint = /joint/i.test(srcMat.name || '');
+  const surface = isCharacter ? classifySurface(srcMat.name, meshName) : 'prop';
+  const rim = { strength: 1.0, power: 3.2 };
 
-  const phys = new THREE.MeshPhysicalMaterial({
-    name: srcMat.name,
-    color: srcMat.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
-    map: srcMat.map || null,
-    normalMap: srcMat.normalMap || null,
-    normalScale: srcMat.normalScale ? srcMat.normalScale.clone() : new THREE.Vector2(1, 1),
-    roughnessMap: srcMat.roughnessMap || null,
-    roughness: srcMat.roughness !== undefined ? srcMat.roughness : 0.62,
-    metalnessMap: srcMat.metalnessMap || null,
-    metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.08,
-    emissive: srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
-    emissiveMap: srcMat.emissiveMap || null,
-    emissiveIntensity: srcMat.emissiveIntensity ?? 1.0,
-    aoMap: srcMat.aoMap || null,
-    aoMapIntensity: srcMat.aoMapIntensity ?? 1.0,
-    alphaMap: srcMat.alphaMap || null,
-    transparent: Boolean(srcMat.transparent),
-    opacity: srcMat.opacity ?? 1.0,
-    alphaTest: srcMat.alphaTest ?? 0,
-    side: srcMat.side ?? THREE.FrontSide,
-    envMapIntensity: isCharacter ? 1.15 : 1.3,
-  });
-
-  if (isVisorOrGlass) {
+  if (surface === 'eye' || (surface === 'prop' && /visor|glass|eye/i.test(srcMat.name || ''))) {
     phys.roughness = 0.08;
     phys.metalness = 0.35;
     phys.clearcoat = 1.0;
     phys.clearcoatRoughness = 0.06;
     phys.envMapIntensity = 1.8;
-  } else if (isCharacter && !isJoint) {
-    // Subtle realistic fabric/skin sheen + micro-clearcoat under sunset lights
-    phys.roughness = Math.min(Math.max(phys.roughness, 0.36), 0.85);
-    phys.sheen = 0.25;
-    phys.sheenRoughness = 0.68;
-    phys.sheenColor = new THREE.Color(0xffd2c4);
-    phys.clearcoat = 0.14;
-    phys.clearcoatRoughness = 0.55;
-  } else if (isJoint) {
+    rim.strength = 0.25;
+  } else if (surface === 'joint') {
     phys.roughness = 0.42;
     phys.metalness = 0.62;
     phys.clearcoat = 0.3;
+    rim.strength = 0.8;
+  } else if (surface === 'skin') {
+    phys.roughness = 0.5;
+    phys.roughnessMap = null; // the map would multiply the 0.50 target down
+    phys.metalness = 0.0;
+    phys.metalnessMap = null;
+    phys.sheen = 0.0;
+    phys.clearcoat = 0.08;
+    phys.clearcoatRoughness = 0.5;
+    rim.strength = 0.85;
+    rim.power = 3.0;
+  } else if (surface === 'hair') {
+    phys.roughness = 0.45;
+    phys.metalness = Math.min(phys.metalness, 0.08);
+    phys.sheen = 0.2;
+    phys.sheenRoughness = 0.45;
+    phys.sheenColor = new THREE.Color(0xffc49a);
+    rim.strength = 1.25;
+    rim.power = 2.6;
+  } else if (surface === 'fabric' || surface === 'mixed') {
+    // 'mixed' atlases carry skin and cloth together: 0.50 base roughness serves both
+    if (!phys.roughnessMap) phys.roughness = surface === 'fabric' ? 0.72 : 0.5;
+    if (!phys.metalnessMap) phys.metalness = Math.min(phys.metalness, 0.08);
+    phys.sheen = 0.38;
+    phys.sheenRoughness = 0.62;
+    phys.sheenColor = new THREE.Color(0xffd2c4);
+    phys.clearcoat = 0.1;
+    phys.clearcoatRoughness = 0.55;
   }
 
   if (colorTint) {
     phys.color.copy(colorTint);
   }
+
+  if (isCharacter) applyRimLight(phys, rim);
 
   phys.needsUpdate = true;
   return phys;
@@ -523,6 +637,16 @@ export async function loadCharacterRig(url, {
 
   const model = gltf.scene;
   const skinnedMeshes = [];
+  const upgraded = new Map(); // share one upgraded material per source material + surface
+
+  const upgrade = (mat, meshName) => {
+    if (!mat) return mat;
+    const key = `${mat.uuid}|${classifySurface(mat.name, meshName)}`;
+    if (!upgraded.has(key)) {
+      upgraded.set(key, upgradeToPhysicalMaterial(mat, { isCharacter: true, meshName }));
+    }
+    return upgraded.get(key);
+  };
 
   model.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
@@ -533,9 +657,9 @@ export async function loadCharacterRig(url, {
         skinnedMeshes.push(obj);
       }
       if (Array.isArray(obj.material)) {
-        obj.material = obj.material.map((m) => upgradeToPhysicalMaterial(m, { isCharacter: true }));
+        obj.material = obj.material.map((m) => upgrade(m, obj.name));
       } else if (obj.material) {
-        obj.material = upgradeToPhysicalMaterial(obj.material, { isCharacter: true });
+        obj.material = upgrade(obj.material, obj.name);
       }
     }
   });
@@ -602,11 +726,13 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
       if (obj.isSkinnedMesh) {
         obj.frustumCulled = false;
       }
-      if (colorTint && obj.material && !obj.material.isArray) {
+      if (colorTint && obj.material && !Array.isArray(obj.material)) {
         const shouldTint = !tintFilter || tintFilter(obj.material.name || '', obj.name || '');
         if (shouldTint) {
           const matCopy = obj.material.clone();
           matCopy.color.multiply(colorTint);
+          // clone() drops onBeforeCompile, so the rim light has to be re-attached
+          if (matCopy.userData.viceRim) applyRimLight(matCopy, matCopy.userData.viceRim);
           obj.material = matCopy;
           clonedMaterials.push(matCopy);
         }

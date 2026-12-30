@@ -93,7 +93,8 @@ function heightToNormalTexture(heightData, size, strength = 2.5, repeatX = 1, re
       const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
       const idx = (y * size + x) * 4;
       out[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
-      out[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      // +dy: CanvasTexture uses flipY, so canvas rows run opposite to texture V.
+      out[idx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
       out[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
       out[idx + 3] = 255;
     }
@@ -103,9 +104,43 @@ function heightToNormalTexture(heightData, size, strength = 2.5, repeatX = 1, re
   return setupTexture(canvas, { isColor: false, repeatX, repeatY });
 }
 
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Multi-layered wet Miami asphalt PBR texture set with lane markings, puddles,
- * tire wear sheen, and aggregate micro-grain.
+ * Tileable height field of expanding rain-drop rings, used inside puddles.
+ */
+function createRainRipples(size, count, seed) {
+  const rand = mulberry32(seed);
+  const field = new Float32Array(size * size);
+
+  for (let i = 0; i < count; i++) {
+    const cx = Math.floor(rand() * size);
+    const cy = Math.floor(rand() * size);
+    const radius = 8 + rand() * 24;
+    const amp = 0.008 + rand() * 0.01;
+    const reach = Math.ceil(radius + 8);
+
+    for (let dy = -reach; dy <= reach; dy++) {
+      for (let dx = -reach; dx <= reach; dx++) {
+        const off = Math.sqrt(dx * dx + dy * dy) - radius;
+        if (Math.abs(off) > 8) continue;
+        const wave = Math.cos((off / 8) * Math.PI * 2) * (1 - Math.abs(off) / 8);
+        const x = (cx + dx + size) % size;
+        const y = (cy + dy + size) % size;
+        field[y * size + x] += wave * amp;
+      }
+    }
+  }
+  return field;
+}
+
+/**
+ * Multi-layered wet Miami asphalt PBR texture set with lane markings, mirror
+ * puddles with rain ripples, tire wear and aggregate micro-grain.
+ * Use with material.roughness = 1 so the map values are applied unscaled.
  */
 export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const size = 1024;
@@ -120,7 +155,25 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
 
   const puddleNoise = createTileNoise(6, 101);
   const grimeNoise = createTileNoise(16, 202);
+  const stoneNoise = createTileNoise(96, 252);
+  const ripples = createRainRipples(size, 320, 272);
   const rand = mulberry32(303);
+
+  const DRY_ROUGH = 0.9;
+  const PAINT_ROUGH = 0.6;
+  const PUDDLE_ROUGH = 0.03;
+  const WATER_LEVEL = 0.62;
+
+  // [centre U, width in px, dashed]; matches the painted markings below
+  const markings = [
+    [0.491, 9, false], [0.509, 9, false],
+    [0.285, 8, true], [0.715, 8, true],
+    [0.08, 9, false], [0.92, 9, false],
+  ];
+  const isPainted = (x, y) =>
+    markings.some(([uc, width, dashed]) =>
+      Math.abs(x + 0.5 - uc * size) <= width / 2 &&
+      (!dashed || (y >= 30 && (y - 30) % 512 < 180)));
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
@@ -128,6 +181,7 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       const u = x / size;
       const puddleVal = puddleNoise(u, v);
       const grimeVal = grimeNoise(u, v);
+      const stone = stoneNoise(u, v) - 0.5;
       const grain = (rand() - 0.5) * 0.14;
 
       // Subtle tire-wear bands along the 4 lanes
@@ -137,29 +191,34 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
         Math.exp(-Math.pow((u - 0.63) / 0.06, 2)) +
         Math.exp(-Math.pow((u - 0.83) / 0.06, 2));
 
-      // Wetness mask: smooth rain puddles where noise is high + damp shoulders
+      // Crisp puddle outline, broken up by the aggregate, plus gutter pooling
       const shoulder = Math.pow(Math.abs(u - 0.5) * 2, 4);
-      const puddle = Math.max(0, Math.min(1, (puddleVal - 0.56) * 4.8 + shoulder * 0.25));
+      const wetness = puddleVal + shoulder * 0.07 + laneCenter * 0.015 + stone * 0.035;
+      const puddle = smoothstep(0.575, 0.615, wetness);
+      const damp = smoothstep(0.51, 0.59, wetness);
 
-      // Asphalt base color (deep wet charcoal, darker in puddles)
-      let base = 48 + grimeVal * 20 + grain * 36;
+      // Asphalt base colour, darker where damp and darkest under water
+      let base = 48 + grimeVal * 20 + grain * 30 + stone * 40;
       base -= laneCenter * 7;
-      base *= 1 - puddle * 0.42;
-      base = Math.max(16, Math.min(92, base));
+      base *= 1 - damp * 0.2 - puddle * 0.28;
+      base = Math.max(14, Math.min(96, base));
 
       const r = Math.round(base * 0.98);
       const g = Math.round(base * 0.99);
       const b = Math.round(base * 1.04);
 
-      // Roughness: puddles are near-mirror smooth (0.07), damp asphalt ~0.48-0.78
-      const rawRough = 0.74 - laneCenter * 0.14 + (grimeVal - 0.5) * 0.2 + grain * 0.15;
-      const rough = rawRough * (1 - puddle) + 0.07 * puddle;
-      const rByte = Math.round(Math.max(0.05, Math.min(0.95, rough)) * 255);
+      // Dry stays at 0.90; only real water turns mirror-smooth
+      const dryRough = isPainted(x, y) ? PAINT_ROUGH : DRY_ROUGH;
+      const rough = dryRough * (1 - puddle) + PUDDLE_ROUGH * puddle;
+      const rByte = Math.round(rough * 255);
 
-      const h = (grimeVal * 0.5 + 0.5 + grain * 0.9) * (1 - puddle * 0.92);
-      heights[y * size + x] = h;
+      // Water fills the pores to a flat level, leaving only the rain ripples
+      const idx1 = y * size + x;
+      const dryHeight = WATER_LEVEL + stone * 0.5 + grain * 0.6 + (grimeVal - 0.5) * 0.2;
+      const waterHeight = WATER_LEVEL + ripples[idx1];
+      heights[idx1] = dryHeight * (1 - puddle) + waterHeight * puddle;
 
-      const idx = (y * size + x) * 4;
+      const idx = idx1 * 4;
       aImg.data[idx] = r;
       aImg.data[idx + 1] = g;
       aImg.data[idx + 2] = b;
@@ -195,16 +254,13 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const paintLine = (uCenter, widthPx, color, dashed = false) => {
     const x = uCenter * size;
     aCtx.fillStyle = color;
-    rCtx.fillStyle = 'rgb(145,145,145)';
     if (!dashed) {
       aCtx.fillRect(x - widthPx / 2, 0, widthPx, size);
-      rCtx.fillRect(x - widthPx / 2, 0, widthPx, size);
     } else {
       const dashLen = 180;
       const gap = 332;
       for (let y = 30; y < size; y += dashLen + gap) {
         aCtx.fillRect(x - widthPx / 2, y, widthPx, dashLen);
-        rCtx.fillRect(x - widthPx / 2, y, widthPx, dashLen);
       }
     }
   };

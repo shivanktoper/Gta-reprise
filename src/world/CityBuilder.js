@@ -9,7 +9,7 @@ import {
   createFacadeWindowTextures,
   createNeonSignTexture,
   createWaterNormalMap,
-} from '../graphics/ProceduralTextures.js';
+} from './ProceduralTextures.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -1005,3 +1005,4 @@ export class CityBuilder {
     this.scene.remove(this.group);
   }
 }
+
