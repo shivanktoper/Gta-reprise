@@ -2,9 +2,6 @@ import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import { CharacterAnimator } from './AutoRigLoader.js';
 
-/**
- * Computes walkable ground height at (x, z) across road, curbs, sidewalks, boardwalk, and beach.
- */
 export function sampleGroundHeight(x, z) {
   void z;
   if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) {
@@ -21,32 +18,38 @@ export function sampleGroundHeight(x, z) {
 }
 
 /**
- * Multi-character GTA-style controller managing two independently rigged protagonists
- * with real-time Tab camera swoop switching, inertia-driven locomotion, sprinting,
- * over-the-shoulder orbit camera, and spring-arm collision raycasting.
+ * Multi-character GTA-style controller managing Marcus and Lucia with real-time Tab
+ * camera swoop switching, inertia-driven locomotion, sprinting, over-the-shoulder
+ * orbit camera, spring-arm collision raycasting, and 3-district bounds/ground sampling.
  */
 export class PlayerController {
-  constructor(scene, camera, { occluders = [], obstacles = [] } = {}) {
+  constructor(scene, camera, {
+    occluders = [],
+    obstacles = [],
+    bounds = WORLD.bounds,
+    groundSampler = sampleGroundHeight,
+  } = {}) {
     this.scene = scene;
     this.camera = camera;
     this.occluders = occluders;
     this.obstacles = obstacles;
+    this.bounds = bounds;
+    this.groundSampler = groundSampler;
 
-    this.characters = {}; // { male, female }
+    this.characters = {};
     this.activeKey = 'male';
+    this.cameraLocked = false;
 
-    // Third-person over-the-shoulder camera state
-    this.camYaw = Math.PI; // Start looking north down Ocean Drive behind male protagonist
+    this.camYaw = Math.PI;
     this.camPitch = 0.18;
     this.camDistance = 5.0;
     this.targetDistance = 5.0;
     this.smoothCamDistance = 5.0;
-    this.camShoulder = 0.38; // Subtle right over-the-shoulder offset framing the strip & supercar
+    this.camShoulder = 0.38;
     this.camPos = new THREE.Vector3();
     this.camLook = new THREE.Vector3();
     this.camTargetLook = new THREE.Vector3();
 
-    // Cinematic Tab switch swoop state
     this.switchAnim = {
       active: false,
       elapsed: 0,
@@ -57,7 +60,6 @@ export class PlayerController {
       toLook: new THREE.Vector3(),
     };
 
-    // Raycaster for wall collision prevention
     this.raycaster = new THREE.Raycaster();
     this._tmpVecA = new THREE.Vector3();
     this._tmpVecB = new THREE.Vector3();
@@ -85,6 +87,7 @@ export class PlayerController {
       health: 100,
       inVehicle: false,
       emoting: false,
+      isMoving: false,
     };
   }
 
@@ -96,9 +99,6 @@ export class PlayerController {
     return Object.values(this.characters);
   }
 
-  /**
-   * Snaps camera immediately behind active character on initial load.
-   */
   snapCameraToActive() {
     const active = this.getActive();
     if (!active) return;
@@ -111,16 +111,12 @@ export class PlayerController {
     this.camera.lookAt(this.camLook);
   }
 
-  /**
-   * Smoothly switches active protagonist (Tab key) with a GTA-style overhead camera swoop.
-   */
   switchCharacter() {
     const keys = Object.keys(this.characters);
     if (keys.length < 2) return null;
 
     const current = this.getActive();
     if (current && current.inVehicle) {
-      // Cannot switch while actively inside a driving car without leaving state clean
       return current;
     }
 
@@ -128,7 +124,6 @@ export class PlayerController {
     const next = this.characters[nextKey];
     if (!next) return current;
 
-    // Begin smooth aerial swoop transition
     this.switchAnim.fromPos.copy(this.camera.position);
     this.switchAnim.fromLook.copy(this.camLook);
     this.camYaw = next.yaw + Math.PI;
@@ -149,57 +144,63 @@ export class PlayerController {
 
     const driving = vehicle && vehicle.state === 'driving' && vehicle.driver === active;
 
-    // Orbit camera input (mouse drag or pointer lock)
-    const { dx, dy } = input.consumeMouseDelta();
-    const sens = input.isPointerLocked ? 0.0024 : 0.0046;
-    if (dx !== 0 || dy !== 0) {
-      this.camYaw -= dx * sens;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.18, 1.05);
-    }
+    if (!this.cameraLocked) {
+      const { dx, dy } = input.consumeMouseDelta();
+      const sens = input.isPointerLocked ? 0.0024 : 0.0046;
+      if (dx !== 0 || dy !== 0) {
+        this.camYaw -= dx * sens;
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.18, 1.05);
+      }
 
-    // Zoom with scroll wheel
-    const wheel = input.consumeWheelDelta();
-    if (wheel !== 0) {
-      this.targetDistance = THREE.MathUtils.clamp(
-        this.targetDistance + wheel * 0.65,
-        driving ? 4.8 : 2.8,
-        driving ? 13.0 : 9.5
-      );
-    }
-    this.camDistance = THREE.MathUtils.lerp(this.camDistance, this.targetDistance, Math.min(1, dt * 8));
+      const wheel = input.consumeWheelDelta();
+      if (wheel !== 0) {
+        this.targetDistance = THREE.MathUtils.clamp(
+          this.targetDistance + wheel * 0.65,
+          driving ? 4.8 : 2.8,
+          driving ? 13.0 : 9.5
+        );
+      }
+      this.camDistance = THREE.MathUtils.lerp(this.camDistance, this.targetDistance, Math.min(1, dt * 8));
 
-    // Update active protagonist on foot
-    if (!driving) {
-      this._updateOnFoot(active, dt, input);
+      if (!driving) {
+        this._updateOnFoot(active, dt, input);
+      } else {
+        active.vel.set(0, 0, 0);
+        active.speed = 0;
+        active.isMoving = false;
+        active.emoting = false;
+        if (Math.abs(dx) < 0.01 && vehicle.speedKmh > 6) {
+          const carForwardYaw = vehicle.getYaw() + Math.PI;
+          const deltaYaw = normalizeAngle(carForwardYaw - this.camYaw);
+          this.camYaw += deltaYaw * Math.min(1, dt * 2.2);
+        }
+      }
     } else {
       active.vel.set(0, 0, 0);
       active.speed = 0;
-      active.emoting = false;
-      // Gently align camera behind moving vehicle when player isn't actively orbiting
-      if (Math.abs(dx) < 0.01 && vehicle.speedKmh > 6) {
-        const carForwardYaw = vehicle.getYaw() + Math.PI;
-        const deltaYaw = normalizeAngle(carForwardYaw - this.camYaw);
-        this.camYaw += deltaYaw * Math.min(1, dt * 2.2);
-      }
+      active.isMoving = false;
+      active.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
     }
 
-    // Keep idle animations running on inactive protagonist so world feels alive
     for (const ch of Object.values(this.characters)) {
       if (ch !== active) {
         ch.vel.multiplyScalar(Math.max(0, 1 - dt * 6));
         ch.speed = ch.vel.length();
+        ch.isMoving = false;
         ch.animator.play(ch.emoting ? 'dance' : 'idle', { fadeDuration: 0.25, timeScale: 1 });
       }
       ch.animator.update(dt);
     }
 
-    // Update camera (either Tab swoop arc or spring-arm over-the-shoulder/chase cam)
+    if (this.cameraLocked) {
+      return;
+    }
+
     if (this.switchAnim.active) {
       this.switchAnim.elapsed += dt;
       const t = Math.min(1, this.switchAnim.elapsed / this.switchAnim.duration);
       const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
-      // Subtle GTA-style upward swoop arc during mid-transition
       const arcHeight = Math.sin(t * Math.PI) * 9.0;
       this.camPos.lerpVectors(this.switchAnim.fromPos, this.switchAnim.toPos, ease);
       this.camPos.y += arcHeight;
@@ -231,12 +232,10 @@ export class PlayerController {
     const { forward, right } = input.getMoveAxes();
     const sprinting = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
 
-    // Bonus dance/emote toggle with E key
     if (input.consumePress('KeyE')) {
       ch.emoting = !ch.emoting;
     }
 
-    // Camera-relative ground movement basis
     const camForward = this._tmpVecA.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const camRight = this._tmpVecB.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
 
@@ -245,6 +244,7 @@ export class PlayerController {
     moveDir.addScaledVector(camRight, right);
 
     const hasInput = moveDir.lengthSq() > 0.001;
+    ch.isMoving = hasInput;
     if (hasInput) {
       ch.emoting = false;
       moveDir.normalize();
@@ -256,21 +256,18 @@ export class PlayerController {
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
-    // Smooth acceleration / deceleration inertia
     const accel = hasInput ? 11.5 : 8.5;
     ch.vel.x = THREE.MathUtils.lerp(ch.vel.x, targetVx, Math.min(1, dt * accel));
     ch.vel.z = THREE.MathUtils.lerp(ch.vel.z, targetVz, Math.min(1, dt * accel));
 
     ch.speed = Math.hypot(ch.vel.x, ch.vel.z);
 
-    // Smooth turn-rate limiting toward movement direction
     if (hasInput) {
       const targetYaw = Math.atan2(moveDir.x, moveDir.z);
       const diff = normalizeAngle(targetYaw - ch.yaw);
       ch.yaw += diff * Math.min(1, dt * 11.0);
     }
 
-    // Advance position & clamp to playable block bounds + avoid solid poles/trunks
     let nx = ch.pivot.position.x + ch.vel.x * dt;
     let nz = ch.pivot.position.z + ch.vel.z * dt;
 
@@ -288,16 +285,15 @@ export class PlayerController {
       }
     }
 
-    nx = THREE.MathUtils.clamp(nx, WORLD.bounds.minX, WORLD.bounds.maxX);
-    nz = THREE.MathUtils.clamp(nz, WORLD.bounds.minZ, WORLD.bounds.maxZ);
+    nx = THREE.MathUtils.clamp(nx, this.bounds.minX, this.bounds.maxX);
+    nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
-    const groundY = sampleGroundHeight(nx, nz);
+    const groundY = this.groundSampler(nx, nz);
     const nextY = THREE.MathUtils.lerp(ch.pivot.position.y, groundY, Math.min(1, dt * 14));
 
     ch.pivot.position.set(nx, nextY, nz);
     ch.pivot.rotation.y = ch.yaw;
 
-    // Velocity-driven AnimationMixer crossfade state machine
     if (ch.emoting && ch.rig.clips.dance) {
       ch.animator.play('dance', { fadeDuration: 0.25, timeScale: 1 });
     } else if (ch.speed > 4.2) {
@@ -315,7 +311,6 @@ export class PlayerController {
     const shoulder = driving ? 0.0 : this.camShoulder;
 
     const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92, targetPos.z);
-    // Offset slightly toward right shoulder so protagonist sits cleanly on the left-third (GTA 6 framing)
     const rightVec = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
     lookAt.addScaledVector(rightVec, shoulder);
 
@@ -330,9 +325,6 @@ export class PlayerController {
     return { lookAt, desiredPos };
   }
 
-  /**
-   * Spring-arm raycast against building facades so the camera never clips through walls.
-   */
   _resolveCameraCollision(origin, desired, dt) {
     const dir = this._tmpVecB.subVectors(desired, origin);
     const maxDist = dir.length();
@@ -351,7 +343,6 @@ export class PlayerController {
       allowedDist = Math.max(1.2, hits[0].distance - 0.35);
     }
 
-    // Pull in briskly on obstruction, ease back out smoothly to avoid popping
     const speed = allowedDist < this.smoothCamDistance ? 20 : 6;
     this.smoothCamDistance = THREE.MathUtils.lerp(
       this.smoothCamDistance,

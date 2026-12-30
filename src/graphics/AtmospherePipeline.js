@@ -209,9 +209,10 @@ export class AtmospherePipeline {
 
           col += vec3(5.0, 3.1, 1.6) * smoothstep(0.99975, 0.99988, sunAmt) * uSunDiscStrength;
 
-          // Ground bounce below the horizon for believable reflections
+          // Smooth horizon blend below y = 0 so no hard dark-orange band shows at sea edge
           if (d.y < 0.0) {
-            col = mix(uHorizonColor * 0.45, uOceanBounce, smoothstep(0.0, 0.35, -d.y));
+            vec3 belowHorizon = mix(uHorizonColor, uOceanBounce, smoothstep(0.0, 0.25, -d.y));
+            col = mix(col, belowHorizon, smoothstep(0.0, 0.06, -d.y));
           }
 
           gl_FragColor.rgb = col;

@@ -53,9 +53,6 @@ export function getSharedGLTFLoader() {
   return sharedLoader;
 }
 
-/**
- * Strips Mixamo/Armature prefixes to improve cross-rig bone matching.
- */
 function normalizeBoneKey(name) {
   return String(name || '')
     .replace(/^mixamorig\d*[:_]?/i, '')
@@ -64,9 +61,6 @@ function normalizeBoneKey(name) {
     .trim();
 }
 
-/**
- * Builds a semantic bone map from a skeleton or Object3D hierarchy.
- */
 export function buildSemanticBoneMap(root) {
   const boneMap = {};
   const byName = new Map();
@@ -91,72 +85,149 @@ export function buildSemanticBoneMap(root) {
   return { boneMap, byName, byNormalized, primarySkinnedMesh };
 }
 
-/**
- * Shared golden-hour rim lighting uniforms. Every character material references these same
- * objects, so the scene can retune them at runtime, e.g.
- *   RIM_UNIFORMS.uRimSunDirection.value.copy(sunLight.position).sub(sunLight.target.position).normalize();
- */
 export const RIM_UNIFORMS = {
-  uRimSunDirection: { value: new THREE.Vector3(-0.72, 0.26, -0.64).normalize() }, // world space, towards the sun
-  uRimWarmColor: { value: new THREE.Color('#ff9a45') }, // sunset amber
-  uRimCoolColor: { value: new THREE.Color('#27e0ff') }, // neon cyan
+  uRimSunDirection: { value: new THREE.Vector3(-0.72, 0.26, -0.64).normalize() },
+  uRimWarmColor: { value: new THREE.Color('#ff9a45') },
+  uRimCoolColor: { value: new THREE.Color('#27e0ff') },
   uRimWarmIntensity: { value: 0.95 },
   uRimCoolIntensity: { value: 0.6 },
 };
 
 /**
- * Injects a two-tone Fresnel rim into a MeshPhysicalMaterial. Settings live in userData so the
- * effect can be re-applied after material.clone() (which does not copy onBeforeCompile).
+ * Applies two-tone golden-hour Fresnel rim lighting, plus optional multi-zone Vice City
+ * streetwear PBR shading (denim/linen cloth weave with sheen 0.45, warm SSS-feel skin,
+ * dark hair, and sneakers) onto MeshPhysicalMaterial.
  */
-function applyRimLight(material, { strength = 1.0, power = 3.2 } = {}) {
-  material.userData.viceRim = { strength, power };
+function applyCharacterShaders(material) {
+  const rim = material.userData.viceRim || { strength: 1.0, power: 3.2 };
+  const street = material.userData.viceStreetwear || null;
+
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, RIM_UNIFORMS);
-    shader.uniforms.uRimStrength = { value: strength };
-    shader.uniforms.uRimPower = { value: power };
+    shader.uniforms.uRimStrength = { value: rim.strength };
+    shader.uniforms.uRimPower = { value: rim.power };
+
+    if (street) {
+      shader.uniforms.uViceBindToPivot = { value: street.bindToPivot };
+      shader.uniforms.uViceSkinColor = { value: street.skinColor };
+      shader.uniforms.uViceShirtColor = { value: street.shirtColor };
+      shader.uniforms.uVicePantsColor = { value: street.pantsColor };
+      shader.uniforms.uViceShoeColor = { value: street.shoeColor };
+      shader.uniforms.uViceHairColor = { value: street.hairColor };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform mat4 uViceBindToPivot;
+          varying vec3 vViceBindPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vViceBindPos = ( uViceBindToPivot * vec4( position, 1.0 ) ).xyz;`
+        );
+    }
 
     const anchor = shader.fragmentShader.includes('#include <opaque_fragment>')
       ? '#include <opaque_fragment>'
-      : '#include <output_fragment>'; // three.js < r154
+      : '#include <output_fragment>';
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec3 uRimSunDirection;
-        uniform vec3 uRimWarmColor;
-        uniform vec3 uRimCoolColor;
-        uniform float uRimWarmIntensity;
-        uniform float uRimCoolIntensity;
-        uniform float uRimStrength;
-        uniform float uRimPower;`
-      )
-      .replace(
-        anchor,
-        `{
-          vec3 rimViewDir = normalize( vViewPosition );
-          float rimFresnel = pow( 1.0 - saturate( dot( normal, rimViewDir ) ), uRimPower );
-          vec3 rimWorldNormal = inverseTransformDirection( normal, viewMatrix );
-          float rimSunSide = saturate( dot( rimWorldNormal, uRimSunDirection ) * 0.5 + 0.5 );
-          vec3 rimTint = uRimWarmColor * uRimWarmIntensity * rimSunSide * rimSunSide
-            + uRimCoolColor * uRimCoolIntensity * ( 1.0 - rimSunSide ) * ( 1.0 - rimSunSide );
-          // Suppress rim on ground-facing surfaces; keep a little albedo so it reads as light, not paint
-          float rimSkyMask = smoothstep( -0.85, 0.1, rimWorldNormal.y );
-          vec3 rimAlbedo = mix( vec3( 1.0 ), diffuseColor.rgb, 0.35 );
-          outgoingLight += rimTint * rimAlbedo * ( rimFresnel * rimSkyMask * uRimStrength );
-        }
-        ${anchor}`
-      );
+    let frag = shader.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform vec3 uRimSunDirection;
+      uniform vec3 uRimWarmColor;
+      uniform vec3 uRimCoolColor;
+      uniform float uRimWarmIntensity;
+      uniform float uRimCoolIntensity;
+      uniform float uRimStrength;
+      uniform float uRimPower;
+      ${street ? `
+      varying vec3 vViceBindPos;
+      uniform vec3 uViceSkinColor;
+      uniform vec3 uViceShirtColor;
+      uniform vec3 uVicePantsColor;
+      uniform vec3 uViceShoeColor;
+      uniform vec3 uViceHairColor;` : ''}`
+    );
+
+    if (street) {
+      frag = frag
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          vec3 vp = vViceBindPos;
+          float vZoneRough = 0.78;
+          float vZoneSkin = 0.0;
+          vec3 zoneCol = uViceShirtColor;
+
+          float weave = sin( vp.x * 190.0 + vp.y * 190.0 ) * sin( vp.y * 190.0 - vp.z * 190.0 ) * 0.045;
+
+          if ( vp.y < 0.115 ) {
+            float sole = smoothstep( 0.032, 0.024, vp.y );
+            zoneCol = mix( uViceShoeColor, vec3( 0.92, 0.91, 0.90 ), sole );
+            vZoneRough = 0.44;
+          } else if ( vp.y < 0.87 && abs( vp.x ) < 0.25 ) {
+            float belt = smoothstep( 0.835, 0.845, vp.y ) * smoothstep( 0.875, 0.865, vp.y );
+            zoneCol = mix( uVicePantsColor + weave * 0.8, vec3( 0.09, 0.07, 0.06 ), belt );
+            vZoneRough = mix( 0.88, 0.38, belt );
+          } else if ( abs( vp.x ) > 0.31 && vp.y > 0.45 && vp.y < 1.56 ) {
+            zoneCol = uViceSkinColor;
+            vZoneRough = 0.48;
+            vZoneSkin = 1.0;
+          } else if ( vp.y < 1.44 ) {
+            float vNeck = step( 1.29, vp.y ) * smoothstep( 0.10, 0.04, abs( vp.x ) ) * step( 0.01, vp.z );
+            zoneCol = mix( uViceShirtColor + weave, uViceSkinColor, vNeck );
+            vZoneRough = mix( 0.78, 0.48, vZoneSkin = vNeck );
+          } else {
+            float hairMask = smoothstep( 1.63, 1.67, vp.y ) + smoothstep( 1.54, 1.60, vp.y ) * smoothstep( 0.02, -0.04, vp.z );
+            hairMask = clamp( hairMask, 0.0, 1.0 );
+            zoneCol = mix( uViceSkinColor, uViceHairColor, hairMask );
+            vZoneRough = mix( 0.48, 0.56, hairMask );
+            vZoneSkin = 1.0 - hairMask;
+          }
+          diffuseColor.rgb = zoneCol;`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          roughnessFactor = vZoneRough;`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+          metalnessFactor = 0.0;`
+        );
+    }
+
+    frag = frag.replace(
+      anchor,
+      `{
+        vec3 rimViewDir = normalize( vViewPosition );
+        float rimFresnel = pow( 1.0 - saturate( dot( normal, rimViewDir ) ), uRimPower );
+        vec3 rimWorldNormal = inverseTransformDirection( normal, viewMatrix );
+        float rimSunSide = saturate( dot( rimWorldNormal, uRimSunDirection ) * 0.5 + 0.5 );
+        vec3 rimTint = uRimWarmColor * uRimWarmIntensity * rimSunSide * rimSunSide
+          + uRimCoolColor * uRimCoolIntensity * ( 1.0 - rimSunSide ) * ( 1.0 - rimSunSide );
+        float rimSkyMask = smoothstep( -0.85, 0.1, rimWorldNormal.y );
+        vec3 rimAlbedo = mix( vec3( 1.0 ), diffuseColor.rgb, 0.35 );
+        outgoingLight += rimTint * rimAlbedo * ( rimFresnel * rimSkyMask * uRimStrength );
+        ${street ? `
+        float sssWrap = saturate( dot( rimWorldNormal, uRimSunDirection ) * 0.5 + 0.5 );
+        outgoingLight += diffuseColor.rgb * vec3( 0.32, 0.12, 0.07 ) * ( sssWrap * vZoneSkin * 0.45 );` : ''}
+      }
+      ${anchor}`
+    );
+
+    shader.fragmentShader = frag;
   };
-  material.customProgramCacheKey = () => 'vice-rim-v1';
+
+  material.customProgramCacheKey = () => (street ? 'vice-streetwear-v1' : 'vice-rim-v1');
   material.needsUpdate = true;
   return material;
 }
 
-/**
- * Classifies a material by name tokens. Single-atlas characters (skin and clothing in one
- * material) fall through to 'mixed'.
- */
 function classifySurface(materialName = '', meshName = '') {
   const rules = [
     ['joint', /^joints?$/],
@@ -178,16 +249,12 @@ function classifySurface(materialName = '', meshName = '') {
   return 'mixed';
 }
 
-/**
- * Upgrades a standard GLB material into a physically rich MeshPhysicalMaterial,
- * preserving all embedded PBR textures and alpha properties.
- */
 function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = null, meshName = '' } = {}) {
   if (!srcMat) return srcMat;
 
   let phys;
   if (srcMat.isMeshPhysicalMaterial) {
-    phys = srcMat.clone(); // keeps KHR extension maps authored in the GLB
+    phys = srcMat.clone();
   } else {
     phys = new THREE.MeshPhysicalMaterial({
       name: srcMat.name,
@@ -198,7 +265,7 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
       roughnessMap: srcMat.roughnessMap || null,
       roughness: srcMat.roughness !== undefined ? srcMat.roughness : 0.62,
       metalnessMap: srcMat.metalnessMap || null,
-      metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.08,
+      metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.04,
       emissive: srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
       emissiveMap: srcMat.emissiveMap || null,
       emissiveIntensity: srcMat.emissiveIntensity ?? 1.0,
@@ -227,52 +294,138 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
     phys.envMapIntensity = 1.8;
     rim.strength = 0.25;
   } else if (surface === 'joint') {
-    phys.roughness = 0.42;
-    phys.metalness = 0.62;
-    phys.clearcoat = 0.3;
-    rim.strength = 0.8;
+    phys.roughness = 0.65;
+    phys.metalness = 0.02;
+    phys.sheen = 0.35;
+    rim.strength = 0.7;
   } else if (surface === 'skin') {
-    phys.roughness = 0.5;
-    phys.roughnessMap = null; // the map would multiply the 0.50 target down
+    phys.roughness = 0.48;
+    phys.roughnessMap = null;
     phys.metalness = 0.0;
     phys.metalnessMap = null;
-    phys.sheen = 0.0;
-    phys.clearcoat = 0.08;
-    phys.clearcoatRoughness = 0.5;
+    phys.sheen = 0.22;
+    phys.sheenColor = new THREE.Color('#ff8e66');
+    phys.clearcoat = 0.06;
+    phys.clearcoatRoughness = 0.52;
     rim.strength = 0.85;
     rim.power = 3.0;
   } else if (surface === 'hair') {
-    phys.roughness = 0.45;
-    phys.metalness = Math.min(phys.metalness, 0.08);
-    phys.sheen = 0.2;
+    phys.roughness = 0.48;
+    phys.metalness = Math.min(phys.metalness, 0.04);
+    phys.sheen = 0.26;
     phys.sheenRoughness = 0.45;
     phys.sheenColor = new THREE.Color(0xffc49a);
     rim.strength = 1.25;
     rim.power = 2.6;
   } else if (surface === 'fabric' || surface === 'mixed') {
-    // 'mixed' atlases carry skin and cloth together: 0.50 base roughness serves both
-    if (!phys.roughnessMap) phys.roughness = surface === 'fabric' ? 0.72 : 0.5;
-    if (!phys.metalnessMap) phys.metalness = Math.min(phys.metalness, 0.08);
-    phys.sheen = 0.38;
-    phys.sheenRoughness = 0.62;
-    phys.sheenColor = new THREE.Color(0xffd2c4);
-    phys.clearcoat = 0.1;
-    phys.clearcoatRoughness = 0.55;
+    if (!phys.roughnessMap) phys.roughness = surface === 'fabric' ? 0.82 : 0.62;
+    phys.metalness = 0.0;
+    phys.metalnessMap = null;
+    phys.sheen = 0.45;
+    phys.sheenRoughness = 0.64;
+    phys.sheenColor = new THREE.Color(0xffd6c9);
+    phys.clearcoat = 0.0;
   }
 
   if (colorTint) {
     phys.color.copy(colorTint);
   }
 
-  if (isCharacter) applyRimLight(phys, rim);
+  phys.userData.viceRim = rim;
+  if (isCharacter) applyCharacterShaders(phys);
 
   phys.needsUpdate = true;
   return phys;
 }
 
 /**
- * Classifies embedded AnimationClips by semantic name (`idle`, `walk`, `run`, etc.).
+ * Applies multi-zone Vice City streetwear PBR styling onto human donor rigs (e.g. Xbot)
+ * and attaches sleek Vice Wayfarer sunglasses to Marcus's head bone.
  */
+function applyViceStreetwear(rig, style) {
+  const presets = {
+    marcus_vice: {
+      skinColor: new THREE.Color('#c88860'),
+      shirtColor: new THREE.Color('#208c99'),
+      pantsColor: new THREE.Color('#1f2636'),
+      shoeColor: new THREE.Color('#e6dfd8'),
+      hairColor: new THREE.Color('#171210'),
+    },
+    pedestrian_vice: {
+      skinColor: new THREE.Color('#d29a72'),
+      shirtColor: new THREE.Color('#e86b8b'),
+      pantsColor: new THREE.Color('#2e3342'),
+      shoeColor: new THREE.Color('#ded8d0'),
+      hairColor: new THREE.Color('#231814'),
+    },
+  };
+
+  const palette = presets[style];
+  if (!palette) return;
+
+  rig.pivot.updateMatrixWorld(true);
+  const invPivot = new THREE.Matrix4().copy(rig.pivot.matrixWorld).invert();
+
+  rig.model.traverse((obj) => {
+    if (!(obj.isMesh || obj.isSkinnedMesh)) return;
+    const bindToPivot = new THREE.Matrix4().multiplyMatrices(invPivot, obj.matrixWorld);
+
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const nextMats = mats.map((m) => {
+      const mat = m.clone();
+      mat.roughness = 0.78;
+      mat.metalness = 0.0;
+      mat.sheen = 0.45;
+      mat.sheenRoughness = 0.65;
+      mat.sheenColor = new THREE.Color('#ffd6c9');
+      mat.userData.viceRim = { strength: 0.85, power: 3.1 };
+      mat.userData.viceStreetwear = {
+        bindToPivot,
+        skinColor: palette.skinColor.clone(),
+        shirtColor: palette.shirtColor.clone(),
+        pantsColor: palette.pantsColor.clone(),
+        shoeColor: palette.shoeColor.clone(),
+        hairColor: palette.hairColor.clone(),
+      };
+      applyCharacterShaders(mat);
+      return mat;
+    });
+    obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
+  });
+
+  if (style === 'marcus_vice' && rig.boneMap.head) {
+    const headBone = rig.boneMap.head;
+    const scaleInv = 1 / Math.max(0.01, rig.scale);
+    headBone.updateWorldMatrix(true, false);
+    const headWorldQ = new THREE.Quaternion();
+    headBone.getWorldQuaternion(headWorldQ);
+    const invHeadWorldQ = headWorldQ.clone().invert();
+
+    const shades = new THREE.Group();
+    shades.name = 'MarcusSunglasses';
+    shades.quaternion.copy(invHeadWorldQ);
+
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.25, metalness: 0.65 });
+    const lensMat = new THREE.MeshPhysicalMaterial({
+      color: '#0d0f18',
+      roughness: 0.05,
+      metalness: 0.35,
+      clearcoat: 1.0,
+      envMapIntensity: 2.0,
+    });
+
+    const lensGeo = new THREE.BoxGeometry(0.058 * scaleInv, 0.032 * scaleInv, 0.012 * scaleInv);
+    const leftLens = new THREE.Mesh(lensGeo, lensMat);
+    leftLens.position.set(0.036 * scaleInv, 0.035 * scaleInv, 0.105 * scaleInv);
+    const rightLens = new THREE.Mesh(lensGeo, lensMat);
+    rightLens.position.set(-0.036 * scaleInv, 0.035 * scaleInv, 0.105 * scaleInv);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.145 * scaleInv, 0.01 * scaleInv, 0.014 * scaleInv), frameMat);
+    bridge.position.set(0, 0.044 * scaleInv, 0.104 * scaleInv);
+    shades.add(leftLens, rightLens, bridge);
+    headBone.add(shades);
+  }
+}
+
 function classifyClips(clips = []) {
   const mapped = {};
   for (const clip of clips) {
@@ -286,9 +439,10 @@ function classifyClips(clips = []) {
   return mapped;
 }
 
-/**
- * Locks horizontal root drift on hips position tracks so velocity controllers drive movement cleanly.
- */
+function baseYFrom(track) {
+  return track.values[1] ?? 0;
+}
+
 function lockHorizontalRootMotion(clip, hipBoneName) {
   if (!clip) return clip;
   const hipPattern = hipBoneName
@@ -299,27 +453,21 @@ function lockHorizontalRootMotion(clip, hipBoneName) {
     if (hipPattern.test(track.name) && track.values.length >= 3) {
       const baseX = track.values[0];
       const baseZ = track.values[2];
-      // Preserve vertical bobbing (Y or Z depending on bone axis by clamping only the largest forward drift)
-      // Mixamo/Xbot keeps Y up, Michelle has Z-up under armature parent; compute axis variance safely.
-      let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
       let minZ = Infinity, maxZ = -Infinity;
       for (let i = 0; i < track.values.length; i += 3) {
-        const vx = track.values[i], vy = track.values[i + 1], vz = track.values[i + 2];
-        if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+        const vy = track.values[i + 1], vz = track.values[i + 2];
         if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
         if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
       }
       const rangeY = maxY - minY;
       const rangeZ = maxZ - minZ;
       if (rangeZ > rangeY * 1.5 && Math.abs(baseZ) < Math.abs(baseYFrom(track)) * 0.5) {
-        // Y is vertical bobbing axis; lock X and Z
         for (let i = 0; i < track.values.length; i += 3) {
           track.values[i] = baseX;
           track.values[i + 2] = baseZ;
         }
       } else if (rangeY > rangeZ * 1.5 && Math.abs(baseZ) > Math.abs(baseYFrom(track)) * 2.0) {
-        // Z is vertical bobbing axis (e.g. rotated Mixamo armature); lock X and Y
         const baseY = track.values[1];
         for (let i = 0; i < track.values.length; i += 3) {
           track.values[i] = baseX;
@@ -336,13 +484,6 @@ function lockHorizontalRootMotion(clip, hipBoneName) {
   return clip;
 }
 
-function baseYFrom(track) {
-  return track.values[1] ?? 0;
-}
-
-/**
- * Normalizes a character wrapper group so feet rest at y = 0 and total height = targetHeight.
- */
 function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawOffset = 0) {
   const pivot = new THREE.Group();
   const offsetGroup = new THREE.Group();
@@ -375,24 +516,15 @@ function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawO
   return { pivot, scale, rawHeight: size.y };
 }
 
-/**
- * Retargets missing locomotion clips from a donor rig onto a target rig.
- * Uses world-space rest-pose delta retargeting via an AnimationMixer on the FULL donor hierarchy
- * (so sibling-hierarchy GLBs like Xbot/Michelle always animate cleanly), producing native
- * `<boneName>.quaternion` / `<hipName>.position` tracks that bind to any AnimationMixer(pivot).
- * Falls back to SkeletonUtils.retargetClip (with `.bones[name]` track normalization) if needed.
- */
 export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle', 'walk', 'run']) {
   const retargeted = {};
   const targetSkinned = targetRig.primarySkinnedMesh;
   const donorSkinned = donorRig.primarySkinnedMesh;
 
   if (!targetSkinned?.skeleton || !donorSkinned?.skeleton) {
-    console.warn(`[AutoRigLoader] Cannot retarget clips to "${targetRig.name}": missing Skeleton.`);
     return retargeted;
   }
 
-  // Build ordered targetBone -> donorBone pairs using exact/normalized/semantic matching
   const donorClone = SkeletonUtils.clone(donorRig.model);
   const targetClone = SkeletonUtils.clone(targetRig.model);
 
@@ -410,7 +542,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
     if (n.isBone) targetBones.push(n);
   });
 
-  // Sort target bones parent-before-child so world matrices propagate accurately during baking
   const boneDepth = (b) => {
     let d = 0;
     let cur = b.parent;
@@ -419,7 +550,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
   };
   targetBones.sort((a, b) => boneDepth(a) - boneDepth(b));
 
-  // Pair each target bone with its corresponding donor bone
   const pairs = [];
   const namesMap = {};
   for (const tBone of targetBones) {
@@ -440,12 +570,9 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
   }
 
   if (pairs.length < 10) {
-    console.warn(`[AutoRigLoader] Low bone overlap (${pairs.length}) retargeting ${donorRig.name} -> ${targetRig.name}.`);
     return retargeted;
   }
 
-  // Keep native GLB hierarchy intact (already in exact authored T-pose with local T/R/S)
-  // and update world matrices FIRST before sampling rest poses!
   const dWrap = new THREE.Group();
   dWrap.rotation.y = donorRig.facingYawOffset;
   dWrap.add(donorClone);
@@ -461,12 +588,10 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
   const dWorkSkinned = findSkinned(donorClone);
   const tWorkSkinned = findSkinned(targetClone);
 
-  // IMPORTANT: Update world matrices so parent transforms (like Michelle's Character X:+90° scale:0.01)
-  // are exact! Do NOT call skeleton.pose() on fresh GLB clones because it overwrites local scales/quats.
   dWrap.updateMatrixWorld(true);
   tWrap.updateMatrixWorld(true);
 
-  const restDeltaQ = new Map(); // delta = donorRestWorldQ^-1 * targetRestWorldQ
+  const restDeltaQ = new Map();
   const tmpDonorQ = new THREE.Quaternion();
   const tmpTargetQ = new THREE.Quaternion();
   const tmpParentQ = new THREE.Quaternion();
@@ -479,7 +604,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
     restDeltaQ.set(tBone.name, tmpDonorQ.clone().invert().multiply(tmpTargetQ));
   }
 
-  // Detect hip vertical bobbing axis & height scaling ratio in upright world space
   const targetHipName = targetRig.boneMap.hips?.name;
   const donorHipName = donorRig.boneMap.hips?.name;
   const tHipNode = targetHipName ? pairs.find((p) => p.tBone.name === targetHipName)?.tBone : null;
@@ -490,7 +614,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
   if (tHipNode?.parent) tHipParentWorldInv.copy(tHipNode.parent.matrixWorld).invert();
   const hipScale = dHipRestWorldPos.y > 0.01 ? tHipRestWorldPos.y / dHipRestWorldPos.y : 1;
 
-  // Use a FULL AnimationMixer on dWrap (so sibling bone tracks animate correctly!)
   const donorMixer = new THREE.AnimationMixer(dWrap);
   const fps = 30;
 
@@ -526,8 +649,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
         donorMixer.setTime(f === frameCount - 1 ? Math.max(0, duration - 1e-4) : times[f]);
         dWrap.updateMatrixWorld(true);
 
-        // Compute target local quaternions in strict parent-before-child order
-        // Using fresh world matrices from parent ensures zero cumulative error across Z-up/Y-up armatures
         for (const { tBone, dBone } of pairs) {
           dBone.getWorldQuaternion(tmpDonorQ);
           tmpNewWorldQ.copy(tmpDonorQ).multiply(restDeltaQ.get(tBone.name));
@@ -556,7 +677,6 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
           buf[off + 3] = tmpLocalQ.w;
         }
 
-        // Preserve vertical hip bobbing in target local space, locking horizontal drift
         if (hipPosBuf && tHipNode && dHipNode) {
           dHipNode.getWorldPosition(dHipPos);
           const bobY = (dHipPos.y - dHipRestWorldPos.y) * hipScale;
@@ -588,11 +708,7 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
       const clip = new THREE.AnimationClip(state, duration, tracks);
       retargeted[state] = clip;
       targetRig.clips[state] = clip;
-      console.info(
-        `[AutoRigLoader] Retargeted "${state}" (${donorRig.name} -> ${targetRig.name}): ${tracks.length} native tracks, ${frameCount} frames.`
-      );
-    } catch (err) {
-      console.warn(`[AutoRigLoader] Direct retarget "${state}" failed, trying SkeletonUtils.retargetClip fallback:`, err);
+    } catch {
       try {
         const fbClip = SkeletonUtils.retargetClip(tWorkSkinned, dWorkSkinned, sourceClip, {
           hip: donorHipName || 'mixamorig:Hips',
@@ -602,15 +718,14 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
           preserveBonePositions: true,
           fps: 30,
         });
-        // Convert `.bones[boneName].prop` -> `boneName.prop` so AnimationMixer(pivot) binds cleanly
         for (const tr of fbClip.tracks) {
           tr.name = tr.name.replace(/^\.bones\[([^\]]+)\]\./, '$1.');
         }
         fbClip.name = state;
         retargeted[state] = fbClip;
         targetRig.clips[state] = fbClip;
-      } catch (fbErr) {
-        console.warn(`[AutoRigLoader] Fallback retarget "${state}" failed for ${targetRig.name}:`, fbErr);
+      } catch {
+        // Ignore if donor bone set differs substantially
       }
     }
   }
@@ -621,13 +736,15 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
 }
 
 /**
- * Loads a character GLB, normalizes height to 1.78m, upgrades materials to PBR MeshPhysicalMaterial,
- * builds semantic bone & clip maps, and returns a rig descriptor ready for animation or cloning.
+ * Loads a character GLB, normalizes height to 1.78m, applies realistic modern streetwear PBR
+ * materials (matte denim/cotton with sheen 0.45, warm skin, dark hair, sneakers),
+ * and builds semantic bone & clip maps.
  */
 export async function loadCharacterRig(url, {
   name = url,
   targetHeight = TARGET_HEIGHT,
   facingYawOffset = 0,
+  style = 'default',
   onProgress = null,
 } = {}) {
   const loader = getSharedGLTFLoader();
@@ -637,7 +754,7 @@ export async function loadCharacterRig(url, {
 
   const model = gltf.scene;
   const skinnedMeshes = [];
-  const upgraded = new Map(); // share one upgraded material per source material + surface
+  const upgraded = new Map();
 
   const upgrade = (mat, meshName) => {
     if (!mat) return mat;
@@ -664,15 +781,10 @@ export async function loadCharacterRig(url, {
     }
   });
 
-  if (skinnedMeshes.length === 0) {
-    console.warn(`[AutoRigLoader] Asset "${name}" contains no SkinnedMesh.`);
-  }
-
   const { pivot, scale, rawHeight } = normalizeCharacterGroup(model, targetHeight, facingYawOffset);
   const { boneMap, byName, byNormalized, primarySkinnedMesh } = buildSemanticBoneMap(model);
   const clips = classifyClips(gltf.animations || []);
 
-  // Clone clips gently and strip horizontal root drift so movement matches velocity cleanly
   for (const [state, clip] of Object.entries(clips)) {
     const cloned = clip.clone();
     cloned.name = state;
@@ -682,7 +794,7 @@ export async function loadCharacterRig(url, {
     clips[state] = cloned;
   }
 
-  return {
+  const rig = {
     name,
     url,
     gltf,
@@ -700,11 +812,14 @@ export async function loadCharacterRig(url, {
     rawClips: gltf.animations || [],
     hasSkeleton: skinnedMeshes.length > 0 && Boolean(primarySkinnedMesh?.skeleton),
   };
+
+  if (style === 'marcus_vice' || style === 'pedestrian_vice') {
+    applyViceStreetwear(rig, style);
+  }
+
+  return rig;
 }
 
-/**
- * Loads the drivable vehicle GLB (with DRACOLoader automatically enabled).
- */
 export async function loadVehicleGLB(url, { onProgress = null } = {}) {
   const loader = getSharedGLTFLoader();
   return new Promise((resolve, reject) => {
@@ -712,9 +827,6 @@ export async function loadVehicleGLB(url, { onProgress = null } = {}) {
   });
 }
 
-/**
- * Clones a loaded character rig using SkeletonUtils.clone() with independent animation state.
- */
 export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null } = {}) {
   const clonedModel = SkeletonUtils.clone(baseRig.model);
   const clonedMaterials = [];
@@ -726,13 +838,28 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
       if (obj.isSkinnedMesh) {
         obj.frustumCulled = false;
       }
-      if (colorTint && obj.material && !Array.isArray(obj.material)) {
-        const shouldTint = !tintFilter || tintFilter(obj.material.name || '', obj.name || '');
-        if (shouldTint) {
+      if (obj.material && !Array.isArray(obj.material)) {
+        const hasStreetShader = Boolean(obj.material.userData?.viceStreetwear);
+        const shouldTint = colorTint && (!tintFilter || tintFilter(obj.material.name || '', obj.name || ''));
+        if (shouldTint || hasStreetShader || obj.material.userData?.viceRim) {
           const matCopy = obj.material.clone();
-          matCopy.color.multiply(colorTint);
-          // clone() drops onBeforeCompile, so the rim light has to be re-attached
-          if (matCopy.userData.viceRim) applyRimLight(matCopy, matCopy.userData.viceRim);
+          if (obj.material.userData?.viceRim) {
+            matCopy.userData.viceRim = { ...obj.material.userData.viceRim };
+          }
+          if (hasStreetShader) {
+            const srcStreet = obj.material.userData.viceStreetwear;
+            matCopy.userData.viceStreetwear = {
+              bindToPivot: srcStreet.bindToPivot,
+              skinColor: srcStreet.skinColor.clone(),
+              shirtColor: shouldTint ? srcStreet.shirtColor.clone().lerp(colorTint, 0.72) : srcStreet.shirtColor.clone(),
+              pantsColor: srcStreet.pantsColor.clone(),
+              shoeColor: srcStreet.shoeColor.clone(),
+              hairColor: srcStreet.hairColor.clone(),
+            };
+          } else if (shouldTint) {
+            matCopy.color.multiply(colorTint);
+          }
+          applyCharacterShaders(matCopy);
           obj.material = matCopy;
           clonedMaterials.push(matCopy);
         }
@@ -747,7 +874,6 @@ export function cloneCharacterRig(baseRig, { colorTint = null, tintFilter = null
   offsetGroup.add(clonedModel);
   pivot.add(offsetGroup);
 
-  // Align feet to y = 0 using the original normalized offset
   const srcOffset = baseRig.pivot.children[0];
   if (srcOffset) {
     offsetGroup.position.copy(srcOffset.position);
@@ -784,7 +910,6 @@ export class CharacterAnimator {
       this.actions[state] = action;
     }
 
-    // Start in idle if available, otherwise fall back to first available clip
     const startState = this.actions.idle
       ? 'idle'
       : Object.keys(this.actions)[0] || null;

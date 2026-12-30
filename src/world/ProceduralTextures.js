@@ -15,9 +15,9 @@ function mulberry32(seed) {
 }
 
 /**
- * Tileable value noise helper for natural asphalt puddles, plaster, and sand ripples.
+ * Tileable multi-octave value noise helper for asphalt depressions, stucco, and sand ripples.
  */
-function createTileNoise(gridSize, seed) {
+function createTileNoise(gridSize, seed, octaves = 3) {
   const rand = mulberry32(seed);
   const grid = new Float32Array(gridSize * gridSize);
   for (let i = 0; i < grid.length; i++) grid[i] = rand();
@@ -43,11 +43,17 @@ function createTileNoise(gridSize, seed) {
   };
 
   return (u, v) => {
-    return (
-      sample(u * gridSize, v * gridSize) * 0.55 +
-      sample(u * gridSize * 2, v * gridSize * 2) * 0.28 +
-      sample(u * gridSize * 4, v * gridSize * 4) * 0.17
-    );
+    let val = 0;
+    let amp = 0.55;
+    let freq = gridSize;
+    let norm = 0;
+    for (let o = 0; o < octaves; o++) {
+      val += sample(u * freq, v * freq) * amp;
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2;
+    }
+    return val / norm;
   };
 }
 
@@ -72,7 +78,7 @@ function setupTexture(canvas, { isColor = false, repeatX = 1, repeatY = 1, aniso
 }
 
 /**
- * Generates high-detail normal map CanvasTexture from a grayscale height array (0..1).
+ * Generates high-detail normal map CanvasTexture from a grayscale height array.
  */
 function heightToNormalTexture(heightData, size, strength = 2.5, repeatX = 1, repeatY = 1) {
   const canvas = makeCanvas(size, size);
@@ -93,7 +99,6 @@ function heightToNormalTexture(heightData, size, strength = 2.5, repeatX = 1, re
       const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
       const idx = (y * size + x) * 4;
       out[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
-      // +dy: CanvasTexture uses flipY, so canvas rows run opposite to texture V.
       out[idx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
       out[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
       out[idx + 3] = 255;
@@ -110,7 +115,7 @@ function smoothstep(edge0, edge1, x) {
 }
 
 /**
- * Tileable height field of expanding rain-drop rings, used inside puddles.
+ * Tileable height field of subtle expanding rain-drop rings inside road puddles.
  */
 function createRainRipples(size, count, seed) {
   const rand = mulberry32(seed);
@@ -119,15 +124,15 @@ function createRainRipples(size, count, seed) {
   for (let i = 0; i < count; i++) {
     const cx = Math.floor(rand() * size);
     const cy = Math.floor(rand() * size);
-    const radius = 8 + rand() * 24;
-    const amp = 0.008 + rand() * 0.01;
-    const reach = Math.ceil(radius + 8);
+    const radius = 6 + rand() * 18;
+    const amp = 0.005 + rand() * 0.007;
+    const reach = Math.ceil(radius + 6);
 
     for (let dy = -reach; dy <= reach; dy++) {
       for (let dx = -reach; dx <= reach; dx++) {
         const off = Math.sqrt(dx * dx + dy * dy) - radius;
-        if (Math.abs(off) > 8) continue;
-        const wave = Math.cos((off / 8) * Math.PI * 2) * (1 - Math.abs(off) / 8);
+        if (Math.abs(off) > 6) continue;
+        const wave = Math.cos((off / 6) * Math.PI * 2) * (1 - Math.abs(off) / 6);
         const x = (cx + dx + size) % size;
         const y = (cy + dy + size) % size;
         field[y * size + x] += wave * amp;
@@ -138,9 +143,11 @@ function createRainRipples(size, count, seed) {
 }
 
 /**
- * Multi-layered wet Miami asphalt PBR texture set with lane markings, mirror
- * puddles with rain ripples, tire wear and aggregate micro-grain.
- * Use with material.roughness = 1 so the map values are applied unscaled.
+ * Hyper-realistic wet Miami asphalt PBR texture set:
+ * - High-frequency crushed-stone aggregate & micro-grain normal map
+ * - Natural road depressions (wheel ruts + gutter troughs) where water physically settles
+ * - Double-yellow centerlines & dashed lane lines with thermoplastic thickness & tire wear
+ * Use with material.roughness = 1.0 so roughnessMap drives dry aggregate (0.91) vs mirror water (0.03).
  */
 export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const size = 1024;
@@ -153,18 +160,18 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const rImg = rCtx.createImageData(size, size);
   const heights = new Float32Array(size * size);
 
-  const puddleNoise = createTileNoise(6, 101);
-  const grimeNoise = createTileNoise(16, 202);
-  const stoneNoise = createTileNoise(96, 252);
-  const ripples = createRainRipples(size, 320, 272);
+  const depressionNoise = createTileNoise(5, 101, 4);
+  const microBreakup = createTileNoise(24, 151, 3);
+  const grimeNoise = createTileNoise(14, 202, 3);
+  const aggregateNoise = createTileNoise(128, 252, 2);
+  const ripples = createRainRipples(size, 260, 272);
   const rand = mulberry32(303);
 
-  const DRY_ROUGH = 0.9;
-  const PAINT_ROUGH = 0.6;
+  const DRY_ROUGH = 0.91;
+  const PAINT_ROUGH = 0.62;
   const PUDDLE_ROUGH = 0.03;
-  const WATER_LEVEL = 0.62;
+  const WATER_TABLE = 0.48;
 
-  // [centre U, width in px, dashed]; matches the painted markings below
   const markings = [
     [0.491, 9, false], [0.509, 9, false],
     [0.285, 8, true], [0.715, 8, true],
@@ -179,49 +186,72 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const puddleVal = puddleNoise(u, v);
+      const macroDep = depressionNoise(u, v);
+      const breakup = microBreakup(u, v);
       const grimeVal = grimeNoise(u, v);
-      const stone = stoneNoise(u, v) - 0.5;
-      const grain = (rand() - 0.5) * 0.14;
+      const stone = aggregateNoise(u, v) - 0.5;
+      const fineChip = (rand() - 0.5) * 0.22;
 
-      // Subtle tire-wear bands along the 4 lanes
-      const laneCenter =
-        Math.exp(-Math.pow((u - 0.17) / 0.06, 2)) +
-        Math.exp(-Math.pow((u - 0.37) / 0.06, 2)) +
-        Math.exp(-Math.pow((u - 0.63) / 0.06, 2)) +
-        Math.exp(-Math.pow((u - 0.83) / 0.06, 2));
+      const rut =
+        Math.exp(-Math.pow((u - 0.17) / 0.048, 2)) +
+        Math.exp(-Math.pow((u - 0.37) / 0.048, 2)) +
+        Math.exp(-Math.pow((u - 0.63) / 0.048, 2)) +
+        Math.exp(-Math.pow((u - 0.83) / 0.048, 2));
 
-      // Crisp puddle outline, broken up by the aggregate, plus gutter pooling
-      const shoulder = Math.pow(Math.abs(u - 0.5) * 2, 4);
-      const wetness = puddleVal + shoulder * 0.07 + laneCenter * 0.015 + stone * 0.035;
-      const puddle = smoothstep(0.575, 0.615, wetness);
-      const damp = smoothstep(0.51, 0.59, wetness);
+      const gutterSlope = Math.pow(Math.abs(u - 0.5) * 2, 3.2) * 0.09;
 
-      // Asphalt base colour, darker where damp and darkest under water
-      let base = 48 + grimeVal * 20 + grain * 30 + stone * 40;
-      base -= laneCenter * 7;
-      base *= 1 - damp * 0.2 - puddle * 0.28;
-      base = Math.max(14, Math.min(96, base));
+      const macroElevation =
+        0.54 -
+        macroDep * 0.18 -
+        rut * 0.045 -
+        gutterSlope +
+        (breakup - 0.5) * 0.055 +
+        stone * 0.032;
 
-      const r = Math.round(base * 0.98);
-      const g = Math.round(base * 0.99);
-      const b = Math.round(base * 1.04);
+      const depth = WATER_TABLE - macroElevation;
+      const puddle = smoothstep(-0.008, 0.016, depth);
+      const dampHalo = smoothstep(-0.055, 0.005, depth);
 
-      // Dry stays at 0.90; only real water turns mirror-smooth
-      const dryRough = isPainted(x, y) ? PAINT_ROUGH : DRY_ROUGH;
-      const rough = dryRough * (1 - puddle) + PUDDLE_ROUGH * puddle;
+      const painted = isPainted(x, y);
+      const paintWear = painted ? smoothstep(0.18, 0.42, stone + 0.5) : 0;
+
+      let base = 46 + grimeVal * 18 + stone * 46 + fineChip * 26;
+      base -= rut * 7.5;
+      base *= 1 - dampHalo * 0.22 - puddle * 0.26;
+      base = Math.max(14, Math.min(102, base));
+
+      let r = base * 0.97;
+      let g = base * 0.99;
+      let b = base * 1.04;
+
+      if (painted) {
+        const isYellow = Math.abs(u - 0.5) < 0.04;
+        const pr = isYellow ? 236 : 226;
+        const pg = isYellow ? 178 : 228;
+        const pb = isYellow ? 46 : 232;
+        const w = paintWear * (1 - puddle * 0.35);
+        r = r * (1 - w) + pr * w;
+        g = g * (1 - w) + pg * w;
+        b = b * (1 - w) + pb * w;
+      }
+
+      const dryRough = painted ? PAINT_ROUGH + (1 - paintWear) * 0.22 : DRY_ROUGH + stone * 0.06;
+      const rough = Math.max(0.02, Math.min(0.98, dryRough * (1 - puddle) + PUDDLE_ROUGH * puddle));
       const rByte = Math.round(rough * 255);
 
-      // Water fills the pores to a flat level, leaving only the rain ripples
       const idx1 = y * size + x;
-      const dryHeight = WATER_LEVEL + stone * 0.5 + grain * 0.6 + (grimeVal - 0.5) * 0.2;
-      const waterHeight = WATER_LEVEL + ripples[idx1];
+      const dryHeight =
+        macroElevation +
+        stone * 0.28 +
+        fineChip * 0.12 +
+        (painted ? paintWear * 0.035 : 0);
+      const waterHeight = WATER_TABLE + ripples[idx1];
       heights[idx1] = dryHeight * (1 - puddle) + waterHeight * puddle;
 
       const idx = idx1 * 4;
-      aImg.data[idx] = r;
-      aImg.data[idx + 1] = g;
-      aImg.data[idx + 2] = b;
+      aImg.data[idx] = Math.round(Math.max(0, Math.min(255, r)));
+      aImg.data[idx + 1] = Math.round(Math.max(0, Math.min(255, g)));
+      aImg.data[idx + 2] = Math.round(Math.max(0, Math.min(255, b)));
       aImg.data[idx + 3] = 255;
 
       rImg.data[idx] = rByte;
@@ -234,55 +264,176 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   aCtx.putImageData(aImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
 
-  // Subtle crack / tar seams
-  aCtx.strokeStyle = 'rgba(15, 16, 18, 0.35)';
+  aCtx.strokeStyle = 'rgba(12, 13, 16, 0.42)';
   aCtx.lineWidth = 2;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     let cx = rand() * size;
     let cy = rand() * size;
     aCtx.beginPath();
     aCtx.moveTo(cx, cy);
-    for (let s = 0; s < 10; s++) {
-      cx += (rand() - 0.5) * 70;
-      cy += rand() * 80;
+    for (let s = 0; s < 12; s++) {
+      cx += (rand() - 0.5) * 65;
+      cy += rand() * 75;
       aCtx.lineTo(cx, cy);
     }
     aCtx.stroke();
   }
 
-  // Painted road lane markings directly on the 19m road UV (U: 0..1 across width)
-  const paintLine = (uCenter, widthPx, color, dashed = false) => {
-    const x = uCenter * size;
-    aCtx.fillStyle = color;
-    if (!dashed) {
-      aCtx.fillRect(x - widthPx / 2, 0, widthPx, size);
-    } else {
-      const dashLen = 180;
-      const gap = 332;
-      for (let y = 30; y < size; y += dashLen + gap) {
-        aCtx.fillRect(x - widthPx / 2, y, widthPx, dashLen);
-      }
-    }
-  };
-
-  // Double amber-yellow center dividers
-  paintLine(0.491, 9, 'rgba(242, 184, 52, 0.92)');
-  paintLine(0.509, 9, 'rgba(242, 184, 52, 0.92)');
-
-  // Dashed white lane dividers separating the 4 lanes
-  paintLine(0.285, 8, 'rgba(235, 236, 240, 0.85)', true);
-  paintLine(0.715, 8, 'rgba(235, 236, 240, 0.85)', true);
-
-  // Solid edge lines near curbs
-  paintLine(0.08, 9, 'rgba(225, 228, 232, 0.78)');
-  paintLine(0.92, 9, 'rgba(225, 228, 232, 0.78)');
-
-  const map = setupTexture(albedoC, { isColor: true, repeatX: 1, repeatY: 12, anisotropy: maxAnisotropy });
-  const roughnessMap = setupTexture(roughC, { isColor: false, repeatX: 1, repeatY: 12, anisotropy: maxAnisotropy });
-  const normalMap = heightToNormalTexture(heights, size, 3.2, 1, 12);
+  const map = setupTexture(albedoC, { isColor: true, repeatX: 1, repeatY: 14, anisotropy: maxAnisotropy });
+  const roughnessMap = setupTexture(roughC, { isColor: false, repeatX: 1, repeatY: 14, anisotropy: maxAnisotropy });
+  const normalMap = heightToNormalTexture(heights, size, 4.4, 1, 14);
   normalMap.anisotropy = maxAnisotropy;
 
   return { map, roughnessMap, normalMap };
+}
+
+/**
+ * Thermoplastic crosswalk stripe texture with realistic tire-scuff wear and stone grit.
+ */
+export function createCrosswalkTexture(maxAnisotropy = 8) {
+  const size = 256;
+  const c = makeCanvas(size, size);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const heights = new Float32Array(size * size);
+  const noise = createTileNoise(16, 333, 3);
+  const grit = createTileNoise(64, 334, 2);
+  const rand = mulberry32(335);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const scuff = noise(u, v);
+      const chip = grit(u, v);
+      const edgeWear = Math.min(u, 1 - u, v, 1 - v);
+      const wornHole = smoothstep(0.55, 0.78, scuff + (edgeWear < 0.06 ? 0.25 : 0) + chip * 0.2);
+      const grain = (rand() - 0.5) * 18;
+
+      const r = 236 * (1 - wornHole * 0.65) + 48 * (wornHole * 0.65) + grain;
+      const g = 234 * (1 - wornHole * 0.65) + 50 * (wornHole * 0.65) + grain;
+      const b = 228 * (1 - wornHole * 0.65) + 54 * (wornHole * 0.65) + grain;
+
+      const idx1 = y * size + x;
+      heights[idx1] = (1 - wornHole * 0.7) * 0.8 + chip * 0.25;
+      const idx = idx1 * 4;
+      img.data[idx] = Math.round(Math.max(0, Math.min(255, r)));
+      img.data[idx + 1] = Math.round(Math.max(0, Math.min(255, g)));
+      img.data[idx + 2] = Math.round(Math.max(0, Math.min(255, b)));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return {
+    map: setupTexture(c, { isColor: true, repeatX: 1, repeatY: 1, anisotropy: maxAnisotropy }),
+    normalMap: heightToNormalTexture(heights, size, 2.4, 1, 1),
+  };
+}
+
+/**
+ * Procedural Art Deco stucco / architectural concrete PBR texture set so building walls
+ * catch directional sunset light and shadows instead of looking like smooth plastic.
+ */
+export function createStuccoTextures(maxAnisotropy = 8) {
+  const size = 512;
+  const albedoC = makeCanvas(size, size);
+  const roughC = makeCanvas(size, size);
+  const aCtx = albedoC.getContext('2d');
+  const rCtx = roughC.getContext('2d');
+  const aImg = aCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  const heights = new Float32Array(size * size);
+
+  const plasterNoise = createTileNoise(12, 811, 4);
+  const fineSand = createTileNoise(64, 812, 2);
+  const rand = mulberry32(813);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const trowel = plasterNoise(u, v);
+      const sand = fineSand(u, v);
+      const grain = (rand() - 0.5) * 0.1;
+
+      const seam = (x % 128 < 2 || y % 128 < 2) ? -0.18 : 0.0;
+      const h = trowel * 0.55 + sand * 0.35 + grain + seam;
+      heights[y * size + x] = h;
+
+      const lum = Math.round(Math.max(195, Math.min(255, 232 + (trowel - 0.5) * 26 + (sand - 0.5) * 18 + seam * 65)));
+      const roughByte = Math.round(Math.max(195, Math.min(250, 224 + (sand - 0.5) * 28)));
+
+      const idx = (y * size + x) * 4;
+      aImg.data[idx] = lum;
+      aImg.data[idx + 1] = lum;
+      aImg.data[idx + 2] = Math.min(255, lum + 2);
+      aImg.data[idx + 3] = 255;
+
+      rImg.data[idx] = roughByte;
+      rImg.data[idx + 1] = roughByte;
+      rImg.data[idx + 2] = roughByte;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  return {
+    map: setupTexture(albedoC, { isColor: true, repeatX: 3, repeatY: 3, anisotropy: maxAnisotropy }),
+    roughnessMap: setupTexture(roughC, { isColor: false, repeatX: 3, repeatY: 3, anisotropy: maxAnisotropy }),
+    normalMap: heightToNormalTexture(heights, size, 3.0, 3, 3),
+  };
+}
+
+/**
+ * Downtown Vice geometric Art Deco terrazzo plaza tile texture set.
+ */
+export function createPlazaTileTextures(maxAnisotropy = 8) {
+  const size = 512;
+  const albedoC = makeCanvas(size, size);
+  const roughC = makeCanvas(size, size);
+  const aCtx = albedoC.getContext('2d');
+  const rCtx = roughC.getContext('2d');
+  const heights = new Float32Array(size * size);
+  const rand = mulberry32(921);
+
+  aCtx.fillStyle = '#322b3e';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = 'rgb(145,145,145)';
+  rCtx.fillRect(0, 0, size, size);
+
+  const tiles = 4;
+  const step = size / tiles;
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const dark = (tx + ty) % 2 === 0;
+      const d = Math.round((rand() - 0.5) * 12);
+      aCtx.fillStyle = dark
+        ? `rgb(${48 + d},${42 + d},${62 + d})`
+        : `rgb(${198 + d},${178 + d},${168 + d})`;
+      aCtx.fillRect(tx * step + 3, ty * step + 3, step - 6, step - 6);
+
+      const rg = dark ? 110 : 155;
+      rCtx.fillStyle = `rgb(${rg},${rg},${rg})`;
+      rCtx.fillRect(tx * step + 3, ty * step + 3, step - 6, step - 6);
+    }
+  }
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const gx = x % step;
+      const gy = y % step;
+      const seam = gx < 3 || gx > step - 3 || gy < 3 || gy > step - 3 ? 0.15 : 0.85;
+      heights[y * size + x] = seam + (rand() - 0.5) * 0.05;
+    }
+  }
+
+  return {
+    map: setupTexture(albedoC, { isColor: true, repeatX: 10, repeatY: 10, anisotropy: maxAnisotropy }),
+    roughnessMap: setupTexture(roughC, { isColor: false, repeatX: 10, repeatY: 10, anisotropy: maxAnisotropy }),
+    normalMap: heightToNormalTexture(heights, size, 2.2, 10, 10),
+  };
 }
 
 /**
@@ -301,7 +452,6 @@ export function createSidewalkTextures(maxAnisotropy = 8) {
   const tiles = 4;
   const step = size / tiles;
 
-  // Base warm coral-terrazzo slab tones
   aCtx.fillStyle = '#c8beb4';
   aCtx.fillRect(0, 0, size, size);
   rCtx.fillStyle = '#c4c4c4';
@@ -320,7 +470,6 @@ export function createSidewalkTextures(maxAnisotropy = 8) {
       rCtx.fillStyle = `rgb(${rg},${rg},${rg})`;
       rCtx.fillRect(tx * step + 3, ty * step + 3, step - 6, step - 6);
 
-      // Subtle decorative accent strip on alternating pavers
       if ((tx + ty) % 2 === 0) {
         aCtx.fillStyle = 'rgba(210, 165, 155, 0.14)';
         aCtx.fillRect(tx * step + 10, ty * step + 10, step - 20, step - 20);
@@ -328,7 +477,6 @@ export function createSidewalkTextures(maxAnisotropy = 8) {
     }
   }
 
-  // Joints
   aCtx.strokeStyle = 'rgba(72, 66, 62, 0.55)';
   aCtx.lineWidth = 4;
   rCtx.strokeStyle = 'rgb(235,235,235)';
@@ -341,7 +489,6 @@ export function createSidewalkTextures(maxAnisotropy = 8) {
     rCtx.beginPath(); rCtx.moveTo(0, p); rCtx.lineTo(size, p); rCtx.stroke();
   }
 
-  // Speckles / terrazzo chips
   for (let i = 0; i < 1600; i++) {
     const sx = rand() * size;
     const sy = rand() * size;
@@ -391,13 +538,11 @@ export function createBoardwalkTextures(maxAnisotropy = 8) {
     rCtx.fillStyle = `rgb(${rg},${rg},${rg})`;
     rCtx.fillRect(0, y0, size, plankH - 3);
 
-    // Wood grain streaks
     for (let g = 0; g < 18; g++) {
       aCtx.fillStyle = rand() > 0.5 ? 'rgba(65,42,26,0.16)' : 'rgba(180,140,104,0.12)';
       aCtx.fillRect(0, y0 + rand() * (plankH - 4), size, 1 + rand() * 2.5);
     }
 
-    // Gap seam
     aCtx.fillStyle = 'rgba(32,24,18,0.85)';
     aCtx.fillRect(0, y0 + plankH - 3, size, 3);
     rCtx.fillStyle = 'rgb(245,245,245)';
@@ -493,7 +638,6 @@ export function createFacadeWindowTextures({
       const ww = cellW - padX * 2;
       const wh = cellH - padY * 2;
 
-      // Dark tinted coastal glass base
       const grad = aCtx.createLinearGradient(wx, wy, wx, wy + wh);
       grad.addColorStop(0, '#2a4d5c');
       grad.addColorStop(0.55, '#19313d');
@@ -501,11 +645,9 @@ export function createFacadeWindowTextures({
       aCtx.fillStyle = grad;
       aCtx.fillRect(wx, wy, ww, wh);
 
-      // Glossy glass roughness
       rCtx.fillStyle = 'rgb(24,24,24)';
       rCtx.fillRect(wx, wy, ww, wh);
 
-      // Warm hotel interior lighting for sunset vibe
       const litRoll = rand();
       if (litRoll > 0.32) {
         const isCyan = rand() > 0.72;
@@ -522,7 +664,6 @@ export function createFacadeWindowTextures({
         eCtx.fillStyle = eGrad;
         eCtx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
 
-        // Curtains / blinds silhouette
         if (rand() > 0.45) {
           eCtx.fillStyle = 'rgba(0,0,0,0.45)';
           const curtainW = ww * (0.2 + rand() * 0.25);
@@ -531,7 +672,6 @@ export function createFacadeWindowTextures({
         }
       }
 
-      // Window mullions
       aCtx.strokeStyle = 'rgba(240,235,230,0.85)';
       aCtx.lineWidth = 3;
       aCtx.strokeRect(wx, wy, ww, wh);
@@ -578,7 +718,6 @@ export function createNeonSignTexture(text, {
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, width, height);
 
-  // Double neon Art Deco frame
   ctx.strokeStyle = accentColor;
   ctx.lineWidth = 5;
   ctx.shadowColor = accentColor;

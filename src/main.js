@@ -4,10 +4,16 @@ import { WORLD } from './world/WorldLayout.js';
 import { InputManager } from './core/InputManager.js';
 import { AtmospherePipeline } from './graphics/AtmospherePipeline.js';
 import { CityBuilder } from './world/CityBuilder.js';
+import { DistrictExpander } from './world/DistrictExpander.js';
 import { loadCharacterRig, retargetMissingClips } from './characters/AutoRigLoader.js';
 import { PlayerController } from './characters/PlayerController.js';
 import { CrowdManager } from './characters/CrowdManager.js';
+import { EmoteController } from './characters/EmoteController.js';
 import { VehiclePhysics } from './vehicles/VehiclePhysics.js';
+import { TrafficManager } from './vehicles/TrafficManager.js';
+import { WantedSystem } from './systems/WantedSystem.js';
+import { DialogueSystem } from './ui/DialogueSystem.js';
+import { MissionManager } from './systems/MissionManager.js';
 
 const FIXED_STEP = 1 / 60;
 const MAX_SUBSTEPS = 4;
@@ -62,9 +68,15 @@ class OceanDriveGame {
     this.input = null;
     this.atmosphere = null;
     this.city = null;
+    this.districts = null;
     this.player = null;
     this.crowd = null;
+    this.emoteController = null;
     this.vehicle = null;
+    this.traffic = null;
+    this.wanted = null;
+    this.dialogue = null;
+    this.missions = null;
 
     this.rafId = 0;
     this.lastTime = 0;
@@ -72,7 +84,6 @@ class OceanDriveGame {
     this.physicsAccum = 0;
     this.disposed = false;
 
-    // FPS tracking
     this.fpsFrames = 0;
     this.fpsAccum = 0;
     this.currentFps = 60;
@@ -99,9 +110,8 @@ class OceanDriveGame {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
 
       this.scene = new THREE.Scene();
-      this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 720);
+      this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 860);
 
-      // Cannon-es physics world
       this.physicsWorld = new CANNON.World({
         gravity: new CANNON.Vec3(0, -14.8, 0),
       });
@@ -112,57 +122,62 @@ class OceanDriveGame {
 
       this.input = new InputManager(canvas);
 
-      // Sunset sky, PMREM reflections, shadows, fog, selective bloom
       setLoading(20, 'Generating Miami sunset atmosphere & PMREM reflections…');
       this.atmosphere = new AtmospherePipeline(this.renderer, this.scene, this.camera, {
         quality: qualitySelect.value || 'high',
       });
 
-      // Build 250m x 250m Ocean Drive city block
-      setLoading(34, 'Constructing Ocean Drive strip, Art Deco hotels & swaying palms…');
+      setLoading(32, 'Building 3D Art Deco Ocean Drive, Downtown Plaza & Vice Harbor…');
       const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-      this.city = new CityBuilder(this.scene, this.physicsWorld, { maxAnisotropy: maxAniso });
+      this.city = new CityBuilder(this.scene, this.physicsWorld, {
+        maxAnisotropy: maxAniso,
+        createPerimeterWalls: false,
+      });
+      this.districts = new DistrictExpander(this.scene, this.physicsWorld, {
+        maxAnisotropy: maxAniso,
+      });
 
-      // Load real GLB assets (verify manifest exists for diagnostics)
       let manifest = null;
       try {
         const res = await fetch('/assets/manifest.json');
         if (res.ok) manifest = await res.json();
       } catch {
-        // Manifest optional at runtime if GLBs exist
+        // Optional diagnostic manifest
       }
 
-      // 1. Load NPC pedestrian donor rig (Xbot.glb with idle/walk/run)
-      setLoading(48, 'Loading rigged pedestrian GLB (npc_pedestrian.glb)…');
+      setLoading(48, 'Loading human pedestrian rig & casual Vice City PBR…');
       const npcRig = await loadCharacterRig('/assets/characters/npc_pedestrian.glb', {
         name: 'npc_pedestrian',
         facingYawOffset: 0,
+        style: 'pedestrian_vice',
       });
 
-      // 2. Load male protagonist (Soldier.glb — faces -Z natively, rotate Math.PI to face +Z)
-      setLoading(62, 'Loading male protagonist rig (protagonist_male.glb)…');
-      const maleRig = await loadCharacterRig('/assets/characters/protagonist_male.glb', {
+      setLoading(60, 'Styling Marcus protagonist in modern Vice streetwear…');
+      const maleRig = await loadCharacterRig('/assets/characters/npc_pedestrian.glb', {
         name: 'protagonist_male',
-        facingYawOffset: Math.PI,
+        facingYawOffset: 0,
+        style: 'marcus_vice',
       });
 
-      // 3. Load female protagonist (Michelle.glb) & retarget missing locomotion clips from Xbot donor
-      setLoading(74, 'Loading & retargeting female protagonist rig (protagonist_female.glb)…');
+      setLoading(72, 'Loading & retargeting Lucia protagonist rig…');
       const femaleRig = await loadCharacterRig('/assets/characters/protagonist_female.glb', {
         name: 'protagonist_female',
         facingYawOffset: 0,
       });
       retargetMissingClips(femaleRig, npcRig, ['idle', 'walk', 'run']);
 
-      // 4. Load drivable supercar GLB (ferrari.glb with local Draco decoding)
-      setLoading(86, 'Loading supercar GLB & tuning RaycastVehicle physics…');
+      setLoading(84, 'Loading supercar GLB & tuning RaycastVehicle physics…');
       this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
       await this.vehicle.load('/assets/vehicles/supercar.glb');
 
-      // 5. Register both protagonists in PlayerController
+      const allOccluders = [...this.city.cameraOccluders, ...this.districts.cameraOccluders];
+      const allObstacles = [...this.city.obstacles, ...this.districts.obstacles];
+
       this.player = new PlayerController(this.scene, this.camera, {
-        occluders: this.city.cameraOccluders,
-        obstacles: this.city.obstacles,
+        occluders: allOccluders,
+        obstacles: allObstacles,
+        bounds: this.districts.bounds,
+        groundSampler: (x, z) => this.districts.sampleGroundHeight(x, z),
       });
 
       this.player.registerProtagonist('male', maleRig, {
@@ -180,21 +195,31 @@ class OceanDriveGame {
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
 
-      // 6. Populate 15 autonomous human NPCs mixing npc_pedestrian.glb and Michelle.glb
-      setLoading(94, 'Spawning 15 autonomous sidewalk pedestrians…');
-      this.crowd = new CrowdManager(this.scene, this.city.obstacles, { count: 15 });
+      setLoading(94, 'Spawning AI traffic, VCPD cruisers, crowd & Neon Tide campaign…');
+      this.crowd = new CrowdManager(this.scene, allObstacles, { count: 15 });
       this.crowd.populate([npcRig, femaleRig]);
 
-      // Bind UI & resize events
+      this.emoteController = new EmoteController(this.scene, this.crowd);
+      this.traffic = new TrafficManager(this.scene, this.districts.getTrafficLoops());
+      this.wanted = new WantedSystem(this.scene);
+      this.dialogue = new DialogueSystem(this.camera);
+      this.missions = new MissionManager(this.scene, {
+        player: this.player,
+        vehicle: this.vehicle,
+        dialogue: this.dialogue,
+        wanted: this.wanted,
+        districts: this.districts,
+      });
+
       this._bindUI();
 
-      // Expose clean read-only inspection handle for verification
       window.__GAME__ = {
         getStats: () => {
           const active = this.player.getActive();
           const carPos = this.vehicle.getPosition();
           return {
             fps: this.currentFps,
+            district: this.districts.getDistrictAt(active.pivot.position.x, active.pivot.position.z),
             activeCharacter: active?.key,
             activeName: active?.displayName,
             activePos: active ? {
@@ -210,7 +235,9 @@ class OceanDriveGame {
             vehicleState: this.vehicle.state,
             vehicleSpeedKmh: this.vehicle.speedKmh,
             vehiclePos: { x: +carPos.x.toFixed(2), y: +carPos.y.toFixed(2), z: +carPos.z.toFixed(2) },
-            headlightsOn: this.vehicle.headlightsOn,
+            wantedStars: this.wanted.stars,
+            trafficCount: this.traffic.vehicles.length,
+            activeMission: this.missions.activeMission?.id || null,
             npcCount: this.crowd.npcs.length,
             manifestLoaded: Boolean(manifest),
             drawCalls: this.renderer.info.render.calls,
@@ -220,9 +247,10 @@ class OceanDriveGame {
         switchCharacter: () => this.player.switchCharacter(),
         toggleHeadlights: () => this.vehicle.toggleHeadlights(),
         cyclePaint: () => this.vehicle.cyclePaint(),
+        testWanted: () => this.wanted.cycleTestStar(),
+        startMission: (id) => this.missions.startMission(id),
       };
 
-      // Warm up one render frame before fading loading overlay
       this.atmosphere.update(0, this.player.getActive().pivot.position);
       this.atmosphere.render();
 
@@ -273,18 +301,37 @@ class OceanDriveGame {
   }
 
   _handleGlobalActions() {
-    // Tab: real-time protagonist switching
-    if (this.input.consumePress('Tab')) {
-      this.player.switchCharacter();
+    if (this.input.consumePress('KeyM')) {
+      this.missions.toggleMenu();
     }
 
-    // F: enter / exit supercar
+    if (this.input.consumePress('KeyB')) {
+      this.emoteController.toggleWheel();
+    }
+
+    if (this.input.consumePress('KeyG')) {
+      this.wanted.cycleTestStar();
+    }
+
+    if (this.input.consumePress('Tab')) {
+      if (this.vehicle.state === 'driving') {
+        const res = this.vehicle.exit();
+        if (res && res.driver) {
+          res.driver.pivot.position.copy(res.exitPos);
+          res.driver.pivot.visible = true;
+          res.driver.inVehicle = false;
+          res.driver.vel.set(0, 0, 0);
+        }
+      }
+      const next = this.player.switchCharacter();
+      this.missions.onCharacterSwitch(next);
+    }
+
     if (this.input.consumePress('KeyF')) {
       const active = this.player.getActive();
       if (this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5)) {
         active.inVehicle = true;
         this.vehicle.enter(active);
-        // Align chase camera smoothly behind the car's rear deck
         this.player.camYaw = this.vehicle.getYaw() + Math.PI;
       } else if (this.vehicle.state === 'driving') {
         const res = this.vehicle.exit();
@@ -297,13 +344,11 @@ class OceanDriveGame {
       }
     }
 
-    // L: toggle headlights
     if (this.input.consumePress('KeyL')) {
       const on = this.vehicle.toggleHeadlights();
       lightsInd.classList.toggle('on', on);
     }
 
-    // C: cycle clearcoat metallic supercar paint
     if (this.input.consumePress('KeyC')) {
       paintInd.textContent = this.vehicle.cyclePaint();
     }
@@ -315,7 +360,10 @@ class OceanDriveGame {
     const driving = this.vehicle.state === 'driving';
     const nearCar = !driving && this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5);
 
-    hudMode.textContent = driving ? 'DRIVING' : 'ON FOOT';
+    const focusPos = driving ? carPos : active.pivot.position;
+    const districtName = this.districts.getDistrictAt(focusPos.x, focusPos.z);
+    hudMode.textContent = `${driving ? 'DRIVING' : 'ON FOOT'} · ${districtName}`;
+
     speedoCard.classList.toggle('hidden', !driving);
     if (driving) {
       speedVal.textContent = String(this.vehicle.speedKmh);
@@ -325,8 +373,6 @@ class OceanDriveGame {
     if (nearCar) {
       promptPill.classList.remove('hidden');
       promptText.textContent = 'ENTER SUPERCAR';
-    } else if (driving) {
-      promptPill.classList.add('hidden');
     } else {
       promptPill.classList.add('hidden');
     }
@@ -339,7 +385,7 @@ class OceanDriveGame {
     const h = minimapCanvas.height;
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const scale = 1.15; // px per meter
+    const scale = 0.65;
 
     const focus = driving ? carPos : active.pivot.position;
     const toX = (wx) => cx + (wx - focus.x) * scale;
@@ -347,91 +393,92 @@ class OceanDriveGame {
 
     mmCtx.clearRect(0, 0, w, h);
 
-    // Background block
     mmCtx.fillStyle = '#18142a';
     mmCtx.fillRect(0, 0, w, h);
 
-    // Atlantic ocean strip (East)
     const oceanX = toX(WORLD.waterlineX);
     mmCtx.fillStyle = '#114d6e';
     mmCtx.fillRect(oceanX, 0, w - oceanX, h);
 
-    // Golden beach sand
     mmCtx.fillStyle = 'rgba(218, 190, 148, 0.35)';
     mmCtx.fillRect(toX(WORLD.boardwalkOuterX), 0, oceanX - toX(WORLD.boardwalkOuterX), h);
 
-    // Coastal park lawn
-    mmCtx.fillStyle = 'rgba(46, 110, 68, 0.45)';
-    mmCtx.fillRect(toX(WORLD.parkInnerX), 0, toX(WORLD.parkOuterX) - toX(WORLD.parkInnerX), h);
+    mmCtx.fillStyle = '#9c6e44';
+    for (const pz of [-168, -195, -222, -249]) {
+      mmCtx.fillRect(toX(54), toY(pz) - 2, 88 * scale, 4);
+    }
 
-    // Hotel blocks (West)
+    mmCtx.fillStyle = 'rgba(60, 242, 255, 0.22)';
+    mmCtx.fillRect(toX(-205), toY(-24), 46 * scale, 48 * scale);
+    mmCtx.fillStyle = '#3cf2ff';
+    mmCtx.beginPath();
+    mmCtx.arc(toX(-182), toY(0), 7 * scale, 0, Math.PI * 2);
+    mmCtx.fill();
+
     mmCtx.fillStyle = 'rgba(255, 78, 184, 0.16)';
-    mmCtx.fillRect(toX(WORLD.hotelBackX), toY(-120), toX(WORLD.hotelFrontX) - toX(WORLD.hotelBackX), 240 * scale);
+    mmCtx.fillRect(toX(WORLD.hotelBackX), toY(-120), (WORLD.hotelFrontX - WORLD.hotelBackX) * scale, 240 * scale);
 
-    // Ocean Drive 4-lane road
     mmCtx.fillStyle = '#333447';
     mmCtx.fillRect(toX(-WORLD.roadHalfWidth), 0, WORLD.roadWidth * scale, h);
+    mmCtx.fillRect(toX(-154), toY(-260), 18 * scale, 520 * scale);
+    mmCtx.fillRect(toX(-238), toY(-230), 16 * scale, 460 * scale);
+    mmCtx.fillRect(toX(-245), toY(-148), 295 * scale, 16 * scale);
+    mmCtx.fillRect(toX(-245), toY(132), 260 * scale, 16 * scale);
 
-    // Center dashed yellow line
-    mmCtx.strokeStyle = 'rgba(255, 190, 100, 0.65)';
-    mmCtx.setLineDash([5, 5]);
-    mmCtx.lineWidth = 1.5;
-    mmCtx.beginPath();
-    mmCtx.moveTo(toX(0), 0);
-    mmCtx.lineTo(toX(0), h);
-    mmCtx.stroke();
-    mmCtx.setLineDash([]);
-
-    // Crosswalks
-    mmCtx.fillStyle = 'rgba(240, 240, 248, 0.45)';
-    for (const cw of WORLD.crosswalks) {
-      mmCtx.fillRect(toX(-WORLD.roadHalfWidth), toY(cw.z) - 2, WORLD.roadWidth * scale, 4);
+    mmCtx.fillStyle = '#ffba52';
+    for (const tv of this.traffic.vehicles) {
+      const tx = toX(tv.root.position.x);
+      const ty = toY(tv.root.position.z);
+      mmCtx.fillRect(tx - 1.5, ty - 1.5, 3, 3);
     }
 
-    // Pedestrian NPC dots
-    mmCtx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    for (const npc of this.crowd.npcs) {
-      const px = toX(npc.pivot.position.x);
-      const py = toY(npc.pivot.position.z);
-      if (px > -4 && px < w + 4 && py > -4 && py < h + 4) {
-        mmCtx.beginPath();
-        mmCtx.arc(px, py, 2, 0, Math.PI * 2);
-        mmCtx.fill();
-      }
+    const policeRed = Math.floor(this.elapsed * 8) % 2 === 0;
+    for (const pc of this.wanted.cruisers) {
+      mmCtx.fillStyle = policeRed ? '#ff3858' : '#3894ff';
+      mmCtx.beginPath();
+      mmCtx.arc(toX(pc.root.position.x), toY(pc.root.position.z), 3.6, 0, Math.PI * 2);
+      mmCtx.fill();
     }
 
-    // Inactive protagonist dot
+    const wp = this.missions.getActiveWaypoint();
+    if (wp) {
+      mmCtx.strokeStyle = '#ff4eb8';
+      mmCtx.lineWidth = 2;
+      mmCtx.beginPath();
+      mmCtx.arc(toX(wp.x), toY(wp.z), 5.5, 0, Math.PI * 2);
+      mmCtx.stroke();
+      mmCtx.fillStyle = '#3cf2ff';
+      mmCtx.beginPath();
+      mmCtx.arc(toX(wp.x), toY(wp.z), 2.8, 0, Math.PI * 2);
+      mmCtx.fill();
+    }
+
     for (const ch of this.player.getAll()) {
       if (ch === active) continue;
       mmCtx.fillStyle = ch.accentColor;
       mmCtx.beginPath();
-      mmCtx.arc(toX(ch.pivot.position.x), toY(ch.pivot.position.z), 4.2, 0, Math.PI * 2);
+      mmCtx.arc(toX(ch.pivot.position.x), toY(ch.pivot.position.z), 3.8, 0, Math.PI * 2);
       mmCtx.fill();
-      mmCtx.strokeStyle = '#fff';
-      mmCtx.lineWidth = 1;
-      mmCtx.stroke();
     }
 
-    // Supercar icon
     mmCtx.fillStyle = '#ff5268';
     mmCtx.beginPath();
-    mmCtx.arc(toX(carPos.x), toY(carPos.z), 4.5, 0, Math.PI * 2);
+    mmCtx.arc(toX(carPos.x), toY(carPos.z), 4.0, 0, Math.PI * 2);
     mmCtx.fill();
     mmCtx.strokeStyle = '#fff';
-    mmCtx.lineWidth = 1.2;
+    mmCtx.lineWidth = 1;
     mmCtx.stroke();
 
-    // Active player arrow at center
     mmCtx.save();
     mmCtx.translate(cx, cy);
     const yaw = driving ? this.vehicle.getYaw() : active.yaw;
     mmCtx.rotate(Math.PI - yaw);
     mmCtx.fillStyle = active.accentColor;
     mmCtx.beginPath();
-    mmCtx.moveTo(0, -6.5);
-    mmCtx.lineTo(4.6, 5);
-    mmCtx.lineTo(0, 2.5);
-    mmCtx.lineTo(-4.6, 5);
+    mmCtx.moveTo(0, -6);
+    mmCtx.lineTo(4.2, 4.5);
+    mmCtx.lineTo(0, 2.2);
+    mmCtx.lineTo(-4.2, 4.5);
     mmCtx.closePath();
     mmCtx.fill();
     mmCtx.restore();
@@ -443,16 +490,18 @@ class OceanDriveGame {
 
     const rawDt = (now - this.lastTime) * 0.001;
     this.lastTime = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05); // Clamp after tab suspension
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.elapsed += dt;
 
-    // 1. Input actions (Tab switch, F car enter/exit, L lights, C paint)
     this._handleGlobalActions();
 
-    // 2. Player & Vehicle control
-    this.vehicle.applyControls(this.input, dt);
+    this.dialogue.update(dt, this.input);
+    this.player.cameraLocked = this.dialogue.isCutsceneLocked();
 
-    // 3. Fixed-step Cannon-es physics accumulator
+    if (!this.dialogue.isCutsceneLocked()) {
+      this.vehicle.applyControls(this.input, dt);
+    }
+
     this.physicsAccum += dt;
     let steps = 0;
     while (this.physicsAccum >= FIXED_STEP && steps < MAX_SUBSTEPS) {
@@ -462,12 +511,14 @@ class OceanDriveGame {
     }
     this.vehicle.syncVisuals();
 
-    // 4. Player character locomotion & spring-arm camera
     this.player.update(dt, this.input, this.vehicle);
-
-    // 5. Autonomous living pedestrian crowd
     const active = this.player.getActive();
+    this.emoteController.update(dt, active, this.input);
+
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
+    const driving = this.vehicle.state === 'driving';
+    const playerWorldPos = driving ? carPos : active.pivot.position;
+
     this.crowd.update(dt, {
       crosswalkGreen: this.city.crosswalkGreen,
       playerPos: active.inVehicle ? null : active.pivot.position,
@@ -475,25 +526,28 @@ class OceanDriveGame {
       carPos,
     });
 
-    // 6. World animations (swaying palms, Atlantic ocean normals, neon pulse, crosswalk signal)
-    this.city.update(dt, this.elapsed);
+    this.traffic.update(dt, {
+      crosswalkGreen: this.city.crosswalkGreen,
+      playerCarPos: carPos,
+      playerPos: active.inVehicle ? null : active.pivot.position,
+    });
 
-    // 7. Atmosphere shadow frustum & sky dome centering
-    if (this.vehicle.state === 'driving') {
-      this._tmpFocus.copy(carPos);
-    } else {
-      this._tmpFocus.copy(active.pivot.position);
-    }
+    this.wanted.update(dt, {
+      playerPos: playerWorldPos,
+    });
+
+    this.missions.update(dt);
+    this.city.update(dt, this.elapsed);
+    this.districts.update(dt, this.elapsed);
+
+    this._tmpFocus.copy(playerWorldPos);
     this.atmosphere.update(this.elapsed, this._tmpFocus);
 
-    // 8. Selective bloom HDR render
     this.atmosphere.render();
 
-    // 9. Clear edge-triggered input presses & update HUD
     this.input.clearJustPressed();
     this._updateHUD();
 
-    // FPS counter
     this.fpsFrames++;
     this.fpsAccum += rawDt;
     if (this.fpsAccum >= 0.45) {
@@ -510,8 +564,14 @@ class OceanDriveGame {
     window.removeEventListener('resize', this._onResize);
     this._resizeObserver?.disconnect();
     this.input?.dispose();
+    this.missions?.dispose();
+    this.dialogue?.dispose();
+    this.wanted?.dispose();
+    this.traffic?.dispose();
+    this.emoteController?.dispose();
     this.crowd?.dispose();
     this.vehicle?.dispose();
+    this.districts?.dispose();
     this.city?.dispose();
     this.atmosphere?.dispose();
     this.renderer?.dispose();
