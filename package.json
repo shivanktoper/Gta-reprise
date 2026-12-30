@@ -1,0 +1,22 @@
+{
+  "name": "gta-reprise-ocean-drive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-assets": "node scripts/fetch-assets.mjs",
+    "predev": "npm run fetch-assets",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "dotenv": "^16.4.7",
+    "three": "^0.174.0",
+    "three-stdlib": "^2.35.14"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

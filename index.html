@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ocean Drive — Miami Open-World Slice</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="game-canvas" aria-label="Ocean Drive 3D Viewport"></canvas>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="overlay">
+      <div class="loading-card">
+        <div class="brand-kicker">MIAMI BEACH • 250M × 250M SLICE</div>
+        <h1 class="brand-title">OCEAN <span>DRIVE</span></h1>
+        <p id="loading-status" class="loading-status">Initializing WebGL2 sunset pipeline…</p>
+        <div class="progress-track">
+          <div id="loading-bar" class="progress-bar"></div>
+        </div>
+        <div class="loading-hint">Real GLB rigs • Retargeted locomotion • Cannon-es raycast vehicle</div>
+      </div>
+    </div>
+
+    <!-- Error / Compatibility Overlay -->
+    <div id="error-overlay" class="overlay hidden" role="alert">
+      <div class="loading-card error-card">
+        <div class="brand-kicker error-kicker">ASSET / WEBGL DIAGNOSTIC</div>
+        <h2 class="error-title">Unable to launch scene</h2>
+        <p id="error-message" class="loading-status"></p>
+        <button id="retry-btn" class="action-btn" type="button">Retry</button>
+      </div>
+    </div>
+
+    <!-- Minimal GTA-style HUD -->
+    <div id="hud" class="hud hidden">
+      <!-- Top-left location banner -->
+      <div class="hud-topleft">
+        <div class="location-pill">
+          <span class="dot"></span>
+          <span>OCEAN DRIVE</span>
+          <span class="sep">•</span>
+          <span id="hud-mode">ON FOOT</span>
+        </div>
+      </div>
+
+      <!-- Top-right active character + FPS + quality -->
+      <div class="hud-topright">
+        <div id="char-badge" class="char-badge">
+          <span id="char-dot" class="char-dot"></span>
+          <span id="char-name">MARCUS</span>
+          <span class="key-cap">TAB</span>
+        </div>
+        <div class="perf-row">
+          <span id="fps-counter" class="fps-pill">-- FPS</span>
+          <select id="quality-select" class="quality-select" aria-label="Graphics Quality">
+            <option value="high" selected>HIGH</option>
+            <option value="medium">MED</option>
+            <option value="low">LOW</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Bottom-left live radar minimap -->
+      <div class="minimap-wrap">
+        <canvas id="minimap-canvas" width="168" height="168"></canvas>
+        <div class="minimap-compass">N</div>
+      </div>
+
+      <!-- Dynamic interaction prompt -->
+      <div id="prompt-pill" class="prompt-pill hidden">
+        <span class="key-cap">F</span>
+        <span id="prompt-text">ENTER SUPERCAR</span>
+      </div>
+
+      <!-- Bottom-right speedometer (visible when driving) -->
+      <div id="speedo-card" class="speedo-card hidden">
+        <div class="speedo-main">
+          <span id="speed-val" class="speed-val">0</span>
+          <span class="speed-unit">KM/H</span>
+        </div>
+        <div class="speedo-meta">
+          <span id="gear-val" class="gear-pill">N</span>
+          <span id="lights-ind" class="ind-pill on">LIGHTS</span>
+          <span id="paint-ind" class="paint-label">Vice Sunset Red</span>
+        </div>
+      </div>
+
+      <!-- Subtle bottom control legend -->
+      <div class="controls-bar">
+        <span><kbd>WASD</kbd> Move</span>
+        <span><kbd>SHIFT</kbd> Sprint</span>
+        <span><kbd>TAB</kbd> Switch</span>
+        <span><kbd>F</kbd> Vehicle</span>
+        <span><kbd>L</kbd> Lights</span>
+        <span><kbd>C</kbd> Paint</span>
+        <span><kbd>E</kbd> Emote</span>
+        <span><kbd>DRAG</kbd> Look</span>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
