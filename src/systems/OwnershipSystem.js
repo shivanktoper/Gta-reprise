@@ -44,9 +44,10 @@ export const PROPERTIES = [
     price: 120000,
     garageSlots: 6,
     hasHelipad: true,
-    x: -202,
-    z: 215,
-    interiorSpawn: { x: -202, z: 210 },
+    x: -680,
+    y: 38,
+    z: -520,
+    interiorSpawn: { x: -676, z: -516 },
     themeOptions: [
       { id: 'gold_deco', label: 'Mogul Estate', wall: '#241e18', accent: '#d4b26a', light: '#ffd685' },
       { id: 'neon_miami', label: 'Afterhours Villa', wall: '#161426', accent: '#e288b4', light: '#5ad1e8' },
@@ -77,10 +78,10 @@ export const CUSTOMS_PAINTS = [
 ];
 
 export const CUSTOMS_RIMS = [
-  { id: 'carbon', name: 'Carbon Sport', color: '#1b1d22' },
-  { id: 'chrome', name: 'Chrome Deep-Dish', color: '#d8dee8' },
-  { id: 'gold', name: 'Forged Leonida Gold', color: '#cfa652' },
-  { id: 'bronze', name: 'Matte Aero Bronze', color: '#785a3c' },
+  { id: 'carbon', name: 'Carbon Sport', color: '#1b1d22', price: 0 },
+  { id: 'chrome', name: 'Chrome Deep-Dish', color: '#d8dee8', price: 800 },
+  { id: 'gold', name: 'Forged Leonida Gold', color: '#cfa652', price: 800 },
+  { id: 'bronze', name: 'Matte Aero Bronze', color: '#785a3c', price: 800 },
 ];
 
 export const CUSTOMS_TURBO = [
@@ -129,7 +130,7 @@ export class OwnershipSystem {
 
     this.state = this._loadState();
     this.isOpen = false;
-    this.activeHub = null; // { kind: 'property'|'dealership'|'wardrobe', propertyId?: string }
+    this.activeHub = null;
     this.activeTab = 'overview';
 
     this._markersGroup = new THREE.Group();
@@ -137,9 +138,6 @@ export class OwnershipSystem {
     this.scene.add(this._markersGroup);
     this._markers = [];
     this._underglowLight = null;
-    this._underglowMesh = null;
-    this._baseVehicleAccel = null;
-    this._baseVehicleTopSpeed = null;
 
     this.dealershipPos = { x: -122, z: -22 };
     this.wardrobePos = { x: -14, z: 42 };
@@ -167,6 +165,11 @@ export class OwnershipSystem {
         neonId: 'none',
         plate: 'VICE06',
       },
+      unlockedPaints: ['vice_red'],
+      unlockedRims: ['carbon'],
+      unlockedTurbos: ['stock'],
+      unlockedNeons: ['none'],
+      unlockedPlates: ['VICE06'],
       ownedOutfits: ['streetwear'],
       equippedOutfit: 'streetwear',
     };
@@ -186,6 +189,11 @@ export class OwnershipSystem {
         ownedProperties: Array.isArray(parsed.ownedProperties) ? parsed.ownedProperties : def.ownedProperties,
         ownedVehicles: Array.isArray(parsed.ownedVehicles) && parsed.ownedVehicles.length ? parsed.ownedVehicles : def.ownedVehicles,
         ownedOutfits: Array.isArray(parsed.ownedOutfits) && parsed.ownedOutfits.length ? parsed.ownedOutfits : def.ownedOutfits,
+        unlockedPaints: Array.isArray(parsed.unlockedPaints) && parsed.unlockedPaints.length ? parsed.unlockedPaints : def.unlockedPaints,
+        unlockedRims: Array.isArray(parsed.unlockedRims) && parsed.unlockedRims.length ? parsed.unlockedRims : def.unlockedRims,
+        unlockedTurbos: Array.isArray(parsed.unlockedTurbos) && parsed.unlockedTurbos.length ? parsed.unlockedTurbos : def.unlockedTurbos,
+        unlockedNeons: Array.isArray(parsed.unlockedNeons) && parsed.unlockedNeons.length ? parsed.unlockedNeons : def.unlockedNeons,
+        unlockedPlates: Array.isArray(parsed.unlockedPlates) && parsed.unlockedPlates.length ? parsed.unlockedPlates : def.unlockedPlates,
       };
     } catch {
       return this._defaultState();
@@ -205,8 +213,9 @@ export class OwnershipSystem {
   }
 
   _buildWorldMarkers() {
-    const createMarker = (x, z, colorHex, kind, meta) => {
-      const gy = this._sampleGround(x, z);
+    const createMarker = (x, z, colorHex, kind, meta, explicitY = null) => {
+      const sampled = this._sampleGround(x, z);
+      const gy = typeof explicitY === 'number' ? Math.max(sampled, explicitY) : sampled;
       const group = new THREE.Group();
       group.position.set(x, gy, z);
 
@@ -246,7 +255,7 @@ export class OwnershipSystem {
 
     for (const prop of PROPERTIES) {
       const owned = this.state.ownedProperties.includes(prop.id);
-      createMarker(prop.x, prop.z, owned ? '#68d391' : '#d4b26a', 'property', prop);
+      createMarker(prop.x, prop.z, owned ? '#68d391' : '#d4b26a', 'property', prop, prop.y ?? null);
     }
 
     createMarker(this.dealershipPos.x, this.dealershipPos.z, '#5ad1e8', 'dealership', {
@@ -344,7 +353,7 @@ export class OwnershipSystem {
   getNearbyInteraction(pos) {
     if (!pos) return null;
     let best = null;
-    let bestDist = 4.6;
+    let bestDist = 4.8;
     for (const m of this._markers) {
       const d = Math.hypot(pos.x - m.x, pos.z - m.z);
       if (d < bestDist) {
@@ -412,7 +421,8 @@ export class OwnershipSystem {
   }
 
   _spendCredits(amount) {
-    const bal = this.getCredits();
+    if (amount <= 0) return true;
+    const bal = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
     if (bal < amount) return false;
     this.onCreditsChange(-amount);
     return true;
@@ -420,7 +430,7 @@ export class OwnershipSystem {
 
   _renderModal() {
     if (!this.activeHub) return;
-    const credits = this.getCredits();
+    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
     const { kind, propertyId } = this.activeHub;
     const prop = propertyId ? PROPERTIES.find((p) => p.id === propertyId) : null;
 
@@ -449,7 +459,6 @@ export class OwnershipSystem {
     `;
     this.headerEl.querySelector('#own-close-btn')?.addEventListener('click', () => this.close());
 
-    // Tabs
     this.tabsEl.innerHTML = '';
     const tabs = [];
     if (kind === 'property' && prop) {
@@ -506,6 +515,7 @@ export class OwnershipSystem {
   _renderPropertyOverview(prop) {
     const owned = this.state.ownedProperties.includes(prop.id);
     const activeTheme = this.state.propertyThemes[prop.id] || prop.themeOptions[0].id;
+    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
 
     const info = document.createElement('div');
     info.style.cssText = 'padding:14px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);';
@@ -516,7 +526,7 @@ export class OwnershipSystem {
     this.bodyEl.appendChild(info);
 
     if (!owned) {
-      const canAfford = this.getCredits() >= prop.price;
+      const canAfford = credits >= prop.price;
       const buyBtn = document.createElement('button');
       buyBtn.type = 'button';
       buyBtn.textContent = canAfford
@@ -548,7 +558,6 @@ export class OwnershipSystem {
       return;
     }
 
-    // Save Bed & Rest action
     const actionsRow = document.createElement('div');
     actionsRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;';
     const sleepBtn = document.createElement('button');
@@ -578,7 +587,6 @@ export class OwnershipSystem {
     actionsRow.appendChild(sleepBtn);
     this.bodyEl.appendChild(actionsRow);
 
-    // Interior Lighting / Furniture Theme Selector
     const themeHdr = document.createElement('div');
     themeHdr.style.cssText = 'font-size:11px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;margin-top:4px;';
     themeHdr.textContent = 'Interior Lighting & Furniture Theme';
@@ -631,12 +639,12 @@ export class OwnershipSystem {
           ${isActive ? 'DELIVERED' : owned ? 'SUMMON' : `BUY $${item.price.toLocaleString('en-US')}`}
         </button>
       `;
-      row.querySelector('button').addEventListener('click', () => {
+      row.querySelector('button').addEventListener('click', async () => {
         if (!owned) {
           if (!this._spendCredits(item.price)) return;
           this.state.ownedVehicles.push(item.id);
         }
-        this._summonOwnedVehicle(item);
+        await this._summonOwnedVehicle(item);
         this._renderModal();
       });
       this.bodyEl.appendChild(row);
@@ -658,14 +666,17 @@ export class OwnershipSystem {
           ${isActive ? 'PARK OUTSIDE' : 'DRIVE OUT'}
         </button>
       `;
-      row.querySelector('button').addEventListener('click', () => {
-        this._summonOwnedVehicle(item);
+      row.querySelector('button').addEventListener('click', async () => {
+        await this._summonOwnedVehicle(item);
         this.close();
       });
       this.bodyEl.appendChild(row);
     }
   }
 
+  /**
+   * Delivers owned vehicles cleanly via vehicle.hijackVehicleModel() (never stacking .load()).
+   */
   async _summonOwnedVehicle(item) {
     this.state.activeVehicle = item.id;
     this._saveState();
@@ -679,7 +690,8 @@ export class OwnershipSystem {
     const gy = this._sampleGround(spawnX, spawnZ);
 
     if (item.kind === 'boat' || item.kind === 'heli') {
-      this.aircraftWatercraft?.spawnVehicle?.(item.kind, new THREE.Vector3(spawnX, gy + 1.0, spawnZ));
+      const craftKind = item.kind === 'boat' ? 'speedboat' : 'helicopter';
+      this.aircraftWatercraft?.spawnVehicle?.(craftKind, new THREE.Vector3(spawnX, gy + 1.0, spawnZ));
       this.dialogue?.startSequence?.(
         [{ speaker: 'ELENA', text: `${item.name} dispatched to your coordinates. Watch the sky/shoreline!` }],
         { autoAdvanceMs: 3200 }
@@ -687,46 +699,52 @@ export class OwnershipSystem {
       return;
     }
 
-    if (item.model && this.vehicle?.load) {
+    if (item.model && typeof this.vehicle?.hijackVehicleModel === 'function') {
       try {
-        if (this.vehicle.state === 'driving') this.vehicle.exit?.();
-        await this.vehicle.load(item.model);
+        if (this.vehicle.state === 'driving' || this.vehicle.state === 'entering') {
+          this.vehicle.exit?.();
+        }
+        await this.vehicle.hijackVehicleModel(item.model, new THREE.Vector3(spawnX, gy, spawnZ), yaw, activeChar);
+        if (activeChar) activeChar.inVehicle = true;
       } catch {
-        // Fallback smoothly if reload skipped
+        // Fallback smoothly if swap skipped
       }
+    } else {
+      const body = this.vehicle?.chassisBody || this.vehicle?.body;
+      if (body) {
+        body.position.set(spawnX, gy + 1.05, spawnZ);
+        body.velocity.set(0, 0, 0);
+        body.angularVelocity.set(0, 0, 0);
+        body.quaternion.setFromEuler(0, yaw, 0);
+        body.wakeUp?.();
+      }
+      this.vehicle?.syncVisuals?.();
     }
-
-    const body = this.vehicle?.chassisBody || this.vehicle?.body;
-    if (body) {
-      body.position.set(spawnX, gy + 1.05, spawnZ);
-      body.velocity.set(0, 0, 0);
-      body.angularVelocity.set(0, 0, 0);
-      body.quaternion.setFromEuler(0, yaw, 0);
-      body.wakeUp?.();
-    }
-    this.vehicle?.syncVisuals?.();
     this._applySavedVehicleCustoms();
   }
 
   _renderCustoms() {
     const c = this.state.customs;
 
-    // Paint
     const paintLbl = document.createElement('div');
     paintLbl.style.cssText = 'font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;';
-    paintLbl.textContent = 'Pearlescent / Metallic Paint ($500)';
+    paintLbl.textContent = 'Pearlescent / Metallic Paint ($500 unlock · free reapply)';
     this.bodyEl.appendChild(paintLbl);
 
     const paintGrid = document.createElement('div');
     paintGrid.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:6px;';
     for (const p of CUSTOMS_PAINTS) {
       const sel = c.paintId === p.id;
+      const unlocked = this.state.unlockedPaints.includes(p.id);
       const b = document.createElement('button');
       b.type = 'button';
       b.style.cssText = `display:flex;align-items:center;gap:7px;padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(212,178,106,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(212,178,106,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10.5px;cursor:pointer;`;
-      b.innerHTML = `<span style="width:14px;height:14px;border-radius:50%;background:${escapeHtml(p.hex)};border:1px solid rgba(255,255,255,0.3);flex-shrink:0;"></span><span>${escapeHtml(p.name)}</span>`;
+      b.innerHTML = `<span style="width:14px;height:14px;border-radius:50%;background:${escapeHtml(p.hex)};border:1px solid rgba(255,255,255,0.3);flex-shrink:0;"></span><span>${escapeHtml(p.name)}${sel ? ' (ACTIVE)' : unlocked ? ' (OWNED)' : ' ($500)'}</span>`;
       b.addEventListener('click', () => {
-        if (!sel && !this._spendCredits(500)) return;
+        if (!unlocked) {
+          if (!this._spendCredits(500)) return;
+          this.state.unlockedPaints.push(p.id);
+        }
         c.paintId = p.id;
         this._saveState();
         this._applySavedVehicleCustoms();
@@ -736,22 +754,25 @@ export class OwnershipSystem {
     }
     this.bodyEl.appendChild(paintGrid);
 
-    // Wheel Rims
     const rimLbl = document.createElement('div');
     rimLbl.style.cssText = 'font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;margin-top:4px;';
-    rimLbl.textContent = 'Wheel Rims ($800)';
+    rimLbl.textContent = 'Wheel Rims ($800 unlock · free reapply)';
     this.bodyEl.appendChild(rimLbl);
 
     const rimGrid = document.createElement('div');
     rimGrid.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:6px;';
     for (const r of CUSTOMS_RIMS) {
       const sel = c.rimId === r.id;
+      const unlocked = this.state.unlockedRims.includes(r.id);
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = r.name;
+      b.textContent = `${r.name}${sel ? ' ✓' : unlocked ? '' : ` ($${r.price})`}`;
       b.style.cssText = `padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(212,178,106,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(212,178,106,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10px;cursor:pointer;`;
       b.addEventListener('click', () => {
-        if (!sel && !this._spendCredits(800)) return;
+        if (!unlocked) {
+          if (!this._spendCredits(r.price)) return;
+          this.state.unlockedRims.push(r.id);
+        }
         c.rimId = r.id;
         this._saveState();
         this._applySavedVehicleCustoms();
@@ -761,22 +782,28 @@ export class OwnershipSystem {
     }
     this.bodyEl.appendChild(rimGrid);
 
-    // Turbo Tuning
     const turboLbl = document.createElement('div');
     turboLbl.style.cssText = 'font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;margin-top:4px;';
-    turboLbl.textContent = 'Turbo Engine Tuning';
+    turboLbl.textContent = 'Turbo Engine Tuning (Boosts Acceleration & Top Speed)';
     this.bodyEl.appendChild(turboLbl);
 
     const turboGrid = document.createElement('div');
     turboGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:6px;';
     for (const t of CUSTOMS_TURBO) {
       const sel = c.turboId === t.id;
+      const unlocked = this.state.unlockedTurbos.includes(t.id);
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = `${t.name} ${t.price ? `($${t.price.toLocaleString('en-US')})` : '(FREE)'}`;
+      const costTxt = sel ? '(EQUIPPED)' : unlocked ? '(OWNED)' : t.price ? `($${t.price.toLocaleString('en-US')})` : '(FREE)';
+      b.textContent = `${t.name} ${costTxt}`;
       b.style.cssText = `padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(90,209,232,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(90,209,232,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10.5px;cursor:pointer;`;
       b.addEventListener('click', () => {
-        if (!sel && t.price > 0 && !this._spendCredits(t.price)) return;
+        if (!unlocked && t.price > 0) {
+          if (!this._spendCredits(t.price)) return;
+          this.state.unlockedTurbos.push(t.id);
+        } else if (!unlocked) {
+          this.state.unlockedTurbos.push(t.id);
+        }
         c.turboId = t.id;
         this._saveState();
         this._applySavedVehicleCustoms();
@@ -786,22 +813,27 @@ export class OwnershipSystem {
     }
     this.bodyEl.appendChild(turboGrid);
 
-    // Neon Underglow
     const neonLbl = document.createElement('div');
     neonLbl.style.cssText = 'font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;margin-top:4px;';
-    neonLbl.textContent = 'Neon Underglow Kit';
+    neonLbl.textContent = 'Neon Underglow Kit (Charge Once Per Unlock)';
     this.bodyEl.appendChild(neonLbl);
 
     const neonGrid = document.createElement('div');
     neonGrid.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr);gap:6px;';
     for (const n of CUSTOMS_NEON) {
       const sel = c.neonId === n.id;
+      const unlocked = this.state.unlockedNeons.includes(n.id);
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = n.name.split(' ')[0];
+      b.textContent = `${n.name.split(' ')[0]}${sel ? ' ✓' : unlocked ? '' : ` ($${n.price})`}`;
       b.style.cssText = `padding:8px 4px;border-radius:6px;border:1px solid ${sel ? 'rgba(226,136,180,0.8)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(226,136,180,0.18)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10px;cursor:pointer;`;
       b.addEventListener('click', () => {
-        if (!sel && n.price > 0 && !this._spendCredits(n.price)) return;
+        if (!unlocked && n.price > 0) {
+          if (!this._spendCredits(n.price)) return;
+          this.state.unlockedNeons.push(n.id);
+        } else if (!unlocked) {
+          this.state.unlockedNeons.push(n.id);
+        }
         c.neonId = n.id;
         this._saveState();
         this._applySavedVehicleCustoms();
@@ -811,18 +843,20 @@ export class OwnershipSystem {
     }
     this.bodyEl.appendChild(neonGrid);
 
-    // Custom Plate
     const plateRow = document.createElement('div');
     plateRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;';
     plateRow.innerHTML = `
-      <span style="font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;">CUSTOM PLATE ($250):</span>
+      <span style="font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;">CUSTOM PLATE ($250 once per plate):</span>
       <input id="custom-plate-input" type="text" maxlength="8" value="${escapeHtml(c.plate)}" style="padding:6px 10px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.45);color:#eef0f4;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;width:120px;" />
       <button id="save-plate-btn" type="button" style="padding:6px 12px;border-radius:5px;border:1px solid rgba(212,178,106,0.55);background:rgba(212,178,106,0.18);color:#eef0f4;font-size:10.5px;font-weight:600;cursor:pointer;">APPLY PLATE</button>
     `;
     plateRow.querySelector('#save-plate-btn')?.addEventListener('click', () => {
       const inp = plateRow.querySelector('#custom-plate-input');
       const cleaned = String(inp?.value || 'VICE06').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8) || 'VICE06';
-      if (cleaned !== c.plate && !this._spendCredits(250)) return;
+      if (!this.state.unlockedPlates.includes(cleaned)) {
+        if (!this._spendCredits(250)) return;
+        this.state.unlockedPlates.push(cleaned);
+      }
       c.plate = cleaned;
       this._saveState();
       this._applySavedVehicleCustoms();
@@ -859,7 +893,6 @@ export class OwnershipSystem {
         }
       });
 
-      // Underglow light & subtle strip attached to car chassis
       if (!this._underglowLight) {
         this._underglowLight = new THREE.PointLight('#2ae8ff', 0, 7.5, 1.8);
         this._underglowLight.position.set(0, 0.2, 0);
@@ -873,18 +906,29 @@ export class OwnershipSystem {
       }
     }
 
-    // Apply turbo tuning safely
-    if (this._baseVehicleAccel === null && typeof this.vehicle.maxEngineForce === 'number') {
-      this._baseVehicleAccel = this.vehicle.maxEngineForce;
-    }
-    if (this._baseVehicleTopSpeed === null && typeof this.vehicle.maxSpeedKmh === 'number') {
-      this._baseVehicleTopSpeed = this.vehicle.maxSpeedKmh;
-    }
-    if (this._baseVehicleAccel !== null && typeof this.vehicle.maxEngineForce === 'number') {
-      this.vehicle.maxEngineForce = this._baseVehicleAccel * turbo.mult;
-    }
-    if (this._baseVehicleTopSpeed !== null && typeof this.vehicle.maxSpeedKmh === 'number') {
-      this.vehicle.maxSpeedKmh = Math.round(this._baseVehicleTopSpeed * Math.sqrt(turbo.mult));
+    // Apply turbo tuning boost to acceleration and top speed
+    if (typeof this.vehicle.setPerformanceMult === 'function') {
+      this.vehicle.setPerformanceMult(turbo.mult);
+    } else {
+      if (typeof this.vehicle.maxEngineForce === 'number') {
+        if (this.vehicle._baseEngineForce === undefined) {
+          this.vehicle._baseEngineForce = this.vehicle.maxEngineForce;
+        }
+        this.vehicle.maxEngineForce = this.vehicle._baseEngineForce * turbo.mult;
+      }
+      if (typeof this.vehicle.engineForce === 'number') {
+        if (this.vehicle._baseEngineForceVal === undefined) {
+          this.vehicle._baseEngineForceVal = this.vehicle.engineForce;
+        }
+        this.vehicle.engineForce = this.vehicle._baseEngineForceVal * turbo.mult;
+      }
+      if (typeof this.vehicle.maxSpeedKmh === 'number') {
+        if (this.vehicle._baseMaxSpeedKmh === undefined) {
+          this.vehicle._baseMaxSpeedKmh = this.vehicle.maxSpeedKmh;
+        }
+        this.vehicle.maxSpeedKmh = Math.round(this.vehicle._baseMaxSpeedKmh * (1 + (turbo.mult - 1) * 0.7));
+      }
+      this.vehicle.performanceMult = turbo.mult;
     }
 
     const paintInd = document.getElementById('paint-ind');
@@ -925,22 +969,24 @@ export class OwnershipSystem {
   _applySavedOutfit() {
     const outfit = WARDROBE_OUTFITS.find((o) => o.id === this.state.equippedOutfit) || WARDROBE_OUTFITS[0];
     const chars = this.player?.getAll?.() || [];
+    const skinOrHeadRx = /(weapon|gun|head|hair|eye|skin|hand|finger|face|neck|ear|nose|mouth|lip|teeth|nail|arm_skin)/i;
     for (const ch of chars) {
       if (!ch?.pivot) continue;
       ch.pivot.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
-        const n = (obj.name || '').toLowerCase();
-        if (n.includes('weapon') || n.includes('gun') || n.includes('head') || n.includes('hair') || n.includes('eye')) return;
+        const objName = obj.name || '';
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (!m.color) continue;
+          const combined = `${objName} ${m.name || ''}`;
+          if (skinOrHeadRx.test(combined)) continue;
           if (!m.userData._origColorHex) {
             m.userData._origColorHex = '#' + m.color.getHexString();
           }
           if (!outfit.topTint) {
             m.color.set(m.userData._origColorHex);
           } else {
-            const isLower = n.includes('leg') || n.includes('pant') || n.includes('shoe') || n.includes('boot');
+            const isLower = /(leg|pant|shoe|boot|trouser|short|skirt)/i.test(combined);
             m.color.set(isLower ? outfit.bottomTint : outfit.topTint);
           }
         }

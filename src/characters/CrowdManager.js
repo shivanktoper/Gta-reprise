@@ -168,7 +168,7 @@ const STORY_NPCS = [
 
 /**
  * Populates all 5 regions with diverse Microsoft Rocketbox human .glb pedestrians
- * (frustumCulled = true for 60fps performance, zero white mannequins, zero duplicate clones),
+ * (frustumCulled = true for 60fps performance, zero blocky NPCs, zero white mannequins),
  * plus persistent Story NPCs and Red-Carpet Celebrity Movie Stars.
  */
 export class CrowdManager {
@@ -183,6 +183,7 @@ export class CrowdManager {
     this.targetCount = count;
     this.npcs = [];
     this.storyNpcs = [];
+    this.baseRigs = [];
     this.group = new THREE.Group();
     this.group.name = 'LivingPedestrianCrowd';
     this.scene.add(this.group);
@@ -260,7 +261,7 @@ export class CrowdManager {
 
   _clampToBounds(x, z) {
     const minX = (WORLD.bounds?.minX ?? -260) + 2;
-    const maxX = (WORLD.bounds?.maxX ?? 80) - 4;
+    const maxX = Math.min(WORLD.bounds?.maxX ?? 60, 60);
     const minZ = (WORLD.bounds?.minZ ?? -260) + 2;
     const maxZ = (WORLD.bounds?.maxZ ?? 260) - 2;
     return {
@@ -269,19 +270,27 @@ export class CrowdManager {
     };
   }
 
+  hideStoryNpc(storyId) {
+    for (const s of this.storyNpcs) {
+      if (s.storyId === storyId && s.pivot) {
+        s.pivot.visible = false;
+        s.hiddenBySwitch = true;
+      }
+    }
+  }
+
   populate(baseRigs) {
     const validRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
-    const fallbackRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton);
-    const pool = validRigs.length > 0 ? validRigs : fallbackRigs;
+    this.baseRigs = validRigs;
 
-    if (pool.length === 0) {
-      console.warn('[CrowdManager] No valid Rocketbox/rigged character GLBs available for crowd.');
+    if (validRigs.length === 0) {
+      console.warn('[CrowdManager] No real Rocketbox/human rigged character GLBs available for crowd.');
       return;
     }
 
-    const nonProtagonist = pool.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
-    const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : pool;
-    const femaleTemplates = pool.filter((r) => /female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
+    const nonProtagonist = validRigs.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
+    const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : validRigs;
+    const femaleTemplates = validRigs.filter((r) => /female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
     const maleTemplates = crowdTemplates.filter((r) => !/female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
 
     const rand = mulberry32(9001);
@@ -317,6 +326,7 @@ export class CrowdManager {
         displayName: spec.displayName,
         role: spec.role,
         isStoryNpc: true,
+        protected: true,
         isCelebrity: spec.id.startsWith('celeb_'),
         clone,
         pivot: clone.pivot,
@@ -403,6 +413,7 @@ export class CrowdManager {
   _rebuildSpatialGrid() {
     this.spatialGrid.clear();
     for (let i = 0; i < this.npcs.length; i++) {
+      if (!this.npcs[i]?.pivot?.visible) continue;
       const p = this.npcs[i].pivot.position;
       const cx = Math.floor(p.x / this.cellSize);
       const cz = Math.floor(p.z / this.cellSize);
@@ -435,6 +446,7 @@ export class CrowdManager {
 
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
+      if (!npc?.pivot || npc.hiddenBySwitch) continue;
       const pos = npc.pivot.position;
 
       if (npc.dead) {
@@ -603,7 +615,7 @@ export class CrowdManager {
         }
       }
 
-      pos.x = THREE.MathUtils.clamp(pos.x, WORLD.bounds.minX + 0.5, WORLD.bounds.maxX - 4);
+      pos.x = THREE.MathUtils.clamp(pos.x, WORLD.bounds.minX + 0.5, Math.min(WORLD.bounds.maxX - 4, 61.5));
       pos.z = THREE.MathUtils.clamp(pos.z, WORLD.bounds.minZ + 1, WORLD.bounds.maxZ - 1);
       pos.y = THREE.MathUtils.lerp(pos.y, sampleGroundHeight(pos.x, pos.z), Math.min(1, safeDt * 12));
       npc.pivot.rotation.y = npc.yaw;

@@ -1,12 +1,15 @@
+
 import * as THREE from 'three';
 
 export const WEATHER_STATES = ['clear', 'haze', 'overcast', 'storm'];
 
 const MAX_RAIN_CAPACITY = 1650;
 const MAX_SPLASH_CAPACITY = 520;
+const MAX_DUST_CAPACITY = 260;
 
 const RAIN_COUNTS = { low: 450, medium: 950, high: 1650 };
 const SPLASH_COUNTS = { low: 140, medium: 300, high: 520 };
+const DUST_COUNTS = { low: 80, medium: 160, high: 260 };
 
 const WEATHER_PRESETS = {
   clear: {
@@ -346,7 +349,10 @@ class ProceduralThunderAudio {
 }
 
 /**
- * Full 24-Hour Dynamic Weather, Atmosphere, Precipitation, Lightning, Wetness & Night-Trigger System.
+ * Full 24-Hour Dynamic Weather, Atmosphere, Precipitation, Lightning, Wetness & Night-Trigger System:
+ * - Pre-allocated InstancedMesh pools for rain streaks, terrain-sampled splashes, and wind/desert dust
+ * - Zero per-frame scene.traverse() or unpooled scene.add()
+ * - Explicit one-shot scanSceneForDynamicLights() after world build
  */
 export class WeatherTimeSystem {
   constructor(
@@ -384,7 +390,6 @@ export class WeatherTimeSystem {
       tireGrip: initPreset.tireGrip,
     };
 
-    // Shared shader uniforms for road wetness and animated rain ripples
     this.sharedUniforms = {
       uWetness: { value: initPreset.targetWetness },
       uRainIntensity: { value: initPreset.rainIntensity },
@@ -392,21 +397,21 @@ export class WeatherTimeSystem {
     };
     this.wetness = initPreset.targetWetness;
 
-    // Night-time / dusk dynamic object registries
     this._streetLamps = [];
     this._windowMaterials = [];
     this._neonMaterials = [];
     this._vehicleLights = [];
     this._scannedObjects = new WeakSet();
     this._scannedMaterials = new WeakSet();
-    this._lastScanCount = -1;
+    this._hasScannedWorld = false;
 
-    // Lightning state
+    // Pre-allocated pooled lightning bolts (reused without runtime scene.add/remove)
     this._lightningTimer = 4.0;
     this._lightningFlash = 0;
     this._boltTimer = 0;
     this._lightningGroup = new THREE.Group();
-    this._lightningGroup.name = 'ThunderLightningBolts';
+    this._lightningGroup.name = 'ThunderLightningBoltsPool';
+    this._lightningGroup.visible = false;
     this._boltMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(1.8, 2.1, 3.2),
       transparent: true,
@@ -414,21 +419,23 @@ export class WeatherTimeSystem {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this._boltMeshes = [];
+    this._boltPool = [];
     this.scene.add(this._lightningGroup);
+    this._initLightningPool();
 
     this.thunderAudio = new ProceduralThunderAudio();
 
-    // Upfront capacity allocation prevents buffer overflow when switching quality low -> high
     this._rainMaxCount = RAIN_COUNTS[quality] ?? MAX_RAIN_CAPACITY;
     this._splashMaxCount = SPLASH_COUNTS[quality] ?? MAX_SPLASH_CAPACITY;
+    this._dustMaxCount = DUST_COUNTS[quality] ?? MAX_DUST_CAPACITY;
     this._rainMesh = null;
     this._splashMesh = null;
+    this._dustMesh = null;
     this._rainParticles = [];
     this._splashParticles = [];
+    this._dustParticles = [];
     this._dummy = new THREE.Object3D();
 
-    // Reusable math vectors & colors
     this._sunDir = new THREE.Vector3();
     this._moonDir = new THREE.Vector3();
     this._keyDir = new THREE.Vector3();
@@ -451,6 +458,7 @@ export class WeatherTimeSystem {
 
     this._buildRainMeshes();
     this._buildSplashMeshes();
+    this._buildDustMeshes();
 
     this._onKeyDown = null;
     this._onPointerDown = () => this.thunderAudio.unlock();
@@ -478,6 +486,34 @@ export class WeatherTimeSystem {
 
   setGroundSampler(fn) {
     this.groundSampler = fn;
+  }
+
+  _initLightningPool() {
+    // Pre-build 4 distinct jagged lightning bolt templates in a pooled group
+    for (let b = 0; b < 4; b++) {
+      const boltGroup = new THREE.Group();
+      const buildBranch = (origin, segments, stepY, spread, radius) => {
+        const pts = [origin.clone()];
+        const cur = origin.clone();
+        for (let i = 0; i < segments; i++) {
+          cur.x += (Math.sin(b * 13.7 + i * 3.1) * 0.5) * spread;
+          cur.z += (Math.cos(b * 7.3 + i * 4.7) * 0.5) * spread;
+          cur.y -= stepY * (0.7 + ((i % 3) * 0.2));
+          pts.push(cur.clone());
+          if (segments > 5 && i > 1 && i < segments - 2 && i % 3 === 0) {
+            buildBranch(cur, 4, stepY * 0.85, spread * 0.8, radius * 0.52);
+          }
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const geo = new THREE.TubeGeometry(curve, segments * 2, radius, 4, false);
+        const mesh = new THREE.Mesh(geo, this._boltMat);
+        boltGroup.add(mesh);
+      };
+      buildBranch(new THREE.Vector3(0, 145, 0), 10, 13.0, 18, 0.72);
+      boltGroup.visible = false;
+      this._lightningGroup.add(boltGroup);
+      this._boltPool.push(boltGroup);
+    }
   }
 
   _buildRainMeshes() {
@@ -537,7 +573,34 @@ export class WeatherTimeSystem {
     }
   }
 
-  // --- Public Time & Weather Controls ---
+  _buildDustMeshes() {
+    const geo = new THREE.PlaneGeometry(0.28, 0.28);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#e6c9a8'),
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this._dustMesh = new THREE.InstancedMesh(geo, mat, MAX_DUST_CAPACITY);
+    this._dustMesh.frustumCulled = false;
+    this._dustMesh.count = 0;
+    this._dustMesh.name = 'AmbientDustInstanced';
+    this.scene.add(this._dustMesh);
+
+    for (let i = 0; i < MAX_DUST_CAPACITY; i++) {
+      this._dustParticles.push({
+        x: (Math.random() - 0.5) * 80,
+        yOffset: 0.2 + Math.random() * 6.5,
+        z: (Math.random() - 0.5) * 80,
+        groundY: 0,
+        vx: 1.4 + Math.random() * 2.2,
+        vz: 0.6 + Math.random() * 1.4,
+        phase: Math.random() * Math.PI * 2,
+        scale: 0.45 + Math.random() * 0.9,
+      });
+    }
+  }
 
   setTime(hour) {
     this.hour = ((hour % 24) + 24) % 24;
@@ -597,6 +660,10 @@ export class WeatherTimeSystem {
     return clamp(1.0 - wetnessPenalty - rainPenalty, 0.58, 1.0);
   }
 
+  getWeatherLabel() {
+    return WEATHER_PRESETS[this.targetWeather]?.label || String(this.targetWeather || 'CLEAR').toUpperCase();
+  }
+
   getWetness() {
     return this.wetness;
   }
@@ -614,8 +681,6 @@ export class WeatherTimeSystem {
       tireGrip: this.getTireGripMultiplier(),
     };
   }
-
-  // --- Scene Lighting & Material Registration ---
 
   registerStreetLamp(light, bulbMaterial = null, baseIntensity = 3.5, baseEmissive = 2.2) {
     if (light) light.castShadow = false;
@@ -655,11 +720,11 @@ export class WeatherTimeSystem {
   }
 
   /**
-   * Discovers streetlamps, building windows, neon signs, and vehicle lights across the scene.
-   * Safe to invoke multiple times as new districts/vehicles stream in.
+   * Scans the scene once after world build to cache streetlamps, building windows,
+   * neon signs, and vehicle lights. Never called per-frame.
    */
   scanSceneForDynamicLights() {
-    this._lastScanCount = this.scene.children.length;
+    this._hasScannedWorld = true;
 
     this.scene.traverse((obj) => {
       if (!this._scannedObjects.has(obj)) {
@@ -701,9 +766,8 @@ export class WeatherTimeSystem {
     this.quality = quality;
     this._rainMaxCount = Math.min(MAX_RAIN_CAPACITY, RAIN_COUNTS[quality] ?? MAX_RAIN_CAPACITY);
     this._splashMaxCount = Math.min(MAX_SPLASH_CAPACITY, SPLASH_COUNTS[quality] ?? MAX_SPLASH_CAPACITY);
+    this._dustMaxCount = Math.min(MAX_DUST_CAPACITY, DUST_COUNTS[quality] ?? MAX_DUST_CAPACITY);
   }
-
-  // --- Internal Update Steps ---
 
   _sampleTimeKeyframes(hour) {
     const h = ((hour % 24) + 24) % 24;
@@ -812,39 +876,23 @@ export class WeatherTimeSystem {
   }
 
   _spawnLightningBolt(focusPos) {
-    while (this._boltMeshes.length > 0) {
-      const m = this._boltMeshes.pop();
-      this._lightningGroup.remove(m);
-      m.geometry.dispose();
-    }
-
     const angle = Math.random() * Math.PI * 2;
     const dist = 140 + Math.random() * 190;
     const startX = focusPos.x + Math.cos(angle) * dist;
     const startZ = focusPos.z + Math.sin(angle) * dist;
-    const startY = Math.max(focusPos.y, 0) + 125 + Math.random() * 45;
+    const startY = Math.max(focusPos.y, 0);
 
-    const buildBranch = (origin, segments, stepY, spread, radius) => {
-      const pts = [origin.clone()];
-      const cur = origin.clone();
-      for (let i = 0; i < segments; i++) {
-        cur.x += (Math.random() - 0.5) * spread;
-        cur.z += (Math.random() - 0.5) * spread;
-        cur.y -= stepY * (0.7 + Math.random() * 0.6);
-        pts.push(cur.clone());
+    const activeIdx = Math.floor(Math.random() * this._boltPool.length);
+    for (let i = 0; i < this._boltPool.length; i++) {
+      this._boltPool[i].visible = i === activeIdx;
+    }
+    const chosen = this._boltPool[activeIdx];
+    if (chosen) {
+      chosen.position.set(startX, startY, startZ);
+      chosen.rotation.y = Math.random() * Math.PI * 2;
+    }
+    this._lightningGroup.visible = true;
 
-        if (segments > 5 && i > 1 && i < segments - 2 && Math.random() < 0.38) {
-          buildBranch(cur, 4, stepY * 0.85, spread * 0.8, radius * 0.52);
-        }
-      }
-      const curve = new THREE.CatmullRomCurve3(pts);
-      const geo = new THREE.TubeGeometry(curve, segments * 2, radius, 4, false);
-      const mesh = new THREE.Mesh(geo, this._boltMat);
-      this._lightningGroup.add(mesh);
-      this._boltMeshes.push(mesh);
-    };
-
-    buildBranch(new THREE.Vector3(startX, startY, startZ), 10, 12.5, 16, 0.72);
     this._boltTimer = 0.22;
     this._lightningFlash = 1.0;
 
@@ -871,13 +919,15 @@ export class WeatherTimeSystem {
       this._boltMat.opacity = clamp(this._boltTimer / 0.22, 0, 1) * flicker;
       if (this._boltTimer <= 0) {
         this._boltMat.opacity = 0;
+        this._lightningGroup.visible = false;
       }
     } else {
       this._boltMat.opacity = 0;
+      this._lightningGroup.visible = false;
     }
   }
 
-  _sampleSplashGroundY(x, z, fallbackY = 0) {
+  _sampleGroundY(x, z, fallbackY = 0) {
     const sampler =
       this.groundSampler ||
       (typeof window !== 'undefined' ? window.__worldGroundSampler : null);
@@ -887,10 +937,48 @@ export class WeatherTimeSystem {
     return 0;
   }
 
-  _updatePrecipitation(dt, focusPos, camera) {
+  _updatePrecipitation(dt, elapsed, focusPos, camera) {
     const rain = this.weatherMix.rainIntensity;
     const wind = this.weatherMix.windStrength;
+    const baseFocusY = Math.max(-2, focusPos.y || 0);
+    const camYaw = camera ? Math.atan2(camera.position.x - focusPos.x, camera.position.z - focusPos.z) : 0;
 
+    // 1. Pooled ambient/desert wind dust (reduced during heavy rain)
+    const dustFactor = clamp((1.0 - rain * 0.85) * (0.45 + wind * 0.55), 0.0, 1.0);
+    const activeDust = Math.min(MAX_DUST_CAPACITY, Math.floor(this._dustMaxCount * dustFactor));
+    this._dustMesh.count = activeDust;
+    if (activeDust > 0) {
+      const inDesert = focusPos.z > 280;
+      this._dustMesh.material.color.set(inDesert ? '#e09e6c' : '#e6d8c3');
+      this._dustMesh.material.opacity = (inDesert ? 0.24 : 0.11) * dustFactor;
+
+      const dSpan = 80;
+      const dHalf = dSpan * 0.5;
+      for (let i = 0; i < activeDust; i++) {
+        const d = this._dustParticles[i];
+        d.x += d.vx * (0.6 + wind) * dt;
+        d.z += d.vz * (0.6 + wind) * dt;
+        let wrapped = false;
+        if (d.x > dHalf) { d.x -= dSpan; wrapped = true; }
+        if (d.x < -dHalf) { d.x += dSpan; wrapped = true; }
+        if (d.z > dHalf) { d.z -= dSpan; wrapped = true; }
+        if (d.z < -dHalf) { d.z += dSpan; wrapped = true; }
+
+        if (wrapped || d.groundY === undefined) {
+          d.groundY = this._sampleGroundY(focusPos.x + d.x, focusPos.z + d.z, baseFocusY);
+        }
+
+        const hoverY = Math.max(-0.2, d.groundY) + d.yOffset + Math.sin(elapsed * 1.6 + d.phase) * 0.35;
+        this._dummy.position.set(focusPos.x + d.x, hoverY, focusPos.z + d.z);
+        this._dummy.rotation.set(0, camYaw, 0);
+        this._dummy.scale.setScalar(d.scale);
+        this._dummy.updateMatrix();
+        this._dustMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      this._dustMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 2. Pooled rain streaks & groundSampler-anchored rain splashes
     if (rain <= 0.02) {
       this._rainMesh.count = 0;
       this._splashMesh.count = 0;
@@ -911,7 +999,6 @@ export class WeatherTimeSystem {
     const windX = -5.5 * wind;
     const windZ = -3.2 * wind;
     const tiltZ = -0.16 * wind;
-    const camYaw = camera ? Math.atan2(camera.position.x - focusPos.x, camera.position.z - focusPos.z) : 0;
 
     this._rainMesh.material.opacity = 0.16 + rain * 0.34;
     this._splashMesh.material.opacity = 0.15 + rain * 0.28;
@@ -919,7 +1006,6 @@ export class WeatherTimeSystem {
     const boxSpan = 86;
     const halfSpan = boxSpan * 0.5;
     const maxY = 34;
-    const baseFocusY = Math.max(-2, focusPos.y || 0);
 
     for (let i = 0; i < activeRain; i++) {
       const p = this._rainParticles[i];
@@ -954,7 +1040,7 @@ export class WeatherTimeSystem {
         s.z = (Math.random() - 0.5) * 72;
         const gx = focusPos.x + s.x;
         const gz = focusPos.z + s.z;
-        const gy = this._sampleSplashGroundY(gx, gz, baseFocusY);
+        const gy = this._sampleGroundY(gx, gz, baseFocusY);
         s.y = Math.max(-0.2, gy) + 0.04;
       }
       const normAge = clamp(s.age / s.life, 0, 1);
@@ -1024,9 +1110,11 @@ export class WeatherTimeSystem {
   }
 
   update(dt, elapsed, focusPos = new THREE.Vector3(), camera = null) {
-    if (this.scene.children.length !== this._lastScanCount) {
+    // Only perform initial scan once if caller didn't invoke scanSceneForDynamicLights() yet
+    if (!this._hasScannedWorld && this.scene.children.length > 4) {
       this.scanSceneForDynamicLights();
     }
+    const safeFocus = focusPos && Number.isFinite(focusPos.x) ? focusPos : new THREE.Vector3();
 
     if (!this.paused && dt > 0) {
       this.hour = (this.hour + dt * this.timeScale) % 24;
@@ -1039,8 +1127,8 @@ export class WeatherTimeSystem {
 
     this._updateCelestialArcs();
     this._updateWeatherMix(dt);
-    this._updateLightning(dt, focusPos);
-    this._updatePrecipitation(dt, focusPos, camera);
+    this._updateLightning(dt, safeFocus);
+    this._updatePrecipitation(dt, elapsed, safeFocus, camera);
     this._updateDynamicSceneLights(elapsed);
 
     const storm = this.weatherMix.stormFactor;
@@ -1110,11 +1198,17 @@ export class WeatherTimeSystem {
       this._splashMesh.material.dispose();
       this.scene.remove(this._splashMesh);
     }
-    while (this._boltMeshes.length > 0) {
-      const m = this._boltMeshes.pop();
-      this._lightningGroup.remove(m);
-      m.geometry.dispose();
+    if (this._dustMesh) {
+      this._dustMesh.geometry.dispose();
+      this._dustMesh.material.dispose();
+      this.scene.remove(this._dustMesh);
     }
+    for (const bg of this._boltPool) {
+      bg.traverse((m) => {
+        if (m.geometry) m.geometry.dispose();
+      });
+    }
+    this._boltPool.length = 0;
     this._boltMat.dispose();
     this.scene.remove(this._lightningGroup);
   }

@@ -8,24 +8,39 @@ const HELI_SPAWNS = [
 ];
 
 const BOAT_SPAWNS = [
-  { id: 'boat_marina_a', label: 'Vice Harbor Slip A', x: 64, y: 0.0, z: -172, yaw: -Math.PI * 0.5, hull: '#f4f6fa', stripe: '#ff3b7f' },
-  { id: 'boat_marina_b', label: 'Vice Harbor Slip B', x: 64, y: 0.0, z: -210, yaw: -Math.PI * 0.5, hull: '#171c26', stripe: '#3cf2ff' },
-  { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 72, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
+  { id: 'boat_marina_a', label: 'Vice Harbor Slip A', x: 68, y: 0.0, z: -172, yaw: -Math.PI * 0.5, hull: '#f4f6fa', stripe: '#ff3b7f' },
+  { id: 'boat_marina_b', label: 'Vice Harbor Slip B', x: 68, y: 0.0, z: -210, yaw: -Math.PI * 0.5, hull: '#171c26', stripe: '#3cf2ff' },
+  { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 74, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
 ];
 
 /**
  * Flyable Helicopters & Drivable Speedboats for Vice City.
+ * - Accepts (scene, physicsWorld, options) OR legacy (scene, options)
  * - Helicopters spawn at Downtown Helipad, Vice Harbor, and Desert Airstrip
- * - Speedboats spawn at Vice Harbor Marina and Vice Beach Offshore
+ * - Speedboats remain strictly in water (x > 66) & exit cleanly onto nearest dock/shore
  * - [F] Board / Exit, [W/S] Collective / Throttle, [A/D] Yaw / Rudder,
- *   [Arrow Keys] Pitch & Roll, [L] Helicopter Searchlight, plus buoyant water wakes & audio.
+ *   [Arrow Keys] Pitch & Camera-Aligned Roll/Strafe, [L] Helicopter Searchlight
  */
 export class AircraftWatercraftSystem {
-  constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
+  constructor(scene, physicsWorldOrOpts = null, maybeOpts = {}) {
+    let physicsWorld = physicsWorldOrOpts;
+    let opts = maybeOpts;
+    if (
+      physicsWorldOrOpts &&
+      typeof physicsWorldOrOpts === 'object' &&
+      !physicsWorldOrOpts.bodies &&
+      !physicsWorldOrOpts.step &&
+      ('obstacles' in physicsWorldOrOpts || 'boxObstacles' in physicsWorldOrOpts || 'groundSampler' in physicsWorldOrOpts)
+    ) {
+      opts = physicsWorldOrOpts;
+      physicsWorld = opts.physicsWorld || null;
+    }
+
     this.scene = scene;
-    this.obstacles = obstacles;
-    this.boxObstacles = boxObstacles;
-    this.groundSampler = groundSampler;
+    this.physicsWorld = physicsWorld;
+    this.obstacles = opts?.obstacles || [];
+    this.boxObstacles = opts?.boxObstacles || [];
+    this.groundSampler = opts?.groundSampler || null;
 
     this.group = new THREE.Group();
     this.group.name = 'AircraftAndWatercraft';
@@ -78,7 +93,7 @@ export class AircraftWatercraftSystem {
       if (Number.isFinite(y)) return y;
     }
     if (x >= -125 && x <= -99 && z >= -116 && z <= -92) return 0.44;
-    if (x >= 12 && x <= 56 && z >= -264 && z <= -132) return 0.28;
+    if (x >= 12 && x <= 58 && z >= -264 && z <= -132) return 0.28;
     if (x >= -205 && x <= -159 && z >= -24 && z <= 24) return 0.16;
     return 0.0;
   }
@@ -128,7 +143,6 @@ export class AircraftWatercraftSystem {
     });
     const darkMetal = new THREE.MeshStandardMaterial({ color: '#171a22', roughness: 0.45, metalness: 0.78 });
 
-    // Fuselage cabin
     const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(1.05, 3.3, 8, 14), paintMat);
     fuselage.rotation.x = Math.PI * 0.5;
     fuselage.scale.set(1.02, 1.0, 1.12);
@@ -144,7 +158,6 @@ export class AircraftWatercraftSystem {
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.18, 2.5), accentMat);
     stripe.position.set(0, -0.06, 0.1);
 
-    // Tail boom & vertical stabilizer
     const tailBoom = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.38, 4.9, 10), paintMat);
     tailBoom.rotation.x = Math.PI * 0.5;
     tailBoom.position.set(0, 0.28, -3.7);
@@ -153,7 +166,6 @@ export class AircraftWatercraftSystem {
     const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 0.72), accentMat);
     tailFin.position.set(0, 0.78, -5.95);
 
-    // Landing skids
     for (const sx of [-1.02, 1.02]) {
       const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 3.9, 8), darkMetal);
       skid.rotation.x = Math.PI * 0.5;
@@ -168,7 +180,6 @@ export class AircraftWatercraftSystem {
       bodyGroup.add(skid, strutF, strutR);
     }
 
-    // Mast & Main Rotor
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.55, 10), darkMetal);
     mast.position.set(0, 1.25, 0);
     const mainRotor = new THREE.Group();
@@ -177,18 +188,17 @@ export class AircraftWatercraftSystem {
     const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 10.2), darkMetal);
     mainRotor.add(blade1, blade2);
 
-    // Tail Rotor
     const tailRotor = new THREE.Group();
     tailRotor.position.set(0.2, 0.85, -6.05);
     const t1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.55, 0.14), darkMetal);
     const t2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 1.55), darkMetal);
     tailRotor.add(t1, t2);
 
-    // Controllable Searchlight
+    // Searchlight & volumetric cone pointing cleanly straight downward (-Y) from nose turret
     const searchPivot = new THREE.Group();
     searchPivot.position.set(0, -0.78, 1.65);
     const searchLight = new THREE.SpotLight('#e6f4ff', 0, 110, Math.PI / 7, 0.45, 1.2);
-    searchLight.target.position.set(0, -28, 22);
+    searchLight.target.position.set(0, -36, 0);
     const beamCone = new THREE.Mesh(
       new THREE.ConeGeometry(6.8, 36, 20, 1, true),
       new THREE.MeshBasicMaterial({
@@ -200,14 +210,13 @@ export class AircraftWatercraftSystem {
         side: THREE.DoubleSide,
       })
     );
-    beamCone.position.set(0, -14, 11);
-    beamCone.rotation.x = -Math.PI * 0.35;
+    beamCone.position.set(0, -18, 0);
+    beamCone.rotation.set(0, 0, 0);
     beamCone.visible = false;
     searchPivot.add(searchLight, searchLight.target, beamCone);
 
     bodyGroup.add(fuselage, canopy, stripe, tailBoom, tailFin, mast, mainRotor, tailRotor, searchPivot);
 
-    // Helipad marker ring at spawn
     const padRing = new THREE.Mesh(
       new THREE.RingGeometry(4.2, 4.7, 32),
       new THREE.MeshBasicMaterial({ color: cfg.accent, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
@@ -241,7 +250,7 @@ export class AircraftWatercraftSystem {
   _createSpeedboat(cfg) {
     const root = new THREE.Group();
     root.name = `Speedboat_${cfg.id}`;
-    root.position.set(cfg.x, cfg.y + 0.25, cfg.z);
+    root.position.set(Math.max(66.5, cfg.x), cfg.y + 0.25, cfg.z);
     root.rotation.y = cfg.yaw;
 
     const bodyGroup = new THREE.Group();
@@ -271,13 +280,11 @@ export class AircraftWatercraftSystem {
     });
     const motorMat = new THREE.MeshStandardMaterial({ color: '#1b1f29', roughness: 0.35, metalness: 0.8 });
 
-    // Main hull
     const hull = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.82, 6.2), hullMat);
     hull.position.set(0, 0.12, -0.3);
     hull.castShadow = true;
     hull.receiveShadow = true;
 
-    // Tapered bow cone
     const bow = new THREE.Mesh(new THREE.ConeGeometry(1.55, 2.5, 4), hullMat);
     bow.rotation.y = Math.PI * 0.25;
     bow.rotation.x = Math.PI * 0.5;
@@ -285,24 +292,23 @@ export class AircraftWatercraftSystem {
     bow.position.set(0, 0.18, 3.85);
     bow.castShadow = true;
 
-    // Racing stripe
     const deckStripe = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 6.8), stripeMat);
     deckStripe.position.set(0, 0.55, 0.6);
 
-    // Wrap-around sport windshield
     const shield = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.52, 0.14), glassMat);
     shield.position.set(0, 0.78, 1.25);
     shield.rotation.x = -0.58;
 
-    // Cockpit interior & seats
-    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.35, 2.9), new THREE.MeshStandardMaterial({ color: '#272c36', roughness: 0.8 }));
+    const cockpit = new THREE.Mesh(
+      new THREE.BoxGeometry(1.85, 0.35, 2.9),
+      new THREE.MeshStandardMaterial({ color: '#272c36', roughness: 0.8 })
+    );
     cockpit.position.set(0, 0.42, -0.35);
     const helmSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.6, 0.55), seatMat);
     helmSeat.position.set(-0.46, 0.68, -0.15);
     const passSeat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.6, 0.55), seatMat);
     passSeat.position.set(0.46, 0.68, -0.15);
 
-    // Twin Outboard Engines
     for (const mx of [-0.48, 0.48]) {
       const motor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.88, 0.56), motorMat);
       motor.position.set(mx, 0.32, -3.55);
@@ -449,6 +455,45 @@ export class AircraftWatercraftSystem {
     }
   }
 
+  spawnVehicle(type = 'heli', pos = new THREE.Vector3(0, 0, 0)) {
+    const id = `owned_${type}_${Date.now()}`;
+    const isHeli = /heli|chopper|sparrow|air/i.test(String(type));
+    const sx = Number.isFinite(pos?.x) ? pos.x : 0;
+    const sz = Number.isFinite(pos?.z) ? pos.z : 0;
+
+    if (isHeli) {
+      const gy = this._sampleGround(sx, sz);
+      const craft = this._createHelicopter({
+        id,
+        label: 'Sparrow Air-One',
+        x: sx,
+        y: gy,
+        z: sz,
+        yaw: 0,
+        paint: '#141a24',
+        accent: '#d4b26a',
+      });
+      this.group.add(craft.root);
+      this.crafts.push(craft);
+      return craft;
+    }
+
+    const bx = sx > 67.0 ? sx : 72.0;
+    const craft = this._createSpeedboat({
+      id,
+      label: 'Marlin Offshore 38',
+      x: bx,
+      y: 0.0,
+      z: sz,
+      yaw: Math.PI,
+      hull: '#f4f6fa',
+      stripe: '#d4b26a',
+    });
+    this.group.add(craft.root);
+    this.crafts.push(craft);
+    return craft;
+  }
+
   toggleSearchlight() {
     if (!this.activeCraft || this.activeCraft.kind !== 'helicopter') return false;
     const h = this.activeCraft;
@@ -498,7 +543,6 @@ export class AircraftWatercraftSystem {
     const groundY = this._sampleGround(cp.x, cp.z);
 
     if (craft.kind === 'helicopter') {
-      // Safe auto-settle if exiting close to ground, or parachute-safe drop to groundY
       if (cp.y - groundY < 4.5) {
         cp.y = groundY + 1.25;
         craft.vel.set(0, 0, 0);
@@ -512,11 +556,19 @@ export class AircraftWatercraftSystem {
     const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), craft.yaw);
     let exitX = cp.x - right.x * 2.8;
     let exitZ = cp.z - right.z * 2.8;
-    // If exiting a boat near shore/marina, place cleanly onto nearby land or shallow dock edge
-    if (craft.kind === 'speedboat' && exitX > 48 && exitZ > -130) {
-      exitX = Math.min(exitX, 44);
+    let exitY = this._sampleGround(exitX, exitZ);
+
+    if (craft.kind === 'speedboat') {
+      // Place player safely on the nearest dry dock (Vice Harbor Pier) or dry beach shore (x < 64.0)
+      if (cp.z <= -132 && cp.x <= 98) {
+        exitX = 56.0;
+        exitZ = THREE.MathUtils.clamp(cp.z, -258, -136);
+      } else {
+        exitX = 60.0;
+        exitZ = THREE.MathUtils.clamp(cp.z, -240, 240);
+      }
+      exitY = Math.max(0.05, this._sampleGround(exitX, exitZ));
     }
-    const exitY = this._sampleGround(exitX, exitZ);
 
     this.activeCraft = null;
     this.pilot = null;
@@ -565,19 +617,17 @@ export class AircraftWatercraftSystem {
 
   update(dt, elapsed, { input = null, playerPos = null, inVehicle = false } = {}) {
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
-    const minX = (WORLD?.bounds?.minX ?? -260) + 4;
     const maxX = Math.max(WORLD?.bounds?.maxX ?? 180, 180);
     const minZ = (WORLD?.bounds?.minZ ?? -260) + 4;
     const maxZ = (WORLD?.bounds?.maxZ ?? 260) - 4;
 
-    // Proximity prompt when on foot
     if (!this.activeCraft && !inVehicle && playerPos) {
       const near = this.findNearestCraft(playerPos, 5.2);
       this._nearestCraft = near;
       if (this._promptEl) {
         if (near) {
           this._promptEl.textContent = near.kind === 'helicopter'
-            ? `[F] Fly ${near.label} · Helicopter (W/S Lift · Arrows Pitch/Roll · L Light)`
+            ? `[F] Fly ${near.label} · Helicopter (W/S Lift · A/D Yaw · Arrows Fly · L Light)`
             : `[F] Pilot ${near.label} · Speedboat (W/S Throttle · A/D Rudder)`;
           this._promptEl.style.opacity = '1';
         } else {
@@ -589,7 +639,6 @@ export class AircraftWatercraftSystem {
       this._promptEl.style.opacity = '0';
     }
 
-    // Update all crafts
     for (const c of this.crafts) {
       const isActive = c === this.activeCraft;
 
@@ -600,49 +649,94 @@ export class AircraftWatercraftSystem {
         c.tailRotor.rotation.x += safeDt * (c.rotorSpeed * 1.35);
 
         if (isActive && input) {
-          const axes = input.getMoveAxes();
-          const collective = axes.forward; // W = +1 lift, S = -1 descend
-          const yawInput = -axes.right;    // A = +1 left yaw, D = -1 right yaw
+          const collective = (input.isDown('KeyW') ? 1 : 0) - (input.isDown('KeyS') ? 1 : 0);
+          const yawInput = (input.isDown('KeyA') ? 1 : 0) - (input.isDown('KeyD') ? 1 : 0);
           const pitchIn = (input.isDown('ArrowUp') ? 1 : 0) - (input.isDown('ArrowDown') ? 1 : 0);
-          const rollIn = (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0);
+          // Inverted ArrowLeft/ArrowRight roll & strafe to match camera perspective
+          const rollIn = (input.isDown('ArrowLeft') ? 1 : 0) - (input.isDown('ArrowRight') ? 1 : 0);
 
           c.yaw += yawInput * 1.75 * safeDt;
           const targetPitch = pitchIn * 0.34;
-          const targetRoll = -rollIn * 0.32;
+          const targetRoll = rollIn * 0.32;
           c.pitch = THREE.MathUtils.lerp(c.pitch, targetPitch, safeDt * 4.5);
           c.roll = THREE.MathUtils.lerp(c.roll, targetRoll, safeDt * 4.5);
 
           this._tmpFwd.set(Math.sin(c.yaw), 0, Math.cos(c.yaw));
-          this._tmpRight.set(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
+          this._tmpRight.set(-Math.cos(c.yaw), 0, Math.sin(c.yaw));
 
-          // Vertical lift + gravity settle
           if (collective > 0) {
             c.vel.y += 24.0 * collective * safeDt;
           } else if (collective < 0) {
             c.vel.y += 20.0 * collective * safeDt;
           } else {
-            // Hover assist damping
             c.vel.y *= Math.exp(-3.5 * safeDt);
           }
 
-          // Horizontal thrust from cyclic pitch/roll
           const airThrust = 38.0;
           c.vel.addScaledVector(this._tmpFwd, pitchIn * airThrust * safeDt);
           c.vel.addScaledVector(this._tmpRight, rollIn * airThrust * 0.72 * safeDt);
 
-          // Air drag
           c.vel.x *= Math.exp(-0.85 * safeDt);
           c.vel.z *= Math.exp(-0.85 * safeDt);
           c.vel.y = THREE.MathUtils.clamp(c.vel.y, -18, 22);
 
+          const prevY = c.root.position.y;
           c.root.position.addScaledVector(c.vel, safeDt);
           c.root.position.x = THREE.MathUtils.clamp(c.root.position.x, -1100, 1100);
           c.root.position.z = THREE.MathUtils.clamp(c.root.position.z, -1100, 1100);
           c.root.position.y = Math.min(185, c.root.position.y);
 
-          const groundY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
-          if (c.root.position.y <= groundY) {
-            c.root.position.y = groundY;
+          let minFloorY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
+
+          // Building AABB collision: roof landing + lateral wall push-out
+          const hPad = 2.8;
+          for (let i = 0; i < this.boxObstacles.length; i++) {
+            const b = this.boxObstacles[i];
+            if (!b) continue;
+            const bTop = (b.maxY ?? 24) + 1.25;
+            if (
+              c.root.position.x > b.minX - hPad &&
+              c.root.position.x < b.maxX + hPad &&
+              c.root.position.z > b.minZ - hPad &&
+              c.root.position.z < b.maxZ + hPad
+            ) {
+              if (prevY >= bTop - 0.65 && c.root.position.y <= bTop) {
+                minFloorY = Math.max(minFloorY, bTop);
+              } else if (c.root.position.y < bTop - 0.5) {
+                const dl = c.root.position.x - (b.minX - hPad);
+                const dr = (b.maxX + hPad) - c.root.position.x;
+                const dt2 = c.root.position.z - (b.minZ - hPad);
+                const db = (b.maxZ + hPad) - c.root.position.z;
+                const m = Math.min(dl, dr, dt2, db);
+                if (m === dl) { c.root.position.x = b.minX - hPad; c.vel.x = Math.min(0, c.vel.x); }
+                else if (m === dr) { c.root.position.x = b.maxX + hPad; c.vel.x = Math.max(0, c.vel.x); }
+                else if (m === dt2) { c.root.position.z = b.minZ - hPad; c.vel.z = Math.min(0, c.vel.z); }
+                else { c.root.position.z = b.maxZ + hPad; c.vel.z = Math.max(0, c.vel.z); }
+              }
+            }
+          }
+
+          // Low-altitude tree/pole obstacle collision
+          if (c.root.position.y < minFloorY + 10.5) {
+            for (let i = 0; i < this.obstacles.length; i++) {
+              const ob = this.obstacles[i];
+              if (!ob) continue;
+              const minR = (ob.radius || 0.7) + 2.2;
+              const dx = c.root.position.x - ob.x;
+              const dz = c.root.position.z - ob.z;
+              const d2 = dx * dx + dz * dz;
+              if (d2 < minR * minR && d2 > 0.0001) {
+                const d = Math.sqrt(d2);
+                c.root.position.x = ob.x + (dx / d) * minR;
+                c.root.position.z = ob.z + (dz / d) * minR;
+                c.vel.x *= 0.5;
+                c.vel.z *= 0.5;
+              }
+            }
+          }
+
+          if (c.root.position.y <= minFloorY) {
+            c.root.position.y = minFloorY;
             c.vel.y = Math.max(0, c.vel.y);
             c.vel.x *= 0.92;
             c.vel.z *= 0.92;
@@ -653,10 +747,9 @@ export class AircraftWatercraftSystem {
           c.bodyGroup.rotation.z = c.roll;
 
           this.speedKmh = Math.round(Math.hypot(c.vel.x, c.vel.z) * 3.6);
-          this.altitude = Math.max(0, Math.round(c.root.position.y - groundY));
+          this.altitude = Math.max(0, Math.round(c.root.position.y - minFloorY));
           this._syncPilotSeat(c);
         } else {
-          // Unpiloted helicopter gently settles to ground if airborne
           const groundY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
           if (c.root.position.y > groundY + 0.05) {
             c.vel.y = Math.max(-8, c.vel.y - 6.5 * safeDt);
@@ -691,13 +784,13 @@ export class AircraftWatercraftSystem {
           const nextX = c.root.position.x + this._tmpFwd.x * c.speed * safeDt;
           const nextZ = c.root.position.z + this._tmpFwd.z * c.speed * safeDt;
 
-          // Keep speedboats in water / marina basin (east of x = 49 or north harbor basin z < -130)
-          const validWater = nextX >= 49 || (nextZ <= -135 && nextX >= 22);
-          if (validWater) {
-            c.root.position.x = THREE.MathUtils.clamp(nextX, 22, maxX + 180);
-            c.root.position.z = THREE.MathUtils.clamp(nextZ, minZ - 120, maxZ + 120);
+          // Keep speedboats strictly in water (x > 66)
+          if (nextX > 66.0) {
+            c.root.position.x = THREE.MathUtils.clamp(nextX, 66.2, maxX + 260);
+            c.root.position.z = THREE.MathUtils.clamp(nextZ, minZ - 160, maxZ + 160);
           } else {
-            c.speed *= 0.35;
+            c.root.position.x = Math.max(66.2, c.root.position.x);
+            c.speed *= 0.25;
           }
 
           const bowPlane = THREE.MathUtils.clamp(-c.speed * 0.0045, -0.14, 0.08);
@@ -712,6 +805,7 @@ export class AircraftWatercraftSystem {
           this._syncPilotSeat(c);
         } else {
           c.speed *= Math.exp(-1.8 * safeDt);
+          c.root.position.x = Math.max(66.2, c.root.position.x);
           c.root.position.y = 0.25 + waveY;
           c.bodyGroup.rotation.z = waveRoll;
           c.bodyGroup.rotation.x = THREE.MathUtils.lerp(c.bodyGroup.rotation.x, 0, safeDt * 4);
@@ -719,7 +813,6 @@ export class AircraftWatercraftSystem {
       }
     }
 
-    // Update water wake particles
     if (this._wakeMesh) {
       for (let i = 0; i < this._wakeParticles.length; i++) {
         const p = this._wakeParticles[i];
@@ -740,11 +833,10 @@ export class AircraftWatercraftSystem {
       this._wakeMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Update active HUD & engine audio
     if (this.activeCraft) {
       if (this._hudEl) {
         if (this.activeCraft.kind === 'helicopter') {
-          this._hudEl.textContent = `HELI · ${this.speedKmh} KM/H · ALT ${this.altitude}M · [W/S] LIFT [ARROWS] FLY [L] LIGHT [F] EXIT`;
+          this._hudEl.textContent = `HELI · ${this.speedKmh} KM/H · ALT ${this.altitude}M · [W/S] LIFT [A/D] YAW [ARROWS] FLY [L] LIGHT [F] EXIT`;
         } else {
           this._hudEl.textContent = `BOAT · ${this.speedKmh} KM/H · [W/S] THROTTLE [A/D] RUDDER [F] EXIT`;
         }

@@ -3,22 +3,29 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
-let loader = null;
-function getLoader() {
-  if (!loader) {
-    loader = new GLTFLoader();
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/gltf/');
-    draco.preload();
-    loader.setDRACOLoader(draco);
-    loader.setMeshoptDecoder(MeshoptDecoder);
+let sharedLoader = null;
+let sharedDraco = null;
+
+function getSharedDracoLoader() {
+  if (!sharedDraco) {
+    sharedDraco = new DRACOLoader();
+    sharedDraco.setDecoderPath('/draco/gltf/');
+    sharedDraco.preload();
   }
-  return loader;
+  return sharedDraco;
+}
+
+function getLoader() {
+  if (!sharedLoader) {
+    sharedLoader = new GLTFLoader();
+    sharedLoader.setDRACOLoader(getSharedDracoLoader());
+    sharedLoader.setMeshoptDecoder(MeshoptDecoder);
+  }
+  return sharedLoader;
 }
 
 const cache = new Map();
 
-// Shared clearcoat glass material & fallback lamp geometry to minimize shader compilations & VRAM
 let sharedGlassMaterial = null;
 let sharedFallbackBulbGeo = null;
 
@@ -63,8 +70,8 @@ export function loadCarAsset(url) {
 /**
  * Instantiates any real CC0 / Ferrari .glb vehicle model normalized to targetLength (+Z forward),
  * configures shared clearcoat PBR glass & paint materials, attaches wheel pivots directly to
- * bodyBounceGroup so wheel rotation.x always aligns with the lateral axle regardless of GLB Y-rotation,
- * and returns { root, bodyBounceGroup, model, wheels, headlightMats, taillightMats, url, bounds }.
+ * bodyBounceGroup so wheel rotation.x always aligns with the lateral axle (+X) regardless of
+ * GLB orientation, and returns { root, bodyBounceGroup, model, wheels, headlightMats, taillightMats, url, bounds }.
  */
 export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   paintColor = null,
@@ -161,17 +168,21 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
       object.material = Array.isArray(object.material) ? nextMats : nextMats[0];
     }
 
-    if (/(wheel|tire|tyre)/i.test(object.name || '') && !/(wheel|tire|tyre)/i.test(object.parent?.name || '')) {
+    if (
+      /(wheel|tire|tyre)/i.test(object.name || '') &&
+      !/steering/i.test(object.name || '') &&
+      !/(wheel|tire|tyre)/i.test(object.parent?.name || '')
+    ) {
       candidateWheels.push(object);
     }
   });
 
-  // Attach wheel pivots directly to bodyBounceGroup (normalized +Z forward, +X lateral axle)
-  // so pivot.rotation.x ALWAYS spins around the car's true axle even on Y-rotated GLBs!
+  bodyBounceGroup.updateMatrixWorld(true);
   const wBox = new THREE.Box3();
   const wCenter = new THREE.Vector3();
   for (const w of candidateWheels) {
     wBox.setFromObject(w);
+    if (wBox.isEmpty()) continue;
     wBox.getCenter(wCenter);
     const localCenter = bodyBounceGroup.worldToLocal(wCenter.clone());
 
@@ -179,6 +190,7 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
     pivot.name = `WheelPivot_${w.name}`;
     pivot.position.copy(localCenter);
     bodyBounceGroup.add(pivot);
+    pivot.updateMatrixWorld(true);
     pivot.attach(w);
     wheels.push(pivot);
   }

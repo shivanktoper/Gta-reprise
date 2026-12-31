@@ -1,9 +1,9 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { WorldPhysicsFoley } from './WorldPhysicsFoley.js';
 import { WildlifeSystem } from './WildlifeSystem.js';
-import { InteriorBuilder } from './InteriorBuilder.js';
 import {
   loadPbrTextureSet,
   createFacadeWindowTextures,
@@ -37,20 +37,21 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
 
 /**
  * Builds the Ocean Drive Miami Beachfront district (Region 1 Core):
- * - Non-tiling rainwater-sheet asphalt shaders, coastal turnaround barriers
- * - Grounded Art Deco hotels with clean fluted facade pilasters, 3D mullions, balconies,
+ * - Non-tiling rainwater-sheet asphalt shaders
+ * - Grounded Art Deco hotels with fluted facade pilasters, 3D mullions, balconies,
  *   billowing storefronts, lit alleyways
- * - Enterable Club Vice (z=102) & Safehouse Lobby (z=-16) ground-floor interiors
- * - Boardwalk kiosk shops, beach cabanas, lifeguard tower, shoreline foam & buoy boundary
- * - Gnarled banyan/mangrove oaks & ribbed-bark royal palms with flared roots, leaf canopy clusters & dense undergrowth
+ * - Boardwalk kiosk shops, lifeguard towers, shoreline foam & swim buoy line (no invisible ocean walls)
+ * - Gnarled banyan/mangrove oaks & ribbed-bark royal palms cleared from interior doorways
  * - WildlifeSystem & WorldPhysicsFoley integration
+ * - Single-instance architecture: does NOT instantiate RegionManager or InteriorBuilder
  */
 export class CityBuilder {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true, oceanSystem = null } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
     this.createPerimeterWalls = createPerimeterWalls;
+    this.oceanSystem = oceanSystem || (typeof window !== 'undefined' ? window.__oceanSystem : null);
 
     this.group = new THREE.Group();
     this.group.name = 'OceanDriveCity';
@@ -71,6 +72,7 @@ export class CityBuilder {
     this.crosswalkPhase = 0;
     this.crosswalkGreen = true;
     this.groundBody = null;
+    this._physicsBodies = [];
 
     this.shallowWaterMaxX = WORLD.waterlineX + 10.0;
     this._buoyWarningCooldown = 0;
@@ -79,11 +81,6 @@ export class CityBuilder {
       maxAnisotropy: this.maxAnisotropy,
     });
     this.wildlife = new WildlifeSystem(this.scene);
-    this.interiors = new InteriorBuilder(this.scene, this.physicsWorld, {
-      maxAnisotropy: this.maxAnisotropy,
-      obstacles: this.obstacles,
-      boxObstacles: this.boxObstacles,
-    });
 
     this._buildTextures();
     this._buildRoadAndGround();
@@ -95,14 +92,25 @@ export class CityBuilder {
     this._buildTreesAndUndergrowth();
     this._buildStreetPropsAndLamps();
 
-    // Populate walk-in Club Vice & Safehouse Lobby ground-floor interiors
-    this.interiors.buildSafehouseLobby();
-    this.interiors.buildClubVice();
-    this.cameraOccluders.push(...this.interiors.cameraOccluders);
-
     if (this.createPerimeterWalls) {
       this._buildPhysicsBounds();
     }
+  }
+
+  _addPhysicsBody(body) {
+    this.physicsWorld.addBody(body);
+    this._physicsBodies.push(body);
+    return body;
+  }
+
+  _isNearInteriorZone(x, z) {
+    // Keep clear of Vice Ocean Diner (x: 21..44, z: 23..49) and Club Vice (x: 21..44, z: -53..-27)
+    if (x >= 20 && x <= 44 && z >= 23 && z <= 49) return true;
+    if (x >= 20 && x <= 44 && z >= -53 && z <= -27) return true;
+    // Clear explicit former oak blockers near doorways
+    if (Math.hypot(x - 27.2, z - 42) < 4.5) return true;
+    if (Math.hypot(x - 25.2, z + 38) < 4.5) return true;
+    return false;
   }
 
   _registerBoxCollider(centerX, centerZ, halfW, halfD) {
@@ -338,8 +346,11 @@ export class CityBuilder {
       this.group.add(apron);
     }
 
-    this._buildCoastalTurnaroundBarrier(-154, 1);
-    this._buildCoastalTurnaroundBarrier(154, -1);
+    // Only place turnaround barriers in standalone Ocean Drive slice mode
+    if (this.createPerimeterWalls) {
+      this._buildCoastalTurnaroundBarrier(-154, 1);
+      this._buildCoastalTurnaroundBarrier(154, -1);
+    }
 
     const sideRoadMat = this._applyRainwaterSheetShader(
       new THREE.MeshStandardMaterial({
@@ -394,11 +405,13 @@ export class CityBuilder {
 
       const bulb = new THREE.Mesh(alleyGlowGeo, alleyLampMat);
       bulb.position.set(WORLD.hotelBackX + 2, 4.26, az);
+      bulb.userData.isStreetLamp = true;
       this.group.add(bulb);
 
       if (i % 2 === 0) {
         const pl = new THREE.PointLight('#ffbf84', 12, 22, 1.6);
         pl.position.set(WORLD.hotelBackX - 2, 4.0, az);
+        pl.userData.isStreetLamp = true;
         this.group.add(pl);
       }
     }
@@ -507,16 +520,23 @@ export class CityBuilder {
     const studs = buildInstanced(studGeo, studMat, studMatrices);
     if (studs) this.group.add(studs);
 
+    // Strictly bounded to X [-300..-10], Z [-280..280] so zero overlap with outer terrains or northApron
     const cityBase = new THREE.Mesh(
-      new THREE.PlaneGeometry(310, 620),
-      new THREE.MeshStandardMaterial({ color: '#343846', roughness: 0.86, metalness: 0.04 })
+      new THREE.PlaneGeometry(290, 560),
+      new THREE.MeshStandardMaterial({
+        color: '#343846',
+        roughness: 0.86,
+        metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: 6,
+        polygonOffsetUnits: 6,
+      })
     );
     cityBase.rotation.x = -Math.PI / 2;
-    cityBase.position.set(-165, -0.04, 0);
+    cityBase.position.set(-155, -0.04, 0);
     cityBase.receiveShadow = true;
     this.group.add(cityBase);
 
-    // Bounded ground body when integrated into larger 5-region open world so negative-Y canyon/ocean beds stay unobstructed
     this.groundBody = new CANNON.Body({
       mass: 0,
       material: new CANNON.Material('asphalt'),
@@ -525,10 +545,11 @@ export class CityBuilder {
       this.groundBody.addShape(new CANNON.Plane());
       this.groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
     } else {
-      this.groundBody.addShape(new CANNON.Box(new CANNON.Vec3(195, 1.0, 310)));
-      this.groundBody.position.set(-125, -1.0, 0);
+      // Bounded urban ground slab X [-300..70], Z [-280..280]
+      this.groundBody.addShape(new CANNON.Box(new CANNON.Vec3(185, 1.0, 280)));
+      this.groundBody.position.set(-115, -1.0, 0);
     }
-    this.physicsWorld.addBody(this.groundBody);
+    this._addPhysicsBody(this.groundBody);
   }
 
   _buildCoastalTurnaroundBarrier(zPos, faceDir) {
@@ -570,7 +591,7 @@ export class CityBuilder {
     const bBody = new CANNON.Body({ mass: 0 });
     bBody.addShape(new CANNON.Box(new CANNON.Vec3(WORLD.roadHalfWidth + 1.2, 0.8, 0.7)));
     bBody.position.set(0, 0.8, zPos);
-    this.physicsWorld.addBody(bBody);
+    this._addPhysicsBody(bBody);
   }
 
   _buildCrosswalks() {
@@ -636,7 +657,7 @@ export class CityBuilder {
         const sigBody = new CANNON.Body({ mass: 0 });
         sigBody.addShape(new CANNON.Cylinder(0.16, 0.18, 3.1, 8));
         sigBody.position.set(px, WORLD.curbHeight + 1.55, pz);
-        this.physicsWorld.addBody(sigBody);
+        this._addPhysicsBody(sigBody);
       }
     }
 
@@ -649,11 +670,12 @@ export class CityBuilder {
       { name: 'DELANO', sub: 'MIAMI BEACH', z: -102, w: 24, h: 24, d: 22, body: '#f7eee8', trim: '#e6ddd4', neon: '#ff49b0', accent: '#3cf2ff', style: 'tower' },
       { name: 'CARLYLE', sub: 'HOTEL & BAR', z: -76, w: 22, h: 17, d: 21, body: '#f4dcc8', trim: '#e6d3c2', neon: '#3cf2ff', accent: '#ffba52', style: 'streamline' },
       { name: 'COLONY', sub: 'OCEAN DRIVE', z: -36, w: 24, h: 18, d: 22, body: '#cdebe6', trim: '#dbe6e4', neon: '#ff52b8', accent: '#54f0ff', style: 'stepped' },
-      { name: 'PALOMA', sub: 'SAFEHOUSE LOBBY', z: -16, w: 15, h: 22, d: 22, body: '#f9d4dc', trim: '#efe3e6', neon: '#ff9642', accent: '#3cf2ff', style: 'tower', enterable: true },
+      { name: 'PALOMA', sub: 'OCEAN RESORT', z: -16, w
+: 15, h: 22, d: 22, body: '#f9d4dc', trim: '#efe3e6', neon: '#ff9642', accent: '#3cf2ff', style: 'tower' },
       { name: 'BREAKWATER', sub: 'CLUB & LOUNGE', z: 14, w: 20, h: 19, d: 22, body: '#f2e8f5', trim: '#e8e2ec', neon: '#36f5ff', accent: '#ff47be', style: 'streamline' },
       { name: 'STARLIGHT', sub: 'CAFE & HOTEL', z: 36, w: 21, h: 15, d: 22, body: '#f7e4b8', trim: '#ede2cb', neon: '#ff4eb8', accent: '#ffe16b', style: 'stepped' },
       { name: 'VERANDA', sub: 'BEACH RESORT', z: 76, w: 22, h: 20, d: 22, body: '#d8e6f7', trim: '#dde5ef', neon: '#ff60a0', accent: '#48f2ff', style: 'tower' },
-      { name: 'CLUB VICE', sub: 'NIGHTCLUB & BAR', z: 102, w: 24, h: 23, d: 22, body: '#f5ccd9', trim: '#ece0e5', neon: '#ff2f92', accent: '#36f5ff', style: 'streamline', enterable: true },
+      { name: 'CLUB VICE', sub: 'HOTEL & SUITES', z: 102, w: 24, h: 23, d: 22, body: '#f5ccd9', trim: '#ece0e5', neon: '#ff2f92', accent: '#36f5ff', style: 'streamline' },
     ];
 
     const awningColors = ['#d94a7b', '#229c91', '#d87e34', '#2e9bc4', '#8e4fc4'];
@@ -732,6 +754,9 @@ export class CityBuilder {
         reflectivity: 0.88,
         envMapIntensity: 1.25,
       });
+      glassMat.userData.isWindowFacade = true;
+      glassMat.userData.dayEmissive = 0.25;
+      glassMat.userData.nightEmissive = 0.95;
 
       const trimMat = new THREE.MeshStandardMaterial({
         color: cfg.trim,
@@ -742,28 +767,15 @@ export class CityBuilder {
       });
 
       const coreDepth = cfg.d - 0.52;
-      if (cfg.enterable) {
-        const upperH = cfg.h - 4.4;
-        const upperCore = new THREE.Mesh(
-          new THREE.BoxGeometry(coreDepth, upperH, cfg.w),
-          [glassMat, bodyMat, bodyMat, bodyMat, bodyMat, bodyMat]
-        );
-        upperCore.position.set(-0.26, 4.4 + upperH * 0.5, 0);
-        upperCore.castShadow = true;
-        upperCore.receiveShadow = true;
-        building.add(upperCore);
-        this.cameraOccluders.push(upperCore);
-      } else {
-        const coreMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(coreDepth, cfg.h, cfg.w),
-          [glassMat, bodyMat, bodyMat, bodyMat, bodyMat, bodyMat]
-        );
-        coreMesh.position.set(-0.26, cfg.h * 0.5, 0);
-        coreMesh.castShadow = true;
-        coreMesh.receiveShadow = true;
-        building.add(coreMesh);
-        this.cameraOccluders.push(coreMesh);
-      }
+      const coreMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(coreDepth, cfg.h, cfg.w),
+        [glassMat, bodyMat, bodyMat, bodyMat, bodyMat, bodyMat]
+      );
+      coreMesh.position.set(-0.26, cfg.h * 0.5, 0);
+      coreMesh.castShadow = true;
+      coreMesh.receiveShadow = true;
+      building.add(coreMesh);
+      this.cameraOccluders.push(coreMesh);
 
       const frontX = cfg.d * 0.5 - 0.25;
       const bays = Math.max(3, Math.floor((cfg.w - 1.6) / 3.2));
@@ -773,8 +785,6 @@ export class CityBuilder {
 
       for (let b = 0; b <= bays; b++) {
         const bz = -cfg.w * 0.5 + 0.6 + b * bayWidth;
-        if (cfg.enterable && Math.abs(bz) < 2.65) continue;
-
         const pierWorldX = centerX + frontX + 0.22;
         const pierWorldZ = cfg.z + bz;
 
@@ -794,7 +804,7 @@ export class CityBuilder {
         const colBody = new CANNON.Body({ mass: 0 });
         colBody.addShape(new CANNON.Box(new CANNON.Vec3(0.4, cfg.h * 0.5, 0.44)));
         colBody.position.set(pierWorldX, cfg.h * 0.5, pierWorldZ);
-        this.physicsWorld.addBody(colBody);
+        this._addPhysicsBody(colBody);
       }
 
       for (let f = 0; f < floors; f++) {
@@ -840,25 +850,23 @@ export class CityBuilder {
         }
       }
 
-      if (!cfg.enterable) {
-        const lobbyGlass = new THREE.Mesh(
-          new THREE.BoxGeometry(0.18, 3.3, cfg.w * 0.78),
-          new THREE.MeshPhysicalMaterial({
-            color: '#2a2026',
-            map: windowTex.map,
-            emissiveMap: windowTex.emissiveMap,
-            emissive: new THREE.Color(glowTints[idx % glowTints.length]),
-            emissiveIntensity: 0.34,
-            roughness: 0.14,
-            metalness: 0.22,
-            clearcoat: 0.85,
-            clearcoatRoughness: 0.08,
-            envMapIntensity: 1.25,
-          })
-        );
-        lobbyGlass.position.set(cfg.d * 0.5 - 0.16, 1.85, 0);
-        building.add(lobbyGlass);
-      }
+      const lobbyGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 3.3, cfg.w * 0.78),
+        new THREE.MeshPhysicalMaterial({
+          color: '#2a2026',
+          map: windowTex.map,
+          emissiveMap: windowTex.emissiveMap,
+          emissive: new THREE.Color(glowTints[idx % glowTints.length]),
+          emissiveIntensity: 0.34,
+          roughness: 0.14,
+          metalness: 0.22,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.08,
+          envMapIntensity: 1.25,
+        })
+      );
+      lobbyGlass.position.set(cfg.d * 0.5 - 0.16, 1.85, 0);
+      building.add(lobbyGlass);
 
       const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.36, cfg.w * 0.84), bodyMat);
       canopy.position.set(cfg.d * 0.5 + 1.2, 4.18, 0);
@@ -866,39 +874,37 @@ export class CityBuilder {
       canopy.receiveShadow = true;
       building.add(canopy);
 
-      if (!cfg.enterable) {
-        const awningDepth = 2.05;
-        const awningLen = cfg.w * 0.68;
-        const awningGeo = new THREE.PlaneGeometry(awningDepth, awningLen, 8, 12);
-        awningGeo.rotateX(-Math.PI / 2);
-        const awningMat = new THREE.MeshStandardMaterial({
-          color: awningColors[idx % awningColors.length],
-          roughness: 0.78,
-          side: THREE.DoubleSide,
-        });
-        this.foley.attachWindShader(awningMat, {
-          mode: 'awning',
-          swayAmp: 0.11,
-          freq: 2.55,
-          heightStart: -0.95,
-          heightEnd: 0.98,
-        });
-        const clothAwning = new THREE.Mesh(awningGeo, awningMat);
-        clothAwning.position.set(cfg.d * 0.5 + awningDepth * 0.5 - 0.05, 3.68, 0);
-        clothAwning.rotation.z = -0.18;
-        clothAwning.castShadow = true;
-        building.add(clothAwning);
+      const awningDepth = 2.05;
+      const awningLen = cfg.w * 0.68;
+      const awningGeo = new THREE.PlaneGeometry(awningDepth, awningLen, 8, 12);
+      awningGeo.rotateX(-Math.PI / 2);
+      const awningMat = new THREE.MeshStandardMaterial({
+        color: awningColors[idx % awningColors.length],
+        roughness: 0.78,
+        side: THREE.DoubleSide,
+      });
+      this.foley.attachWindShader(awningMat, {
+        mode: 'awning',
+        swayAmp: 0.11,
+        freq: 2.55,
+        heightStart: -0.95,
+        heightEnd: 0.98,
+      });
+      const clothAwning = new THREE.Mesh(awningGeo, awningMat);
+      clothAwning.position.set(cfg.d * 0.5 + awningDepth * 0.5 - 0.05, 3.68, 0);
+      clothAwning.rotation.z = -0.18;
+      clothAwning.castShadow = true;
+      building.add(clothAwning);
 
-        const wallMountBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, awningLen + 0.16), metalMat);
-        wallMountBar.position.set(cfg.d * 0.5 + 0.02, 3.86, 0);
-        building.add(wallMountBar);
+      const wallMountBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, awningLen + 0.16), metalMat);
+      wallMountBar.position.set(cfg.d * 0.5 + 0.02, 3.86, 0);
+      building.add(wallMountBar);
 
-        for (const sz of [-awningLen * 0.44, awningLen * 0.44]) {
-          const tieRod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.9, 6), metalMat);
-          tieRod.rotation.z = Math.PI / 2 - 0.25;
-          tieRod.position.set(cfg.d * 0.5 + 0.85, 3.85, sz);
-          building.add(tieRod);
-        }
+      for (const sz of [-awningLen * 0.44, awningLen * 0.44]) {
+        const tieRod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.9, 6), metalMat);
+        tieRod.rotation.z = Math.PI / 2 - 0.25;
+        tieRod.position.set(cfg.d * 0.5 + 0.85, 3.85, sz);
+        building.add(tieRod);
       }
 
       const crown1 = new THREE.Mesh(new THREE.BoxGeometry(cfg.d * 0.92, 1.5, cfg.w * 0.72), bodyMat);
@@ -937,7 +943,7 @@ export class CityBuilder {
       canopyNeon.position.set(cfg.d * 0.5 + 2.72, 4.18, 0);
       building.add(canopyNeon);
 
-      if (!cfg.enterable && (cfg.style === 'tower' || cfg.style === 'streamline')) {
+      if (cfg.style === 'tower' || cfg.style === 'streamline') {
         const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.95, cfg.h + 4.4, 1.35), pierStuccoMat);
         pilaster.position.set(cfg.d * 0.5 + 0.15, (cfg.h + 4.4) * 0.5, 0);
         pilaster.castShadow = true;
@@ -1003,7 +1009,7 @@ export class CityBuilder {
         acMatrices.push(dummy.matrix.clone());
       }
 
-      if (idx === 2 || idx === 4 || cfg.enterable) {
+      if (idx === 2 || idx === 4) {
         const glowColor = idx === 2 ? cfg.neon : cfg.accent;
         const pl = new THREE.PointLight(glowColor, 14, 34, 1.5);
         pl.position.set(WORLD.hotelFrontX + 3.2, 5.4, cfg.z);
@@ -1012,20 +1018,12 @@ export class CityBuilder {
 
       this.group.add(building);
 
-      if (cfg.enterable) {
-        const upperH = cfg.h - 4.4;
-        const hBody = new CANNON.Body({ mass: 0 });
-        hBody.addShape(new CANNON.Box(new CANNON.Vec3(cfg.d * 0.5, upperH * 0.5, cfg.w * 0.5)));
-        hBody.position.set(centerX, 4.4 + upperH * 0.5, cfg.z);
-        this.physicsWorld.addBody(hBody);
-      } else {
-        const hBody = new CANNON.Body({ mass: 0 });
-        hBody.addShape(new CANNON.Box(new CANNON.Vec3(cfg.d * 0.5, cfg.h * 0.5, cfg.w * 0.5)));
-        hBody.position.set(centerX, cfg.h * 0.5, cfg.z);
-        this.physicsWorld.addBody(hBody);
+      const hBody = new CANNON.Body({ mass: 0 });
+      hBody.addShape(new CANNON.Box(new CANNON.Vec3(cfg.d * 0.5, cfg.h * 0.5, cfg.w * 0.5)));
+      hBody.position.set(centerX, cfg.h * 0.5, cfg.z);
+      this._addPhysicsBody(hBody);
 
-        this._registerBoxCollider(centerX, cfg.z, cfg.d * 0.5, cfg.w * 0.5);
-      }
+      this._registerBoxCollider(centerX, cfg.z, cfg.d * 0.5, cfg.w * 0.5);
     });
 
     const archLayers = [
@@ -1061,15 +1059,22 @@ export class CityBuilder {
       reflectivity: 0.85,
       envMapIntensity: 1.2,
     });
+    skylineMat.userData.isWindowFacade = true;
+    skylineMat.userData.dayEmissive = 0.22;
+    skylineMat.userData.nightEmissive = 0.9;
+
     const bandMatCyan = new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.15) });
     const bandMatPink = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff4eb8').multiplyScalar(1.15) });
 
+    // Kept strictly east of x = -70 and clear of Starlight Safehouse (z: -52..-20) & Sunburst Laundromat (z: 18..50)
     for (let i = 0; i < 12; i++) {
       const h = 36 + rand() * 48;
-      const w = 15 + rand() * 12;
-      const d = 15 + rand() * 12;
+      const w = 14 + rand() * 8;
+      const d = 12 + rand() * 6;
       const z = -125 + i * 22 + (rand() - 0.5) * 4;
-      const x = -54 - rand() * 18;
+      if ((z > -54 && z < -18) || (z > 16 && z < 52)) continue;
+
+      const x = -54 - rand() * 6;
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), skylineMat);
       mesh.position.set(x, h * 0.5, z);
       this.group.add(mesh);
@@ -1078,7 +1083,7 @@ export class CityBuilder {
       const bBody = new CANNON.Body({ mass: 0 });
       bBody.addShape(new CANNON.Box(new CANNON.Vec3(d * 0.5, h * 0.5, w * 0.5)));
       bBody.position.set(x, h * 0.5, z);
-      this.physicsWorld.addBody(bBody);
+      this._addPhysicsBody(bBody);
 
       if (rand() > 0.45) {
         const band = new THREE.Mesh(
@@ -1178,7 +1183,7 @@ export class CityBuilder {
       const rBody = new CANNON.Body({ mass: 0 });
       rBody.addShape(new CANNON.Box(new CANNON.Vec3(0.28, 0.9, len * 0.5)));
       rBody.position.set(railX, WORLD.boardwalkY + 0.54, midZ);
-      this.physicsWorld.addBody(rBody);
+      this._addPhysicsBody(rBody);
 
       this._registerBoxCollider(railX, midZ, 0.34, len * 0.5);
     }
@@ -1194,12 +1199,13 @@ export class CityBuilder {
       this.group.add(stepRamp);
     }
 
-    // Boardwalk Beachfront Kiosk Shops (Surf Shack, Smoothies, Rentals)
+    // Boardwalk Beachfront Kiosk Shops (clear of Diner z=36 & Club Vice z=-40)
     const kioskWalls = ['#f4d9c6', '#c9f2e7', '#f7e5b7'];
     const kioskAwnings = ['#ff4eb8', '#22b8cf', '#ff922b'];
-    const kioskZs = [-68, 4, 72];
+    const kioskZs = [-72, 4, 72];
     kioskZs.forEach((kz, i) => {
       const kx = WORLD.boardwalkInnerX - 1.6;
+      if (this._isNearInteriorZone(kx, kz)) return;
       const kiosk = new THREE.Group();
       kiosk.position.set(kx, WORLD.curbHeight, kz);
 
@@ -1238,13 +1244,14 @@ export class CityBuilder {
       const kBody = new CANNON.Body({ mass: 0 });
       kBody.addShape(new CANNON.Box(new CANNON.Vec3(1.45, 1.5, 2.3)));
       kBody.position.set(kx, WORLD.curbHeight + 1.5, kz);
-      this.physicsWorld.addBody(kBody);
+      this._addPhysicsBody(kBody);
     });
 
     const benchWood = new THREE.MeshStandardMaterial({ color: '#8c5e3c', roughness: 0.72 });
     const benchMetal = new THREE.MeshStandardMaterial({ color: '#2b333d', roughness: 0.35, metalness: 0.8 });
     for (let z = -96; z <= 96; z += 24) {
       if (WORLD.crosswalks.some((cw) => Math.abs(cw.z - z) < 7)) continue;
+      if (this._isNearInteriorZone(17.6, z)) continue;
       const bench = new THREE.Group();
       bench.position.set(17.6, WORLD.curbHeight, z);
       const seat = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.08, 2.2), benchWood);
@@ -1269,7 +1276,8 @@ export class CityBuilder {
   _buildBeachAndOcean() {
     const beachStartX = WORLD.boardwalkOuterX - 1.2;
     const sandWidth = 56;
-    const sandGeo = new THREE.PlaneGeometry(sandWidth, 920, 16, 16);
+    const beachLength = this.createPerimeterWalls ? 920 : 560;
+    const sandGeo = new THREE.PlaneGeometry(sandWidth, beachLength, 16, 16);
     sandGeo.rotateX(-Math.PI / 2);
 
     const shorelineX = WORLD.waterlineX - 3.0;
@@ -1296,7 +1304,6 @@ export class CityBuilder {
     beach.receiveShadow = true;
     this.group.add(beach);
 
-    // Lifeguard Towers (Central + South Beach)
     for (const tz of [-18, 92]) {
       const tower = new THREE.Group();
       tower.name = `LifeguardTower_${tz}`;
@@ -1339,28 +1346,11 @@ export class CityBuilder {
       this._registerBoxCollider(60, tz, 2.1, 2.1);
     }
 
-    // Expansive Atlantic Ocean + Northern Bay extension
-    const oceanGeo = new THREE.PlaneGeometry(1600, 2400, 36, 1);
+    // Atlantic Ocean bounded strictly to Z [-280..280] (Northern Bay Z [-1200..-280] owned by DistrictExpander)
+    const oceanLen = this.createPerimeterWalls ? 2400 : 560;
+    const oceanCenterZ = this.createPerimeterWalls ? -220 : 0;
+    const oceanGeo = new THREE.PlaneGeometry(1150, oceanLen, 42, 24);
     oceanGeo.rotateX(-Math.PI / 2);
-    const oPos = oceanGeo.attributes.position;
-    const oColors = new Float32Array(oPos.count * 3);
-    const shallowTint = new THREE.Color('#16a2b0');
-    const midTint = new THREE.Color('#0c5e8a');
-    const deepTint = new THREE.Color('#0b2a54');
-    const tmpTint = new THREE.Color();
-
-    for (let i = 0; i < oPos.count; i++) {
-      const t = THREE.MathUtils.clamp((oPos.getX(i) + 800) / 1600, 0, 1);
-      if (t < 0.1) {
-        tmpTint.copy(shallowTint).lerp(midTint, t / 0.1);
-      } else {
-        tmpTint.copy(midTint).lerp(deepTint, Math.pow((t - 0.1) / 0.9, 0.65));
-      }
-      oColors[i * 3] = tmpTint.r;
-      oColors[i * 3 + 1] = tmpTint.g;
-      oColors[i * 3 + 2] = tmpTint.b;
-    }
-    oceanGeo.setAttribute('color', new THREE.BufferAttribute(oColors, 3));
 
     this.waterNormalMap.repeat.set(38, 76);
     this.waterNormalMap.needsUpdate = true;
@@ -1368,25 +1358,26 @@ export class CityBuilder {
     this.waterNormalMap2.repeat.set(46, 80);
     this.waterNormalMap2.needsUpdate = true;
 
-    const oceanMat = new THREE.MeshPhysicalMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      roughness: 0.12,
-      metalness: 0.12,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.08,
-      clearcoatNormalMap: this.waterNormalMap2,
-      clearcoatNormalScale: new THREE.Vector2(0.42, 0.42),
-      reflectivity: 0.85,
-      ior: 1.333,
-      normalMap: this.waterNormalMap,
-      normalScale: new THREE.Vector2(0.65, 0.65),
-      envMapIntensity: 1.15,
-      transparent: true,
-      opacity: 0.96,
-    });
+    const oceanMat = this.oceanSystem?.createWaterMaterial
+      ? this.oceanSystem.createWaterMaterial({ isRiver: false })
+      : new THREE.MeshPhysicalMaterial({
+          color: '#16a2b0',
+          roughness: 0.12,
+          metalness: 0.12,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.08,
+          clearcoatNormalMap: this.waterNormalMap2,
+          clearcoatNormalScale: new THREE.Vector2(0.42, 0.42),
+          reflectivity: 0.85,
+          ior: 1.333,
+          normalMap: this.waterNormalMap,
+          normalScale: new THREE.Vector2(0.65, 0.65),
+          envMapIntensity: 1.15,
+          transparent: true,
+          opacity: 0.94,
+        });
     this.waterMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    this.waterMesh.position.set(WORLD.waterlineX + 795, -0.22, -220);
+    this.waterMesh.position.set(WORLD.waterlineX + 572, -0.22, oceanCenterZ);
     this.waterMesh.receiveShadow = true;
     this.group.add(this.waterMesh);
 
@@ -1395,12 +1386,12 @@ export class CityBuilder {
       transparent: true,
       opacity: 0.46,
     });
-    this.foamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 920), foamMat);
+    this.foamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.5, oceanLen), foamMat);
     this.foamMesh.rotation.x = -Math.PI / 2;
-    this.foamMesh.position.set(WORLD.waterlineX - 3.2, -0.17, 0);
+    this.foamMesh.position.set(WORLD.waterlineX - 3.2, -0.17, oceanCenterZ);
     this.group.add(this.foamMesh);
 
-    // Shallow-water swim safety buoy line along Ocean Drive beach
+    // Visual shallow-water swim buoys (no invisible wall at x = 98)
     const buoyMat = new THREE.MeshStandardMaterial({ color: '#ff8524', roughness: 0.4 });
     const buoyGeo = new THREE.SphereGeometry(0.32, 10, 8);
     const buoyMatrices = [];
@@ -1423,12 +1414,6 @@ export class CityBuilder {
     rope.position.set(this.shallowWaterMaxX, -0.16, 0);
     this.group.add(rope);
 
-    this._registerBoxCollider(this.shallowWaterMaxX + 2.0, 45, 2.0, 171);
-    const deepWaterBody = new CANNON.Body({ mass: 0 });
-    deepWaterBody.addShape(new CANNON.Box(new CANNON.Vec3(2.0, 4.0, 171)));
-    deepWaterBody.position.set(this.shallowWaterMaxX + 2.0, 1.5, 45);
-    this.physicsWorld.addBody(deepWaterBody);
-
     this.foley.spawnDuneGrass({
       boardwalkOuterX: WORLD.boardwalkOuterX,
       crosswalks: WORLD.crosswalks,
@@ -1436,21 +1421,17 @@ export class CityBuilder {
   }
 
   enforceWaterBoundary(pos, velocity = null) {
+    void velocity;
     if (!pos) return false;
-    if (pos.z > -126 && pos.z < 280 && pos.x > this.shallowWaterMaxX - 0.35) {
-      pos.x = this.shallowWaterMaxX - 0.35;
-      if (velocity && velocity.x > 0) velocity.x = -Math.min(2.2, velocity.x * 0.4 + 0.6);
-      if (this._buoyWarningCooldown <= 0) {
-        this._buoyWarningCooldown = 4.0;
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('vice:hud-toast', {
-              detail: { message: 'SWIM BUOY BOUNDARY · DEEP ATLANTIC CURRENTS BEYOND THIS LINE' },
-            })
-          );
-        }
+    if (pos.z > -126 && pos.z < 280 && pos.x > 240 && this._buoyWarningCooldown <= 0) {
+      this._buoyWarningCooldown = 8.0;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('vice:hud-toast', {
+            detail: { message: 'DEEP ATLANTIC WATERS · [SPACE] UP · [C] DIVE · WATCH OXYGEN' },
+          })
+        );
       }
-      return true;
     }
     return false;
   }
@@ -1508,10 +1489,13 @@ export class CityBuilder {
       }
     }
     for (let z = -104; z <= 104; z += 22) {
+      const px = 21.8 + rand() * 8.2;
+      const pz = z + (rand() - 0.5) * 4;
+      if (this._isNearInteriorZone(px, pz)) continue;
       placements.push({
-        x: 21.8 + rand() * 8.2,
+        x: px,
         y: WORLD.curbHeight,
-        z: z + (rand() - 0.5) * 4,
+        z: pz,
         lean: (rand() - 0.5) * 0.9,
         h: 10.8 + rand() * 4.6,
         planter: false,
@@ -1613,7 +1597,7 @@ export class CityBuilder {
       const pBody = new CANNON.Body({ mass: 0 });
       pBody.addShape(new CANNON.Cylinder(0.3, 0.34, 3.6, 8));
       pBody.position.set(p.x, 1.8, p.z);
-      this.physicsWorld.addBody(pBody);
+      this._addPhysicsBody(pBody);
     }
 
     const oakBarkMat = new THREE.MeshStandardMaterial({
@@ -1667,13 +1651,13 @@ export class CityBuilder {
       heightEnd: 1.4,
     });
 
+    // Oak spots strictly cleared from Diner (z=36) and Club Vice (z=-40) doorways
     const oakSpots = [
       { x: 25.5, z: -92 },
       { x: 27.0, z: -64 },
-      { x: 25.2, z: -38 },
       { x: 26.8, z: -14 },
       { x: 25.6, z: 16 },
-      { x: 27.2, z: 42 },
+      { x: 28.8, z: 54 },
       { x: 25.4, z: 68 },
       { x: 26.8, z: 96 },
       { x: -17.5, z: -60 },
@@ -1710,6 +1694,7 @@ export class CityBuilder {
 
     for (const os of oakSpots) {
       if (WORLD.crosswalks.some((cw) => Math.abs(cw.z - os.z) < 4.5)) continue;
+      if (this._isNearInteriorZone(os.x, os.z)) continue;
       const tree = new THREE.Group();
       const groundY = WORLD.curbHeight;
       tree.position.set(os.x, groundY, os.z);
@@ -1820,7 +1805,7 @@ export class CityBuilder {
       const oBody = new CANNON.Body({ mass: 0 });
       oBody.addShape(new CANNON.Cylinder(0.48, 0.58, 3.8, 8));
       oBody.position.set(os.x, 1.9, os.z);
-      this.physicsWorld.addBody(oBody);
+      this._addPhysicsBody(oBody);
     }
 
     const oakCanopies = buildInstanced(clusterGeo, clusterMat, leafClusterMatrices, {
@@ -1894,7 +1879,10 @@ export class CityBuilder {
       const bwZ = clearLampZ(z + 11);
       lampPositions.push({ x: -10.35, y: WORLD.curbHeight, z: curbZ, dir: 1 });
       lampPositions.push({ x: 10.35, y: WORLD.curbHeight, z: curbZ, dir: -1 });
-      lampPositions.push({ x: WORLD.boardwalkOuterX - 0.65, y: WORLD.boardwalkY, z: bwZ, dir: -1 });
+      const bwX = WORLD.boardwalkOuterX - 0.65;
+      if (!this._isNearInteriorZone(bwX, bwZ)) {
+        lampPositions.push({ x: bwX, y: WORLD.boardwalkY, z: bwZ, dir: -1 });
+      }
     }
 
     const postGeo = new THREE.CylinderGeometry(0.06, 0.11, 5.4, 8);
@@ -1948,7 +1936,7 @@ export class CityBuilder {
       const lampBody = new CANNON.Body({ mass: 0 });
       lampBody.addShape(new CANNON.Cylinder(0.14, 0.18, 5.4, 8));
       lampBody.position.set(lp.x, lp.y + 2.7, lp.z);
-      this.physicsWorld.addBody(lampBody);
+      this._addPhysicsBody(lampBody);
 
       if (Math.abs(lp.x) < 12) {
         dummy.position.set(lp.x + lp.dir * 1.35, 0.018, lp.z);
@@ -1959,6 +1947,7 @@ export class CityBuilder {
       if (Math.abs(lp.x) < 12 && (lp.z === -10 || lp.z === 34) && lp.x > 0) {
         const pl = new THREE.PointLight('#ffbe88', 20, 32, 1.5);
         pl.position.set(lp.x + lp.dir * 1.05, lp.y + 5.0, lp.z);
+        pl.userData.isStreetLamp = true;
         this.group.add(pl);
         this.streetLights.push(pl);
       }
@@ -2072,11 +2061,10 @@ export class CityBuilder {
       const body = new CANNON.Body({ mass: 0 });
       body.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
       body.position.set(x, y, z);
-      this.physicsWorld.addBody(body);
+      this._addPhysicsBody(body);
     };
     makeWall(0, 3, b.minZ - 1, 80, 3, 1);
     makeWall(0, 3, b.maxZ + 1, 80, 3, 1);
-    makeWall(b.maxX + 1, 3, 0, 1, 3, 130);
     makeWall(b.minX - 1, 3, 0, 1, 3, 130);
   }
 
@@ -2134,13 +2122,15 @@ export class CityBuilder {
 
     this.foley.update(dt, elapsed, foleyContext || {});
     this.wildlife.update(dt, elapsed, foleyContext || {});
-    this.interiors.update(dt, elapsed, foleyContext || {});
   }
 
   dispose() {
+    for (const body of this._physicsBodies) {
+      this.physicsWorld?.removeBody?.(body);
+    }
+    this._physicsBodies.length = 0;
     this.foley?.dispose();
     this.wildlife?.dispose();
-    this.interiors?.dispose();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

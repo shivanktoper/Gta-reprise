@@ -3,6 +3,7 @@ import { instantiateCarAsset, loadCarAsset } from './CarAssetLoader.js';
 
 const MIN_BUMPER_DIST = 9.0;
 const SLOW_DIST = 17.5;
+const DRY_LAND_MAX_X = 48.0;
 
 const DEFAULT_FLEET_PAINTS = [
   '#d42b3c',
@@ -26,13 +27,15 @@ const REGION_PARKING_SPOTS = [
 
 /**
  * Spawns and updates all 6 real .glb car models across city streets, highways,
- * mountain trails, and desert roads with ground height sampling, building & car-car
- * collision resolution, spinning wheels, brake lights, and [F] hijack/enter support.
+ * mountain trails, and desert roads with groundSampler height sampling,
+ * ±56 crosswalk stopping, land-clamped Loop 3 (never drives into the ocean),
+ * parked-car avoidance, and [F] hijack/enter support.
  */
 export class TrafficManager {
   constructor(scene, loops = [], { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
     this.scene = scene;
-    this.loops = loops && loops.length > 0 ? loops : this._buildDefaultMultiRegionLoops();
+    const rawLoops = loops && loops.length > 0 ? loops : this._buildDefaultMultiRegionLoops();
+    this.loops = this._sanitizeLandLoops(rawLoops);
     this.obstacles = obstacles;
     this.boxObstacles = boxObstacles;
     this.groundSampler = groundSampler;
@@ -51,21 +54,21 @@ export class TrafficManager {
 
   _buildDefaultMultiRegionLoops() {
     return [
-      // City Ocean Drive
+      // Loop 1: City Ocean Drive
       [
         { x: -4.2, z: -135 },
         { x: -4.2, z: 135 },
         { x: 4.2, z: 135 },
         { x: 4.2, z: -135 },
       ],
-      // Highway & City West Loop
+      // Loop 2: Highway & City West Loop
       [
         { x: -125, z: -125 },
         { x: -48, z: -125 },
         { x: -48, z: 125 },
         { x: -125, z: 125 },
       ],
-      // Mountain Trails & Desert Perimeter Loop
+      // Loop 3: Mountain Trails & Desert Perimeter Loop (strictly on dry land)
       [
         { x: -215, z: -180 },
         { x: -145, z: -180 },
@@ -73,6 +76,15 @@ export class TrafficManager {
         { x: -215, z: 160 },
       ],
     ];
+  }
+
+  _sanitizeLandLoops(loops) {
+    return loops.map((loop) =>
+      loop.map((wp) => ({
+        ...wp,
+        x: Math.min(DRY_LAND_MAX_X, wp.x),
+      }))
+    );
   }
 
   _sampleGround(x, z) {
@@ -88,12 +100,13 @@ export class TrafficManager {
 
   _resolveBuildingAndCarCollisions(car, idx) {
     const pos = car.root.position;
-    let nx = pos.x;
+    let nx = Math.min(DRY_LAND_MAX_X, pos.x);
     let nz = pos.z;
     const pad = 1.65;
 
     for (let i = 0; i < this.boxObstacles.length; i++) {
       const b = this.boxObstacles[i];
+      if (!b) continue;
       const minX = b.minX - pad;
       const maxX = b.maxX + pad;
       const minZ = b.minZ - pad;
@@ -114,6 +127,7 @@ export class TrafficManager {
 
     for (let i = 0; i < this.obstacles.length; i++) {
       const o = this.obstacles[i];
+      if (!o) continue;
       const minR = (o.radius || 0.7) + 1.3;
       const dx = nx - o.x;
       const dz = nz - o.z;
@@ -126,7 +140,21 @@ export class TrafficManager {
       }
     }
 
-    // Soft car-to-car separation
+    // Separate from parked cars so moving traffic never overlaps or wedges into parked fleet
+    for (let p = 0; p < this.parkedVehicles.length; p++) {
+      const parked = this.parkedVehicles[p];
+      if (!parked?.root) continue;
+      const px = nx - parked.root.position.x;
+      const pz = nz - parked.root.position.z;
+      const d2 = px * px + pz * pz;
+      if (d2 < 17.64 && d2 > 0.001) {
+        const d = Math.sqrt(d2);
+        const push = 4.2 - d;
+        nx += (px / d) * push;
+        nz += (pz / d) * push;
+      }
+    }
+
     for (let j = idx + 1; j < this.vehicles.length; j++) {
       const other = this.vehicles[j];
       const ox = nx - other.root.position.x;
@@ -142,7 +170,7 @@ export class TrafficManager {
       }
     }
 
-    pos.x = nx;
+    pos.x = Math.min(DRY_LAND_MAX_X, nx);
     pos.z = nz;
   }
 
@@ -188,7 +216,7 @@ export class TrafficManager {
 
       const p0 = loop[wpIdx];
       const p1 = loop[nextWp];
-      const x = p0.x + (p1.x - p0.x) * tOffset;
+      const x = Math.min(DRY_LAND_MAX_X, p0.x + (p1.x - p0.x) * tOffset);
       const z = p0.z + (p1.z - p0.z) * tOffset;
       const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
 
@@ -233,10 +261,6 @@ export class TrafficManager {
     }
   }
 
-  /**
-   * Finds the nearest parked or moving traffic .glb vehicle within maxDist
-   * so Marcus can press [F] to hijack or enter any car in the city.
-   */
   findNearestHijackable(pos, maxDist = 4.6) {
     if (!pos) return null;
     let best = null;
@@ -305,7 +329,25 @@ export class TrafficManager {
         car.wpIndex = (car.wpIndex + 1) % car.loop.length;
       }
 
-      const desiredYaw = Math.atan2(dx, dz);
+      let desiredYaw = Math.atan2(dx, dz);
+
+      // Gentle lateral steer bias around parked vehicles directly ahead
+      const lookX = Math.sin(car.yaw);
+      const lookZ = Math.cos(car.yaw);
+      for (let p = 0; p < this.parkedVehicles.length; p++) {
+        const pk = this.parkedVehicles[p];
+        if (!pk?.root) continue;
+        const ox = pk.root.position.x - car.root.position.x;
+        const oz = pk.root.position.z - car.root.position.z;
+        const fwdDot = ox * lookX + oz * lookZ;
+        if (fwdDot > 0.5 && fwdDot < 15.0) {
+          const sideOffset = ox * lookZ - oz * lookX;
+          if (Math.abs(sideOffset) < 3.8) {
+            desiredYaw += (sideOffset >= 0 ? -0.45 : 0.45);
+          }
+        }
+      }
+
       let diff = desiredYaw - car.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
@@ -322,8 +364,9 @@ export class TrafficManager {
         car.creepTimer = Math.max(0, car.creepTimer - safeDt);
       }
 
+      // Crosswalks at z = -56, 0, +56
       if (crosswalkGreen && playerPos && Math.abs(car.root.position.x) < 9.5 && Math.abs(playerPos.x) < 13.0) {
-        for (const cz of [-68, 0, 68]) {
+        for (const cz of [-56, 0, 56]) {
           if (Math.abs(playerPos.z - cz) > 6.5) continue;
           const toCross = (cz - car.root.position.z) * fwdZ;
           if (toCross > 3.5 && toCross < 12.0) {
@@ -386,6 +429,9 @@ export class TrafficManager {
         if (i === j) continue;
         const other = this.vehicles[j];
         checkObstacle(other.root.position, MIN_BUMPER_DIST, SLOW_DIST, other.speed, true, other, j);
+      }
+      for (let j = 0; j < this.parkedVehicles.length; j++) {
+        checkObstacle(this.parkedVehicles[j].root.position, MIN_BUMPER_DIST * 0.85, SLOW_DIST * 0.85, 0, true, null, -1);
       }
 
       if (car.speed < 0.85 && targetSpeed < 1.0 && !blockedByPlayer) {

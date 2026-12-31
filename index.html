@@ -1,8 +1,10 @@
+<!-- index.html -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ocean Drive — Miami Open-World Slice</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23090b10'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23d4b26a'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/src/styles.css" />
     <style id="minimalist-hud-theme">
       :root {
@@ -143,7 +145,11 @@
         position: fixed;
         top: clamp(10px, 2vh, 18px);
         left: clamp(8px, 1.8vw, 20px);
-        max-width: calc(27vw - 12px);
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
+        max-width: calc(30vw - 12px);
       }
 
       .location-pill {
@@ -180,12 +186,41 @@
         text-overflow: ellipsis;
       }
 
+      .char-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: clamp(4px, 0.7vw, 7px);
+        max-width: 100%;
+        padding: clamp(4px, 0.7vw, 6px) clamp(7px, 1.1vw, 11px);
+        background: var(--hud-bg);
+        border: var(--hud-border);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: clamp(7.5px, 0.95vw, 10px);
+        font-weight: 600;
+        letter-spacing: clamp(0.04em, 0.08vw, 0.1em);
+        text-transform: uppercase;
+        color: var(--hud-text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .char-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--hud-gold);
+        flex-shrink: 0;
+      }
+
       .hud-topcenter {
         position: fixed;
         top: clamp(10px, 2vh, 18px);
         left: 50%;
         transform: translateX(-50%);
-        max-width: clamp(220px, 42vw, 520px);
+        max-width: clamp(220px, 38vw, 480px);
         display: flex;
         justify-content: center;
       }
@@ -229,48 +264,21 @@
         flex-direction: column;
         align-items: flex-end;
         gap: clamp(4px, 0.6vh, 5px);
-        max-width: calc(27vw - 12px);
+        max-width: calc(29vw - 12px);
         pointer-events: auto;
-      }
-
-      .char-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: clamp(5px, 0.8vw, 8px);
-        max-width: 100%;
-        padding: clamp(4px, 0.7vw, 6px) clamp(7px, 1.1vw, 11px);
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8px, 1.02vw, 10.5px);
-        font-weight: 600;
-        letter-spacing: clamp(0.05em, 0.1vw, 0.12em);
-        text-transform: uppercase;
-        color: var(--hud-text);
-        white-space: nowrap;
-      }
-
-      .char-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--hud-gold);
-        flex-shrink: 0;
       }
 
       .key-cap {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 2px clamp(4px, 0.6vw, 6px);
+        padding: 1px clamp(4px, 0.55vw, 5px);
         background: rgba(255, 255, 255, 0.06);
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 4px;
-        font-size: clamp(7px, 0.9vw, 9px);
+        font-size: clamp(7px, 0.85vw, 8.5px);
         font-weight: 600;
-        letter-spacing: 0.1em;
+        letter-spacing: 0.08em;
         color: var(--hud-gold);
         flex-shrink: 0;
       }
@@ -443,6 +451,24 @@
         color: var(--hud-gold);
       }
 
+      .prompt-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 10px;
+        background: var(--hud-bg-strong);
+        border: 1px solid rgba(212, 178, 106, 0.35);
+        border-radius: 6px;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        font-size: clamp(8px, 1vw, 9.5px);
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+        white-space: nowrap;
+        pointer-events: none;
+      }
+
       .minimap-wrap {
         position: fixed;
         left: clamp(8px, 1.8vw, 20px);
@@ -473,27 +499,6 @@
         letter-spacing: 0.14em;
         color: var(--hud-gold);
         pointer-events: none;
-      }
-
-      .prompt-pill {
-        position: fixed;
-        left: 50%;
-        bottom: 132px;
-        transform: translateX(-50%);
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
-        padding: 7px 14px;
-        background: var(--hud-bg-strong);
-        border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(9px, 1.2vw, 11px);
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--hud-text);
-        white-space: nowrap;
       }
 
       .speedo-card {
@@ -571,7 +576,7 @@
         transform: translateX(-50%);
         width: min(640px, calc(100vw - 340px));
         pointer-events: none;
-        z-index: 30;
+        z-index: 60;
       }
 
       .controls-bar {
@@ -581,16 +586,16 @@
         transform: translateX(-50%);
         display: inline-flex;
         align-items: center;
-        gap: clamp(4px, 0.85vw, 10px);
+        gap: clamp(4px, 0.75vw, 8px);
         max-width: calc(100vw - 20px);
-        padding: 6px clamp(8px, 1.4vw, 14px);
+        padding: 6px clamp(8px, 1.3vw, 14px);
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 6px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(7.5px, 0.85vw, 9.5px);
-        letter-spacing: clamp(0.03em, 0.08vw, 0.1em);
+        font-size: clamp(7px, 0.82vw, 9px);
+        letter-spacing: clamp(0.02em, 0.07vw, 0.09em);
         text-transform: uppercase;
         color: var(--hud-muted);
         white-space: nowrap;
@@ -622,7 +627,7 @@
         <div class="progress-track">
           <div id="loading-bar" class="progress-bar"></div>
         </div>
-        <div class="loading-hint">Stage 9 · Properties &amp; Customs [E] · Phone [P] · 50 Missions [M]</div>
+        <div class="loading-hint">Stage 10 · Properties [E] · Phone [P] · Missions [M] · Weather [Y] · Time [U]</div>
       </div>
     </div>
 
@@ -638,13 +643,25 @@
 
     <!-- Ultra-Minimalist Next-Gen HUD -->
     <div id="hud" class="hud hidden">
+      <!-- Top-Left Stack -->
       <div class="hud-topleft">
         <div class="location-pill">
           <span class="dot"></span>
-          <span id="hud-mode">OCEAN DRIVE · 18:45 · SUNSET</span>
+          <span id="hud-mode">OCEAN DRIVE · 18:10 · CLEAR</span>
+        </div>
+        <div id="char-badge" class="char-badge">
+          <span id="char-dot" class="char-dot"></span>
+          <span>HERO:</span>
+          <span id="char-name">MARCUS</span>
+          <span class="key-cap">TAB</span>
+          <span class="perf-sep">·</span>
+          <span>COMPANION:</span>
+          <span id="companion-name">LUCIA</span>
+          <span class="key-cap">C</span>
         </div>
       </div>
 
+      <!-- Top-Center Objective -->
       <div class="hud-topcenter">
         <div id="mission-objective-bar" class="mission-objective-bar hidden">
           <span id="mission-objective-tag" class="mission-tag">M01</span>
@@ -652,13 +669,8 @@
         </div>
       </div>
 
+      <!-- Top-Right Clean Stack -->
       <div class="hud-topright">
-        <div id="char-badge" class="char-badge">
-          <span id="char-dot" class="char-dot"></span>
-          <span id="char-name">MARCUS</span>
-          <span class="key-cap">TAB</span>
-        </div>
-
         <div class="status-row" aria-label="Credits and Vitals">
           <span id="hud-credits" class="credits-pill">$ 2,500</span>
           <span class="perf-sep">·</span>
@@ -682,7 +694,7 @@
           <span id="hud-weapon">FISTS</span>
           <span class="perf-sep">·</span>
           <span id="hud-ammo" class="ammo-pill">MELEE</span>
-          <span class="key-cap">Q</span>
+          <span class="key-cap">1-5</span>
         </div>
 
         <div class="perf-row">
@@ -705,16 +717,16 @@
           <span class="star">★</span>
           <span class="star">★</span>
         </div>
+
+        <div id="prompt-pill" class="prompt-pill hidden">
+          <span id="prompt-key" class="key-cap">F</span>
+          <span id="prompt-text">ENTER SUPERCAR</span>
+        </div>
       </div>
 
       <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="168" height="168"></canvas>
         <div class="minimap-compass">N</div>
-      </div>
-
-      <div id="prompt-pill" class="prompt-pill hidden">
-        <span id="prompt-key" class="key-cap">F</span>
-        <span id="prompt-text">ENTER SUPERCAR</span>
       </div>
 
       <div id="speedo-card" class="speedo-card hidden">
@@ -732,23 +744,33 @@
       <div id="dialogue-hud-anchor"></div>
 
       <div class="controls-bar">
+        <span><kbd>WASD</kbd> Move</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>Shift</kbd> Sprint</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>Space</kbd> Jump/Swim</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>Click/V</kbd> Attack</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>1-5</kbd> Weapons</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>R</kbd> Reload</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>F</kbd> Enter/Exit</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>E</kbd> Interact</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>H/T/J</kbd> NPC</span>
+        <span class="controls-sep">·</span>
+        <span><kbd>B</kbd> Emotes</span>
+        <span class="controls-sep">·</span>
         <span><kbd>P</kbd> Phone</span>
         <span class="controls-sep">·</span>
         <span><kbd>M</kbd> Missions</span>
         <span class="controls-sep">·</span>
-        <span><kbd>E</kbd> Interact</span>
+        <span><kbd>Y</kbd> Weather</span>
         <span class="controls-sep">·</span>
-        <span><kbd>T</kbd> Task</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Y</kbd> +3H</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>F</kbd> Car</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Q</kbd> Weapon</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>R</kbd> Reload</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>TAB</kbd> Switch</span>
+        <span><kbd>U</kbd> Time</span>
       </div>
     </div>
 

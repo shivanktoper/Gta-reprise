@@ -155,6 +155,7 @@ const WORKER_SCHEDULES = [
  * - Interactable VCPD Beat Officers patrolling routes ([E] Bribe $200, Report Crime +$150, Standoff +2★)
  * - Scheduled Living Workers (construction, dockworkers, paramedics, boardwalk street vendors)
  * - Playable [J] Freelance Jobs (Taxi Fare Run, Starlight Valet, Armored Bank Escort) earning $ Credits
+ * - Unified wallet synced via window.__viceCredits & vice:credits-changed
  */
 export class NpcInteractionSystem {
   constructor(scene, crowdManager, { onCreditsChange = null } = {}) {
@@ -168,7 +169,7 @@ export class NpcInteractionSystem {
 
     this.credits = typeof window !== 'undefined' && typeof window.__viceCredits === 'number'
       ? window.__viceCredits
-      : 1000;
+      : 2500;
     if (typeof window !== 'undefined' && typeof window.__viceCredits !== 'number') {
       window.__viceCredits = this.credits;
     }
@@ -180,7 +181,7 @@ export class NpcInteractionSystem {
     this._taskCursor = 0;
 
     this._activeWaypoint = null;
-    this._activeJob = null; // { job, stage: 'pickup' | 'dropoff' }
+    this._activeJob = null;
     this._beaconRing = null;
     this._beaconBeam = null;
     this._bountyTargetMesh = null;
@@ -188,10 +189,8 @@ export class NpcInteractionSystem {
     this._beatOfficers = [];
     this._scheduledWorkers = [];
 
-    this._promptEl = null;
     this._dialogueEl = null;
     this._trackerEl = null;
-    this._creditsEl = null;
     this._modalOverlay = null;
     this._dialogueTimer = 0;
     this._audioCtx = null;
@@ -210,6 +209,7 @@ export class NpcInteractionSystem {
         }
         return;
       }
+      if (typeof window !== 'undefined' && window.__viceMenuLocked) return;
       if (e.code === 'KeyH') {
         this._handleAskHelp();
       } else if (e.code === 'KeyT') {
@@ -226,7 +226,6 @@ export class NpcInteractionSystem {
     this._onCreditsExternal = (ev) => {
       if (ev?.detail && typeof ev.detail.total === 'number') {
         this.credits = ev.detail.total;
-        this._refreshCreditsUI();
       }
     };
 
@@ -428,88 +427,46 @@ export class NpcInteractionSystem {
   _buildHUD() {
     if (typeof document === 'undefined') return;
 
-    const prompt = document.createElement('div');
-    prompt.style.cssText = [
-      'position:fixed',
-      'left:50%',
-      'bottom:122px',
-      'transform:translateX(-50%)',
-      'padding:6px 14px',
-      'border-radius:999px',
-      'background:rgba(12,16,28,0.74)',
-      'backdrop-filter:blur(6px)',
-      'border:1px solid rgba(255,255,255,0.22)',
-      'color:rgba(244,248,255,0.94)',
-      'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
-      'letter-spacing:0.04em',
-      'pointer-events:none',
-      'opacity:0',
-      'transition:opacity 0.18s ease',
-      'z-index:1190',
-    ].join(';');
-    prompt.textContent = '[H] Ask Help · [T] Street Task · [J] Jobs';
-    document.body.appendChild(prompt);
-    this._promptEl = prompt;
-
     const dlg = document.createElement('div');
     dlg.style.cssText = [
       'position:fixed',
       'left:50%',
-      'bottom:160px',
+      'bottom:150px',
       'transform:translateX(-50%)',
       'max-width:560px',
       'padding:10px 18px',
-      'border-radius:12px',
+      'border-radius:10px',
       'background:rgba(10,14,24,0.86)',
-      'backdrop-filter:blur(8px)',
+      'backdrop-filter:blur(10px)',
       'border:1px solid rgba(60,242,255,0.45)',
       'color:#f6f9ff',
-      'font:500 13px/1.4 system-ui,-apple-system,sans-serif',
+      'font:500 12.5px/1.4 "Inter",system-ui,-apple-system,sans-serif',
       'text-align:center',
       'pointer-events:none',
       'opacity:0',
       'transition:opacity 0.22s ease',
-      'z-index:1192',
+      'z-index:62',
     ].join(';');
     document.body.appendChild(dlg);
     this._dialogueEl = dlg;
 
-    const credits = document.createElement('div');
-    credits.style.cssText = [
-      'position:fixed',
-      'right:22px',
-      'top:22px',
-      'padding:7px 14px',
-      'border-radius:10px',
-      'background:rgba(10,14,24,0.72)',
-      'backdrop-filter:blur(8px)',
-      'border:1px solid rgba(71,255,170,0.45)',
-      'color:#74ffba',
-      'font:700 14px/1.2 system-ui,-apple-system,sans-serif',
-      'letter-spacing:0.04em',
-      'pointer-events:none',
-      'z-index:1191',
-    ].join(';');
-    document.body.appendChild(credits);
-    this._creditsEl = credits;
-    this._refreshCreditsUI();
-
+    // Docked cleanly below the top-right status stack with zero overlap
     const tracker = document.createElement('div');
     tracker.style.cssText = [
       'position:fixed',
-      'right:22px',
-      'top:60px',
-      'padding:6px 12px',
-      'border-radius:9px',
-      'background:rgba(10,14,24,0.76)',
-      'backdrop-filter:blur(8px)',
-      'border:1px solid rgba(60,242,255,0.4)',
+      'right:20px',
+      'top:216px',
+      'padding:5px 10px',
+      'border-radius:6px',
+      'background:rgba(10,12,16,0.72)',
+      'backdrop-filter:blur(10px)',
+      'border:1px solid rgba(255,255,255,0.12)',
       'color:#e6f7ff',
-      'font:600 12px/1.3 system-ui,-apple-system,sans-serif',
+      'font:600 10px/1.3 "Inter","Segoe UI",system-ui,sans-serif',
       'pointer-events:none',
       'opacity:0',
       'transition:opacity 0.2s ease',
-      'z-index:1191',
+      'z-index:24',
     ].join(';');
     document.body.appendChild(tracker);
     this._trackerEl = tracker;
@@ -553,13 +510,21 @@ export class NpcInteractionSystem {
 
     const header = document.createElement('div');
     header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.1);';
-    header.innerHTML = `<div><div style="font-size:17px;font-weight:800;color:${accent};">${title}</div><div style="font-size:12px;color:rgba(225,235,255,0.72);margin-top:2px;">${subtitle}</div></div>`;
+
+    const titleWrap = document.createElement('div');
+    const titleDiv = document.createElement('div');
+    titleDiv.style.cssText = `font-size:17px;font-weight:800;color:${accent};`;
+    titleDiv.textContent = title;
+    const subDiv = document.createElement('div');
+    subDiv.style.cssText = 'font-size:12px;color:rgba(225,235,255,0.72);margin-top:2px;';
+    subDiv.textContent = subtitle;
+    titleWrap.append(titleDiv, subDiv);
 
     const closeBtn = document.createElement('button');
     closeBtn.textContent = 'CLOSE [ESC]';
     closeBtn.style.cssText = 'cursor:pointer;padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 12px/1 system-ui,sans-serif;';
     closeBtn.onclick = () => this._closeModal();
-    header.appendChild(closeBtn);
+    header.append(titleWrap, closeBtn);
 
     const body = document.createElement('div');
     body.style.cssText = 'padding:18px 20px;';
@@ -589,7 +554,16 @@ export class NpcInteractionSystem {
         const makeAction = (title, desc, btnLabel, border, onClick) => {
           const row = document.createElement('div');
           row.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${border};`;
-          row.innerHTML = `<div><strong style="font-size:14px;color:#fff;">${title}</strong><div style="font-size:12px;color:rgba(225,235,255,0.75);margin-top:3px;">${desc}</div></div>`;
+
+          const info = document.createElement('div');
+          const strong = document.createElement('strong');
+          strong.style.cssText = 'font-size:14px;color:#fff;';
+          strong.textContent = title;
+          const descDiv = document.createElement('div');
+          descDiv.style.cssText = 'font-size:12px;color:rgba(225,235,255,0.75);margin-top:3px;';
+          descDiv.textContent = desc;
+          info.append(strong, descDiv);
+
           const btn = document.createElement('button');
           btn.textContent = btnLabel;
           btn.style.cssText = `cursor:pointer;white-space:nowrap;padding:8px 14px;border-radius:8px;border:1px solid ${border};background:rgba(255,255,255,0.09);color:#fff;font:700 12px/1 system-ui,sans-serif;`;
@@ -597,9 +571,13 @@ export class NpcInteractionSystem {
             onClick();
             this._closeModal();
           };
-          row.appendChild(btn);
+          row.append(info, btn);
           return row;
         };
+
+        const currentCredits = typeof window !== 'undefined' && typeof window.__viceCredits === 'number'
+          ? window.__viceCredits
+          : this.credits;
 
         grid.append(
           makeAction(
@@ -608,7 +586,7 @@ export class NpcInteractionSystem {
             'PAY $200',
             'rgba(116,255,186,0.6)',
             () => {
-              if (this.credits < 200) {
+              if (currentCredits < 200) {
                 this._showDialogue(`${cop.name.toUpperCase()}: "Nice try, pal. Come back with $200."`, 'rgba(255,95,95,0.85)');
                 return;
               }
@@ -661,7 +639,18 @@ export class NpcInteractionSystem {
         for (const job of FREELANCE_JOBS) {
           const card = document.createElement('div');
           card.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px;border-radius:11px;background:rgba(255,255,255,0.04);border:1px solid ${job.accent};`;
-          card.innerHTML = `<div><strong style="font-size:15px;color:${job.accent};">${job.title}</strong><div style="font-size:12px;color:rgba(235,240,255,0.8);margin-top:4px;">${job.desc}</div><div style="font-size:11px;color:#74ffba;font-weight:700;margin-top:4px;">Payout: +$${job.reward} Credits</div></div>`;
+
+          const info = document.createElement('div');
+          const strong = document.createElement('strong');
+          strong.style.cssText = `font-size:15px;color:${job.accent};`;
+          strong.textContent = job.title;
+          const descDiv = document.createElement('div');
+          descDiv.style.cssText = 'font-size:12px;color:rgba(235,240,255,0.8);margin-top:4px;';
+          descDiv.textContent = job.desc;
+          const payDiv = document.createElement('div');
+          payDiv.style.cssText = 'font-size:11px;color:#74ffba;font-weight:700;margin-top:4px;';
+          payDiv.textContent = `Payout: +$${job.reward} Credits`;
+          info.append(strong, descDiv, payDiv);
 
           const btn = document.createElement('button');
           btn.textContent = 'START JOB';
@@ -670,7 +659,7 @@ export class NpcInteractionSystem {
             this._startJob(job);
             this._closeModal();
           };
-          card.appendChild(btn);
+          card.append(info, btn);
           list.appendChild(card);
         }
         body.appendChild(list);
@@ -692,12 +681,6 @@ export class NpcInteractionSystem {
     });
     this._showDialogue(`JOB STARTED: ${job.title.toUpperCase()} — Head to ${job.pickup.label}`, 'rgba(255,216,107,0.85)');
     this._playChime(false);
-  }
-
-  _refreshCreditsUI() {
-    if (this._creditsEl) {
-      this._creditsEl.textContent = `$ ${this.credits.toLocaleString()} Credits`;
-    }
   }
 
   _showDialogue(text, border = 'rgba(60,242,255,0.45)') {
@@ -870,19 +853,24 @@ export class NpcInteractionSystem {
   }
 
   _awardCredits(amount, reason) {
-    this.credits = Math.max(0, this.credits + amount);
     if (typeof this.onCreditsChange === 'function') {
-      this.onCreditsChange(amount, this.credits);
+      const next = this.onCreditsChange(amount, this.credits);
+      this.credits = typeof next === 'number'
+        ? next
+        : (typeof window !== 'undefined' && typeof window.__viceCredits === 'number'
+          ? window.__viceCredits
+          : Math.max(0, this.credits + amount));
+    } else {
+      this.credits = Math.max(0, this.credits + amount);
+      if (typeof window !== 'undefined') {
+        window.__viceCredits = this.credits;
+        window.dispatchEvent(
+          new CustomEvent('vice:credits-changed', {
+            detail: { delta: amount, total: this.credits, reason },
+          })
+        );
+      }
     }
-    if (typeof window !== 'undefined') {
-      window.__viceCredits = this.credits;
-      window.dispatchEvent(
-        new CustomEvent('vice:credits-changed', {
-          detail: { delta: amount, total: this.credits, reason },
-        })
-      );
-    }
-    this._refreshCreditsUI();
   }
 
   update(dt, elapsed, { playerPos = null, inVehicle = false } = {}) {
@@ -963,19 +951,7 @@ export class NpcInteractionSystem {
         }
       }
     }
-
     this._nearestNpc = nearest;
-    if (this._promptEl) {
-      if (this._nearestCop) {
-        this._promptEl.textContent = `[E] ${this._nearestCop.name} (VCPD) · Bribe / Tip / Standoff · [J] Jobs`;
-        this._promptEl.style.opacity = '1';
-      } else if (nearest) {
-        this._promptEl.textContent = '[H] Ask Help · [T] Street Task · [J] Freelance Jobs';
-        this._promptEl.style.opacity = '1';
-      } else {
-        this._promptEl.style.opacity = '0';
-      }
-    }
 
     if (this._dialogueTimer > 0) {
       this._dialogueTimer -= safeDt;
@@ -1027,8 +1003,8 @@ export class NpcInteractionSystem {
           this._awardCredits(wp.reward, wp.taskType);
           window.dispatchEvent(new CustomEvent('vice:job-completed', { detail: { type: wp.taskType, reward: wp.reward } }));
           const msg = wp.kind === 'bounty'
-            ? `BOUNTY NEUTRALIZED · +$${wp.reward} $ CREDITS`
-            : `${wp.taskType.toUpperCase()} COMPLETE · +$${wp.reward} $ CREDITS`;
+            ? `BOUNTY NEUTRALIZED · +$${wp.reward} CREDITS`
+            : `${wp.taskType.toUpperCase()} COMPLETE · +$${wp.reward} CREDITS`;
           this._showDialogue(msg, 'rgba(71,255,170,0.88)');
           this._playChime(true);
           this._activeJob = null;
@@ -1041,6 +1017,17 @@ export class NpcInteractionSystem {
     }
   }
 
+  // Unified prompt consumed cleanly by the single top-right prompt pill in main.js
+  getPrompt() {
+    if (this._nearestCop) {
+      return { key: 'E', text: `${this._nearestCop.name.toUpperCase()} · [J] JOBS` };
+    }
+    if (this._nearestNpc) {
+      return { key: 'H/T/J', text: 'HELP · TASK · JOBS' };
+    }
+    return null;
+  }
+
   dispose() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
@@ -1050,9 +1037,7 @@ export class NpcInteractionSystem {
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
     }
-    this._promptEl?.remove();
     this._dialogueEl?.remove();
-    this._creditsEl?.remove();
     this._trackerEl?.remove();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();

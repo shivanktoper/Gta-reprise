@@ -31,9 +31,9 @@ const BONE_ALIASES = {
   rightToe: /(?:^|[:_.\s])(right|r)[_.\s]?(toe_?base|toe0?|ball)$/i,
 };
 
-// Matches underscore-delimited clip names such as idle_breathe, turn_left_90, walk_loop, etc.
+// Underscore-safe & camelCase-safe animation clip matching (e.g. idle_breathe, turn_left_90)
 const CLIP_ALIASES = {
-  idle: /(?:^|[^a-z])(idle|stand(?:ing)?|breath(?:e)?|relax|wait)(?:[^a-z]|$)/i,
+  idle: /(?:^|[^a-z])(idle|stand(?:ing)?|breath(?:e|ing)?|relax|wait)(?:[^a-z]|$)/i,
   walk: /(?:^|[^a-z])(walk(?:ing)?|stroll|strut|pace)(?:[^a-z]|$)/i,
   run: /(?:^|[^a-z])(run(?:ning)?|sprint(?:ing)?|jog(?:ging)?|dash)(?:[^a-z]|$)/i,
   turn: /(?:^|[^a-z])(turn(?:ing)?|pivot)(?:[^a-z]|$)/i,
@@ -66,15 +66,23 @@ let sharedDraco = null;
 let sharedFabricNormalMap = null;
 let cachedCrowdDonorRig = null;
 
-// Shared accessory cache (glasses, cap mats/geos, beard mats) to reduce draw/material overhead
+// Shared accessory & sheen caches across all character clones
 const SHARED_ACCESSORY_MATS = {
   frameMat: null,
   lensMat: null,
   capMats: new Map(),
   beardMats: new Map(),
   watchMats: new Map(),
+  sheenColors: new Map(),
 };
 const SHARED_ACCESSORY_GEOS = new Map();
+
+function getSharedSheenColor(hex) {
+  if (!SHARED_ACCESSORY_MATS.sheenColors.has(hex)) {
+    SHARED_ACCESSORY_MATS.sheenColors.set(hex, new THREE.Color(hex));
+  }
+  return SHARED_ACCESSORY_MATS.sheenColors.get(hex);
+}
 
 function getSharedAccessoryGeo(key, factory) {
   if (!SHARED_ACCESSORY_GEOS.has(key)) {
@@ -83,20 +91,20 @@ function getSharedAccessoryGeo(key, factory) {
   return SHARED_ACCESSORY_GEOS.get(key);
 }
 
+export function getCachedCrowdDonorRig() {
+  return cachedCrowdDonorRig;
+}
+
 export function getSharedGLTFLoader() {
   if (!sharedLoader) {
     sharedLoader = new GLTFLoader();
     sharedDraco = new DRACOLoader();
     sharedDraco.setDecoderPath('/draco/gltf/');
     sharedDraco.preload();
-    sharedLoader.setDRACOLoader(dracoFix(sharedDraco));
+    sharedLoader.setDRACOLoader(sharedDraco);
     sharedLoader.setMeshoptDecoder(MeshoptDecoder);
   }
   return sharedLoader;
-}
-
-function dracoFix(d) {
-  return d;
 }
 
 function getSharedFabricNormalMap() {
@@ -126,11 +134,13 @@ function getSharedFabricNormalMap() {
   return tex;
 }
 
-function isMechanicalJointMesh(obj) {
+function isMechanicalOrStrayPropMesh(obj) {
   const objName = obj?.name || '';
-  if (/beta_?joints|alpha_?joints|^joints?$/i.test(objName)) return true;
+  if (/beta_?joints|alpha_?joints|^joints?$|(?:^|[_.\s])(leaf|leaves|foliage|twig|branch|palm_?frond)(?:$|[_.\s])/i.test(objName)) {
+    return true;
+  }
   const mats = Array.isArray(obj?.material) ? obj.material : [obj?.material];
-  return mats.some((m) => /beta_?joints|alpha_?joints|^joints?$/i.test(m?.name || ''));
+  return mats.some((m) => /beta_?joints|alpha_?joints|^joints?$|leaf|foliage/i.test(m?.name || ''));
 }
 
 export function isMannequinRig(rig) {
@@ -162,7 +172,7 @@ export function buildSemanticBoneMap(root) {
   let primarySkinnedMesh = null;
 
   root.traverse((obj) => {
-    if (obj.isSkinnedMesh && obj.visible && !isMechanicalJointMesh(obj) && !primarySkinnedMesh) {
+    if (obj.isSkinnedMesh && obj.visible && !isMechanicalOrStrayPropMesh(obj) && !primarySkinnedMesh) {
       primarySkinnedMesh = obj;
     }
     if (obj.isBone) {
@@ -609,7 +619,7 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
       phys.color.set('#d49572');
     }
     phys.sheen = 0.08;
-    phys.sheenColor = new THREE.Color('#d47a56');
+    phys.sheenColor = getSharedSheenColor('#d47a56');
     phys.clearcoat = 0.0;
     rim.strength = 0.55;
     rim.power = 3.2;
@@ -619,7 +629,7 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
     phys.metalness = 0.02;
     phys.sheen = 0.32;
     phys.sheenRoughness = 0.38;
-    phys.sheenColor = new THREE.Color('#e09068');
+    phys.sheenColor = getSharedSheenColor('#e09068');
     rim.strength = 1.0;
     rim.power = 2.8;
   } else if (surface === 'fabric' || surface === 'mixed') {
@@ -629,7 +639,7 @@ function upgradeToPhysicalMaterial(srcMat, { isCharacter = true, colorTint = nul
     phys.metalnessMap = null;
     phys.sheen = 0.45;
     phys.sheenRoughness = 0.64;
-    phys.sheenColor = new THREE.Color('#ffd6c9');
+    phys.sheenColor = getSharedSheenColor('#ffd6c9');
     phys.clearcoat = 0.0;
     if (!phys.normalMap) {
       phys.normalMap = getSharedFabricNormalMap();
@@ -706,6 +716,7 @@ function attachHeadAccessories(headBone, rigScale, {
         metalness: 0.0,
         sheen: 0.45,
         sheenRoughness: 0.65,
+        sheenColor: getSharedSheenColor('#ffd6c9'),
         normalMap: getSharedFabricNormalMap(),
         normalScale: new THREE.Vector2(0.35, 0.35),
       });
@@ -763,7 +774,7 @@ function attachHeadAccessories(headBone, rigScale, {
   }
 
   headBone.add(wrap);
-  return []; // Shared geometries & materials are cached across all clones and not disposed per-NPC
+  return [];
 }
 
 function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
@@ -798,7 +809,7 @@ function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
   rig.model.traverse((obj) => {
     if (!(obj.isMesh || obj.isSkinnedMesh)) return;
 
-    if (isMechanicalJointMesh(obj)) {
+    if (isMechanicalOrStrayPropMesh(obj)) {
       obj.visible = false;
       obj.castShadow = false;
       obj.receiveShadow = false;
@@ -814,7 +825,7 @@ function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
       mat.envMapIntensity = 0.75;
       mat.sheen = 0.45;
       mat.sheenRoughness = 0.65;
-      mat.sheenColor = new THREE.Color('#ffd6c9');
+      mat.sheenColor = getSharedSheenColor('#ffd6c9');
       if (!mat.normalMap) {
         mat.normalMap = getSharedFabricNormalMap();
         mat.normalScale.set(0.32, 0.32);
@@ -863,9 +874,12 @@ function applyViceStreetwear(rig, style, { hasAlbedoMap = false } = {}) {
 function classifyClips(clips = []) {
   const mapped = {};
   for (const clip of clips) {
-    const cleanName = clip.name || '';
+    const raw = String(clip.name || '');
+    const normalized = raw
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .replace(/[|.\-\s]+/g, '_');
     for (const [state, regex] of Object.entries(CLIP_ALIASES)) {
-      if (!mapped[state] && regex.test(cleanName)) {
+      if (!mapped[state] && (regex.test(raw) || regex.test(normalized))) {
         mapped[state] = clip;
       }
     }
@@ -1192,11 +1206,9 @@ export async function loadCharacterRig(url, {
     return upgraded.get(key);
   };
 
-  const isHero = /marcus|protagonist|lucia|hero/i.test(`${name} ${url}`);
-
   model.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
-      if (isMechanicalJointMesh(obj)) {
+      if (isMechanicalOrStrayPropMesh(obj)) {
         obj.visible = false;
         obj.castShadow = false;
         obj.receiveShadow = false;
@@ -1204,8 +1216,8 @@ export async function loadCharacterRig(url, {
       }
       obj.castShadow = true;
       obj.receiveShadow = true;
+      obj.frustumCulled = true;
       if (obj.isSkinnedMesh) {
-        obj.frustumCulled = !isHero;
         skinnedMeshes.push(obj);
       }
       if (Array.isArray(obj.material)) {
@@ -1272,7 +1284,7 @@ export async function loadCharacterRig(url, {
     rig.pivot.updateMatrixWorld(true);
     const invPivot = new THREE.Matrix4().copy(rig.pivot.matrixWorld).invert();
     rig.model.traverse((obj) => {
-      if (!(obj.isMesh || obj.isSkinnedMesh) || isMechanicalJointMesh(obj)) return;
+      if (!(obj.isMesh || obj.isSkinnedMesh) || isMechanicalOrStrayPropMesh(obj)) return;
       const bindToPivot = new THREE.Matrix4().multiplyMatrices(invPivot, obj.matrixWorld);
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of mats) {
@@ -1319,11 +1331,13 @@ export async function loadAnimationSet(url) {
 export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'run', 'turn', 'dance', 'agree']) {
   const donorClips = classifyClips(sourceClips || []);
   const applied = [];
+  const hipName = rig?.boneMap?.hips?.name || null;
   for (const state of states) {
     const clip = donorClips[state];
     if (!clip) continue;
     const copy = clip.clone();
     copy.name = state;
+    lockHorizontalRootMotion(copy, hipName);
     rig.clips[state] = copy;
     applied.push(state);
   }
@@ -1331,8 +1345,8 @@ export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'r
 }
 
 /**
- * Clones a character rig for the sidewalk crowd with frustumCulled = true,
- * shared cap/glasses materials & geometries, and unique wardrobe palettes.
+ * Clones a character rig with frustumCulled = true, shared cap/glasses/sheen
+ * materials & geometries, and unique wardrobe palettes.
  */
 export function cloneCharacterRig(baseRig, {
   colorTint = null,
@@ -1360,7 +1374,7 @@ export function cloneCharacterRig(baseRig, {
 
   clonedModel.traverse((obj) => {
     if (obj.isMesh || obj.isSkinnedMesh) {
-      if (isMechanicalJointMesh(obj)) {
+      if (isMechanicalOrStrayPropMesh(obj)) {
         obj.visible = false;
         obj.castShadow = false;
         obj.receiveShadow = false;
@@ -1368,9 +1382,7 @@ export function cloneCharacterRig(baseRig, {
       }
       obj.castShadow = true;
       obj.receiveShadow = true;
-      if (obj.isSkinnedMesh) {
-        obj.frustumCulled = true;
-      }
+      obj.frustumCulled = true;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       const nextMats = mats.map((srcMat) => {
         if (!srcMat) return srcMat;
@@ -1383,6 +1395,9 @@ export function cloneCharacterRig(baseRig, {
           matCopy.userData.viceRim = { ...srcMat.userData.viceRim };
         }
         matCopy.userData.viceSurfaceType = srcMat.userData?.viceSurfaceType ?? 0.0;
+        if (matCopy.sheenColor) {
+          matCopy.sheenColor = getSharedSheenColor('#ffd6c9');
+        }
 
         if (hasStreetShader) {
           const srcStreet = srcMat.userData.viceStreetwear;
@@ -1454,23 +1469,6 @@ export function cloneCharacterRig(baseRig, {
     }
   }
 
-  if (paletteIndex % 3 === 2 && boneMap.leftHand) {
-    const scaleInv = 1 / Math.max(0.01, sourceRig.scale || 1);
-    const scaleKey = scaleInv.toFixed(3);
-    const watchColor = paletteIndex % 2 === 0 ? '#c8a96e' : '#2a303c';
-    let watchMat = SHARED_ACCESSORY_MATS.watchMats.get(watchColor);
-    if (!watchMat) {
-      watchMat = new THREE.MeshStandardMaterial({ color: watchColor, metalness: 0.78, roughness: 0.25 });
-      SHARED_ACCESSORY_MATS.watchMats.set(watchColor, watchMat);
-    }
-    const watchGeo = getSharedAccessoryGeo(`watch_${scaleKey}`, () =>
-      new THREE.CylinderGeometry(0.036 * scaleInv, 0.036 * scaleInv, 0.018 * scaleInv, 12)
-    );
-    const watch = new THREE.Mesh(watchGeo, watchMat);
-    watch.position.set(0, -0.02 * scaleInv, 0);
-    boneMap.leftHand.add(watch);
-  }
-
   const pivot = new THREE.Group();
   const offsetGroup = new THREE.Group();
   offsetGroup.rotation.y = sourceRig.facingYawOffset;
@@ -1497,9 +1495,6 @@ export function cloneCharacterRig(baseRig, {
   };
 }
 
-/**
- * Swaps active control cleanly between Marcus and Lucia (Tab character switcher).
- */
 export function switchProtagonistRig(currentController, targetRigOrCompanion) {
   if (!currentController || !targetRigOrCompanion) return false;
   const curPivot = currentController.pivot;
@@ -1515,10 +1510,6 @@ export function switchProtagonistRig(currentController, targetRigOrCompanion) {
   return true;
 }
 
-/**
- * Soft separation steering so pedestrians step smoothly around on-foot Marcus
- * (0.75m separation radius) instead of walking straight through him.
- */
 export function applyPlayerNpcSeparation(npcs, activePlayers, dt, minRadius = 0.75) {
   if (!npcs || !activePlayers || dt <= 0) return;
   const players = Array.isArray(activePlayers) ? activePlayers : [activePlayers];

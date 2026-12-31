@@ -158,15 +158,30 @@ export class CinematicCutsceneSystem {
     this.onComplete = null;
 
     this.activeChoice = null;
-    this.choices = {}; // id -> 'A' | 'B'
+    this.choices = {};
 
     this._audioCtx = null;
     this._scoreNodes = [];
     this._buildUI();
+
+    this._onKeyDown = (e) => {
+      if (this.activeChoice) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          this._selectChoice('A');
+        } else if (e.code === 'Digit1') {
+          e.preventDefault();
+          this._selectChoice('A');
+        } else if (e.code === 'Digit2') {
+          e.preventDefault();
+          this._selectChoice('B');
+        }
+      }
+    };
+    window.addEventListener('keydown', this._onKeyDown);
   }
 
   _buildUI() {
-    // 2.39:1 Letterbox Bars
     this.topBar = document.createElement('div');
     this.bottomBar = document.createElement('div');
     const barStyle = {
@@ -231,7 +246,6 @@ export class CinematicCutsceneSystem {
     this.skipBtn.addEventListener('click', () => this.skip());
     this.captionBox.addEventListener('click', () => this._advanceShot());
 
-    // Moral Choice Overlay ([1] vs [2])
     this.choiceOverlay = document.createElement('div');
     this.choiceOverlay.id = 'cinematic-choice-overlay';
     Object.assign(this.choiceOverlay.style, {
@@ -280,7 +294,7 @@ export class CinematicCutsceneSystem {
       master.gain.linearRampToValueAtTime(0.045, now + 1.1);
       master.connect(this._audioCtx.destination);
 
-      const freqs = [110, 164.81, 220, 261.63]; // A minor cinematic pad
+      const freqs = [110, 164.81, 220, 261.63];
       for (const f of freqs) {
         const osc = this._audioCtx.createOscillator();
         osc.type = f < 140 ? 'triangle' : 'sine';
@@ -336,7 +350,6 @@ export class CinematicCutsceneSystem {
     }
     this.camCurrentLook.copy(this.anchorPos).add(new THREE.Vector3(0, 1.4, 0));
 
-    // 2.39:1 letterbox height calculation
     this.topBar.style.height = 'max(48px, calc((100vh - (100vw / 2.39)) / 2))';
     this.bottomBar.style.height = 'max(72px, calc((100vh - (100vw / 2.39)) / 2))';
 
@@ -395,7 +408,10 @@ export class CinematicCutsceneSystem {
     if (document.pointerLockElement) document.exitPointerLock?.();
 
     this.choiceCard.innerHTML = `
-      <div style="font-size:10px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;text-transform:uppercase;">CRITICAL DECISION</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:10px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;text-transform:uppercase;">CRITICAL DECISION</div>
+        <button id="choice-esc-btn" type="button" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);color:rgba(238,240,244,0.8);border-radius:4px;padding:3px 8px;font-size:9px;letter-spacing:0.12em;cursor:pointer;">[ESC] DEFAULT</button>
+      </div>
       <div style="font-size:20px;font-weight:600;margin:6px 0 8px;">${escapeHtml(title)}</div>
       <div style="font-size:13px;line-height:1.5;color:rgba(238,240,244,0.82);margin-bottom:16px;">${escapeHtml(prompt)}</div>
       <div style="display:flex;flex-direction:column;gap:10px;">
@@ -413,12 +429,16 @@ export class CinematicCutsceneSystem {
 
     this.choiceCard.querySelector('#choice-btn-1')?.addEventListener('click', () => this._selectChoice('A'));
     this.choiceCard.querySelector('#choice-btn-2')?.addEventListener('click', () => this._selectChoice('B'));
+    this.choiceCard.querySelector('#choice-esc-btn')?.addEventListener('click', () => this._selectChoice('A'));
   }
 
   _selectChoice(pick) {
     if (!this.activeChoice) return;
     const { id, optionA, optionB, onChoose } = this.activeChoice;
     this.choices[id] = pick;
+    try {
+      localStorage.setItem('ocean_drive_choices_v1', JSON.stringify(this.choices));
+    } catch {}
     this.activeChoice = null;
     this.choiceOverlay.style.display = 'none';
     onChoose?.(pick, pick === 'A' ? optionA : optionB);
@@ -428,9 +448,9 @@ export class CinematicCutsceneSystem {
     const c1 = this.choices.m20_datacore || 'A';
     const c2 = this.choices.m40_reckoning || 'A';
     const c3 = this.choices.m48_vault_escape || 'A';
-    if (c3 === 'B') return 'ending_c'; // Sunset Departure
-    if (c1 === 'B' || c2 === 'B') return 'ending_b'; // Blood on the Neon
-    return 'ending_a'; // Kings of Leonida
+    if (c3 === 'B') return 'ending_c';
+    if (c1 === 'B' || c2 === 'B') return 'ending_b';
+    return 'ending_a';
   }
 
   isActive() {
@@ -441,6 +461,7 @@ export class CinematicCutsceneSystem {
     if (this.activeChoice) {
       if (input?.consumePress('Digit1')) this._selectChoice('A');
       else if (input?.consumePress('Digit2')) this._selectChoice('B');
+      else if (input?.consumePress('Escape')) this._selectChoice('A');
       return;
     }
 
@@ -464,7 +485,6 @@ export class CinematicCutsceneSystem {
       return;
     }
 
-    // Smooth dolly camera framing
     const drift = this.shotTimer * 0.18;
     const goalPos = new THREE.Vector3(
       this.anchorPos.x + shot.offset[0] + drift,
@@ -483,6 +503,7 @@ export class CinematicCutsceneSystem {
   }
 
   dispose() {
+    window.removeEventListener('keydown', this._onKeyDown);
     this._stopDramaticScore();
     this.topBar?.remove();
     this.bottomBar?.remove();

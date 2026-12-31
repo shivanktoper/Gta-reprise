@@ -110,7 +110,7 @@ export class PhoneSystem {
     this._callTimeout = null;
     this._ringInterval = null;
     this._audioCtx = null;
-    this._clockText = '18:45';
+    this._clockText = '18:10';
     this._regionText = 'OCEAN DRIVE';
 
     this._buildUI();
@@ -229,7 +229,7 @@ export class PhoneSystem {
       flexShrink: '0',
     });
     this.statusBar.innerHTML = `
-      <span id="phone-clock" style="font-weight:600;color:#d4b26a;">18:45</span>
+      <span id="phone-clock" style="font-weight:600;color:#d4b26a;">18:10</span>
       <span id="phone-carrier" style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.58);">VICE-5G</span>
       <button id="phone-close-btn" type="button" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:#eef0f4;border-radius:4px;padding:1px 6px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">[P / ESC]</button>
     `;
@@ -382,14 +382,14 @@ export class PhoneSystem {
       return;
     }
 
-    this._startCallBanner(`Dialing ${escapeHtml(rawNum)}`, 'NO ANSWER', '#9aa3b2');
+    this._startCallBanner(`Dialing ${String(rawNum)}`, 'NO ANSWER', '#9aa3b2');
     this._startRingtone();
     clearTimeout(this._callTimeout);
     this._callTimeout = setTimeout(() => {
       this._stopRingtone();
       this._endCallBanner();
       this.dialogue?.startSequence(
-        [{ speaker: 'DISPATCH', text: `The Vice-Net number ${rawNum} is not in service. Try 911, 555-0199, 555-0142, or 555-0177.` }],
+        [{ speaker: 'DISPATCH', text: `The Vice-Net number ${String(rawNum)} is not in service. Try 911, 555-0199, 555-0142, or 555-0177.` }],
         { autoAdvanceMs: 3200 }
       );
     }, 1250);
@@ -473,7 +473,8 @@ export class PhoneSystem {
 
     if (overrideCode === '555-0142') {
       const stars = this.wanted?.stars || 0;
-      if (stars > 0 && this.getCredits() >= 500) {
+      const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+      if (stars > 0 && credits >= 500) {
         this.onCreditsChange(-500);
         this.wanted.setWantedLevel(Math.max(0, stars - 1));
         this.dialogue?.startSequence(
@@ -876,25 +877,31 @@ export class PhoneSystem {
     this.screen.appendChild(mapCanvas);
 
     const ctx = mapCanvas.getContext('2d');
-    const worldSpan = 560;
+    const minX = -760;
+    const maxX = 240;
+    const minZ = -600;
+    const maxZ = 520;
+    const spanX = maxX - minX;
+    const spanZ = maxZ - minZ;
+
     const toPx = (wx, wz) => ({
-      x: (wx / worldSpan + 0.5) * mapCanvas.width,
-      y: (wz / worldSpan + 0.5) * mapCanvas.height,
+      x: ((wx - minX) / spanX) * mapCanvas.width,
+      y: ((wz - minZ) / spanZ) * mapCanvas.height,
     });
 
     ctx.fillStyle = '#0e131d';
     ctx.fillRect(0, 0, 248, 248);
 
-    const sea = toPx(75, -280);
+    const sea = toPx(75, -600);
     ctx.fillStyle = '#123e59';
     ctx.fillRect(sea.x, 0, 248 - sea.x, 248);
 
     const regions = [
       { name: 'OCEAN DR', x: 18, z: 10, color: 'rgba(212,178,106,0.28)' },
       { name: 'DOWNTOWN', x: -170, z: 0, color: 'rgba(90,209,232,0.28)' },
-      { name: 'VICE HARBOR', x: 52, z: -195, color: 'rgba(104,211,145,0.28)' },
-      { name: 'LEONIDA / REDROCK', x: -165, z: -215, color: 'rgba(246,173,85,0.28)' },
-      { name: 'STARLIGHT HILLS', x: -185, z: 205, color: 'rgba(226,136,180,0.28)' },
+      { name: 'VICE HARBOR', x: 64, z: -195, color: 'rgba(104,211,145,0.28)' },
+      { name: 'REDROCK', x: -490, z: 340, color: 'rgba(246,173,85,0.28)' },
+      { name: 'STARLIGHT', x: -680, z: -520, color: 'rgba(226,136,180,0.28)' },
     ];
     ctx.font = '600 8px Inter, sans-serif';
     ctx.textAlign = 'center';
@@ -902,7 +909,7 @@ export class PhoneSystem {
       const p = toPx(r.x, r.z);
       ctx.fillStyle = r.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 26, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#eef0f4';
       ctx.fillText(r.name, p.x, p.y + 3);
@@ -937,9 +944,12 @@ export class PhoneSystem {
 
     mapCanvas.addEventListener('click', (e) => {
       const rect = mapCanvas.getBoundingClientRect();
-      const nx = (e.clientX - rect.left) / rect.width - 0.5;
-      const nz = (e.clientY - rect.top) / rect.height - 0.5;
-      this.customPin = { x: Math.round(nx * worldSpan), z: Math.round(nz * worldSpan) };
+      const nx = (e.clientX - rect.left) / rect.width;
+      const nz = (e.clientY - rect.top) / rect.height;
+      this.customPin = {
+        x: Math.round(minX + nx * spanX),
+        z: Math.round(minZ + nz * spanZ),
+      };
       this._playTone(880, 0, 0.05, 0.02);
       this._renderApp();
     });
@@ -1051,7 +1061,7 @@ export class PhoneSystem {
       btn.addEventListener('click', () => {
         this._playTone(620, 880, 0.06, 0.02);
         this.weatherSystem?.setWeather?.(w.id);
-        if (this.weatherSystem?.setTime) {
+        if (typeof this.weatherSystem?.setTime === 'function') {
           this.weatherSystem.setTime(w.time);
         } else {
           this.weatherSystem?.setTimeOfDay?.(w.time);

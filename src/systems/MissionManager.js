@@ -12,9 +12,9 @@ function escapeHtml(str) {
 
 /**
  * 50-Mission "Neon Tide" Story Campaign Manager:
- * - 5 Acts x 10 Missions across all 5 regions
- * - Supports Waypoint Navigation, Timed Street Races, Armed Gunfight Elimination,
- *   Vehicle Hijack/Delivery, 5-Star Wanted Helicopter Escape & Live Phone Triggers
+ * - 5 Acts x 10 Missions across all 5 regions (Ocean Drive, Downtown, Harbor, Mount Leonida/Redrock, Starlight Hills)
+ * - Displays live waypoint distance (m) in the HUD objective bar
+ * - Fails active mission immediately on player death (combat.health <= 0 or onPlayerWasted)
  * - Integrates CinematicCutsceneSystem (2.39:1 letterbox) & 3 Interconnected Endings
  * - Retry failed mission on [BACKSPACE] or [F5] (leaving [R] free for weapon reload)
  */
@@ -58,10 +58,10 @@ export class MissionManager {
     let cz = z;
     if (b) {
       const margin = 12;
-      const minX = (b.minX ?? -255) + margin;
-      const maxX = (b.maxX ?? 255) - margin;
-      const minZ = (b.minZ ?? -255) + margin;
-      const maxZ = (b.maxZ ?? 255) - margin;
+      const minX = Math.min(b.minX ?? -850, -850) + margin;
+      const maxX = Math.max(b.maxX ?? 350, 350) - margin;
+      const minZ = Math.min(b.minZ ?? -700, -700) + margin;
+      const maxZ = Math.max(b.maxZ ?? 600, 600) - margin;
       cx = Math.max(minX, Math.min(maxX, x));
       cz = Math.max(minZ, Math.min(maxZ, z));
     }
@@ -443,6 +443,9 @@ export class MissionManager {
     const id = this.failedMissionId;
     this.failedMissionId = null;
     this.banner.style.display = 'none';
+    if (this.combat && this.combat.health <= 0) {
+      this.combat.health = 100;
+    }
     this.startMission(id, { silentIntro: false });
     return true;
   }
@@ -681,11 +684,18 @@ export class MissionManager {
     );
 
     if (nextId) {
-      setTimeout(() => {
+      clearTimeout(this._autoAdvanceTimeout);
+      this._autoAdvanceTimeout = setTimeout(() => {
         if (!this.activeMission && !this.failedMissionId && !this.cutscene?.isActive?.()) {
           this.startMission(nextId, { silentIntro: false });
         }
       }, 3200);
+    }
+  }
+
+  onPlayerWasted() {
+    if (this.activeMission && !this._pendingTransition) {
+      this._failMission('You were wasted during the operation');
     }
   }
 
@@ -732,6 +742,13 @@ export class MissionManager {
       } else if (m.objectives.length > 1) {
         extra = ` (${m.stepIndex + 1}/${m.objectives.length})`;
       }
+      const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
+      const activeChar = this.player?.getActive?.();
+      const playerPos = driving ? this.vehicle?.getPosition?.() : activeChar?.pivot?.position;
+      if (m.waypoint && playerPos) {
+        const d = Math.round(Math.hypot(playerPos.x - m.waypoint.x, playerPos.z - m.waypoint.z));
+        extra += ` · ${d}m`;
+      }
       tag = `${m.tag}${timerStr}`;
       text = `${m.label}${extra}`;
     }
@@ -776,9 +793,15 @@ export class MissionManager {
     const m = this.activeMission;
     if (!m || this._pendingTransition) return;
 
-    if (m.timer !== null && !this.dialogue?.isCutsceneLocked?.() && !this.cutscene?.isActive?.()) {
+    // Fail active mission immediately upon player death
+    if (this.combat && this.combat.health <= 0) {
+      this.onPlayerWasted();
+      return;
+    }
+
+    const menuLocked = Boolean(this.menuOpen || (typeof window !== 'undefined' && window.__viceMenuLocked));
+    if (m.timer !== null && !menuLocked && !this.dialogue?.isCutsceneLocked?.() && !this.cutscene?.isActive?.()) {
       m.timer -= dt;
-      this._refreshUI();
       if (m.timer <= 0) {
         this._failMission('Time expired before completing the objective');
         return;
@@ -789,6 +812,9 @@ export class MissionManager {
     if (!activeChar) return;
     const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
     const playerPos = driving ? this.vehicle.getPosition() : activeChar.pivot.position;
+
+    // Keep live waypoint distance (m) updated cleanly
+    this._refreshUI();
 
     const step = m.objectives[m.stepIndex];
     if (!step) return;
@@ -841,6 +867,7 @@ export class MissionManager {
 
   dispose() {
     clearTimeout(this._bannerTimeout);
+    clearTimeout(this._autoAdvanceTimeout);
     window.removeEventListener('keydown', this._onEscKey);
     this._clearDynamicEntities();
     this.scene.remove(this.targetGroup);

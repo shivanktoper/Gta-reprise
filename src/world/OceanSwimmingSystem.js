@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { WORLD } from './WorldLayout.js';
 
@@ -6,11 +7,11 @@ import { WORLD } from './WorldLayout.js';
  * - 4-wave Gerstner surface displacement & dynamic normals
  * - Beer-Lambert depth absorption (translucent turquoise shallows -> deep indigo)
  * - Fresnel sky/cloud reflection & solar specular sparkle
- * - Animated seabed Voronoi/trig caustics in shallow/mid water
+ * - Animated seabed caustics in shallow/mid water
  * - White shoreline surf foam & wind-driven wave crests
- * - Full swimming/diving controls: Space (swim up/tread), C/Ctrl (dive), Shift (sprint swim)
+ * - Full swimming/diving controls: Space (swim up/tread/climb out), C/Ctrl (dive), Shift (sprint swim)
  * - Oxygen meter when submerged + underwater volumetric fog & caustic light shafts
- * - Wet-clothes PBR sheen upon exiting water
+ * - Safe per-character wet-clothes PBR sheen (preserving clearcoat 1.0 on eyes & glass)
  */
 export class OceanSwimmingSystem {
   constructor(scene, { weatherTime = null, atmosphere = null, groundSampler = null } = {}) {
@@ -196,7 +197,6 @@ export class OceanSwimmingSystem {
           return v;
         }
 
-        // Animated underwater seabed caustic pattern
         float causticsPattern(vec2 uv, float t) {
           vec2 p = uv * 0.65;
           float c1 = sin(p.x * 2.1 + t * 1.6 + sin(p.y * 1.7 - t * 1.2));
@@ -210,7 +210,6 @@ export class OceanSwimmingSystem {
           vec3 V = normalize(cameraPosition - vWorldPos);
           bool underwaterView = cameraPosition.y < vWorldPos.y;
 
-          // High-frequency normal ripple detail
           vec2 uvA = vWorldPos.xz * 0.32 + vec2(uTime * 0.24, -uTime * 0.16);
           vec2 uvB = vWorldPos.xz * 0.68 + vec2(-uTime * 0.19, uTime * 0.28);
           float nA = wFbm(uvA);
@@ -219,26 +218,22 @@ export class OceanSwimmingSystem {
           vec3 N = normalize(mix(vNormal, rippleN, 0.42));
           if (underwaterView) N = -N;
 
-          // 1. Schlick Fresnel
           float NoV = max(dot(N, V), 0.001);
           float F0 = 0.024;
           float fresnel = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
 
-          // 2. Beer-Lambert spectral depth absorption (turquoise shallows -> deep indigo)
           vec3 shallowColor = uIsRiver > 0.5 ? vec3(0.16, 0.52, 0.54) : vec3(0.16, 0.80, 0.78);
           vec3 deepColor = uIsRiver > 0.5 ? vec3(0.04, 0.18, 0.26) : vec3(0.03, 0.11, 0.29);
 
           vec3 absorption = exp(-vDepth * vec3(0.62, 0.18, 0.075));
           vec3 sandBed = vec3(0.76, 0.69, 0.54);
 
-          // Seabed caustics in shallow & mid depths
           float causticAmt = causticsPattern(vWorldPos.xz, uTime) * smoothstep(4.2, 0.35, vDepth) * clamp(uSunIntensity * 0.42, 0.12, 1.15);
           vec3 litBed = sandBed * (0.45 + 0.55 * clamp(uSunIntensity * 0.35, 0.15, 1.0)) + vec3(0.38, 0.68, 0.72) * causticAmt;
 
           vec3 waterVolume = mix(deepColor, shallowColor, absorption.g);
           vec3 refracted = mix(waterVolume, litBed * absorption, clamp(absorption.r * 0.75, 0.0, 0.82));
 
-          // 3. Sky & Cloud Reflection + GGX Sun Specular Sparkle
           vec3 R = reflect(-V, N);
           float reflElev = clamp(R.y, 0.0, 1.0);
           vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.65, reflElev));
@@ -252,7 +247,6 @@ export class OceanSwimmingSystem {
 
           vec3 surfaceCol = mix(refracted, skyRefl, clamp(fresnel * 0.92, 0.04, 0.92)) + specularCol;
 
-          // 4. White Shoreline Surf Foam & Storm Whitecaps
           float foamNoise = wFbm(vWorldPos.xz * 0.45 + vec2(-uTime * 0.35, uTime * 0.12));
           float shoreWave = sin(vDepth * 9.0 - uTime * 2.8 + foamNoise * 3.0) * 0.5 + 0.5;
           float shoreFoam = smoothstep(0.62, 0.05, vDepth) * smoothstep(0.32, 0.78, foamNoise + shoreWave * 0.32);
@@ -262,13 +256,11 @@ export class OceanSwimmingSystem {
           vec3 foamCol = mix(vec3(0.92, 0.96, 1.0), vec3(0.55, 0.62, 0.72), uNightFactor * 0.65);
           surfaceCol = mix(surfaceCol, foamCol, totalFoam);
 
-          // 5. Exponential Fog integration matching AtmospherePipeline
           float viewDist = length(cameraPosition - vWorldPos);
           float fogAmt = 1.0 - exp(-pow(viewDist * uFogDensity, 2.0));
           if (!underwaterView) {
             surfaceCol = mix(surfaceCol, uFogColor, clamp(fogAmt, 0.0, 1.0));
           } else {
-            // Looking up from underwater: Snell's window glow + blue tint
             surfaceCol = mix(surfaceCol, vec3(0.06, 0.32, 0.48), 0.38);
           }
 
@@ -368,7 +360,6 @@ export class OceanSwimmingSystem {
     if (z >= -1150 && z <= -530) {
       const riverCenterX = -725 + Math.sin(z * 0.012) * 26;
       if (Math.abs(x - riverCenterX) < 25) {
-        // Wooden Suspension Bridge spans Z in [-744..-736] at Y = 21.5
         if (currentY > 5.0) {
           return { inWater: false, surfaceY: -0.45, bedY: -2.2, depth: 0, zone: 'none' };
         }
@@ -391,16 +382,16 @@ export class OceanSwimmingSystem {
       }
     }
 
-    // 3. MacArthur Causeway Bridge (y = 10.5) & Causeway Island (radius 40 around (408, -310))
+    // 3. MacArthur Causeway Bridge (y = 10.5) & Causeway Island (radius 42 around (408, -310))
     if (z >= -320 && z <= -300 && x >= -145 && x <= 375 && currentY >= 0.22) {
       return { inWater: false, surfaceY: -0.24, bedY: -3.8, depth: 0, zone: 'none' };
     }
-    if (Math.hypot(x - 408, z + 310) < 40) {
+    if (Math.hypot(x - 408, z + 310) <= 42) {
       return { inWater: false, surfaceY: -0.24, bedY: -3.8, depth: 0, zone: 'none' };
     }
 
-    // 4. Atlantic Ocean along Ocean Drive & South Beach (z in [-280..320])
-    if (z >= -280 && z <= 320 && x >= WORLD.waterlineX - 3.0) {
+    // 4. Atlantic Ocean along Ocean Drive & South Beach (z in [-280..280])
+    if (z >= -280 && z <= 280 && x >= WORLD.waterlineX - 3.0) {
       const shoreX = WORLD.waterlineX - 3.0;
       const bedY = Math.max(-4.2, -0.22 - (x - shoreX) * 0.21);
       const wave = Math.sin(x * 0.15 + this.elapsed * 1.4) * 0.08;
@@ -417,28 +408,62 @@ export class OceanSwimmingSystem {
       return { inWater: depth > 0.05, surfaceY, bedY, depth, zone: 'bay' };
     }
 
-    // 6. Far Southeast Ocean off Redrock coast (z > 320, x > 1120)
-    if (z > 320 && x > 1120) {
-      const bedY = Math.max(-4.0, -0.22 - (x - 1120) * 0.18);
-      const surfaceY = -0.22;
-      const depth = Math.max(0, surfaceY - bedY);
-      return { inWater: depth > 0.05, surfaceY, bedY, depth, zone: 'ocean' };
-    }
-
     return { inWater: false, surfaceY: -0.22, bedY: 0, depth: 0, zone: 'none' };
   }
 
+  _isNearDockOrShore(x, z, info) {
+    if (info.depth < 1.65) return true;
+    // Near Vice Harbor promenade or Pier 1-4 (especially Pier 2 at z = -195)
+    if (x >= 10 && x <= 146 && z >= -266 && z <= -128) {
+      if (x <= 60) return true;
+      for (const pz of [-168, -195, -222, -249]) {
+        if (Math.abs(z - pz) <= 5.5) return true;
+      }
+    }
+    // Near Causeway Island shoreline
+    if (Math.hypot(x - 408, z + 310) <= 48) return true;
+    // Near Canyon River banks
+    if (info.zone === 'river') {
+      const riverCenterX = -725 + Math.sin(z * 0.012) * 26;
+      if (Math.abs(x - riverCenterX) > 13.5) return true;
+    }
+    return false;
+  }
+
   /**
-   * Applies wet-clothes PBR sheen to character materials while swimming/raining & dries over time.
+   * Safely clones character clothing materials per character instance and modulates sheen
+   * without ever mutating shared scene materials or eye/glass clearcoat (kept at 1.0).
    */
   applyWetClothesSheen(ch, wetness) {
     if (!ch?.pivot) return;
     const w = THREE.MathUtils.clamp(wetness, 0, 1);
+
+    if (!ch.pivot.userData.__wetMatCloned) {
+      ch.pivot.userData.__wetMatCloned = true;
+      ch.pivot.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const label = `${obj.name || ''}`.toLowerCase();
+        if (/eye|cornea|glass|lens|teeth|weapon|gun/.test(label)) return;
+        obj.material = Array.isArray(obj.material)
+          ? obj.material.map((m) => (m && m.clone ? m.clone() : m))
+          : (obj.material.clone ? obj.material.clone() : obj.material);
+      });
+    }
+
     ch.pivot.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
+      const objLabel = `${obj.name || ''}`.toLowerCase();
+      if (/eye|cornea|glass|lens|teeth|weapon|gun/.test(objLabel)) return;
+
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of mats) {
         if (!mat || typeof mat.roughness !== 'number') continue;
+        const matLabel = `${mat.name || ''}`.toLowerCase();
+        if (mat.transparent || /eye|cornea|glass|lens|teeth|weapon|gun/.test(matLabel)) {
+          continue;
+        }
+        if ((mat.metalness ?? 0) > 0.72) continue;
+
         if (!this._wetMaterialsCache.has(mat)) {
           this._wetMaterialsCache.set(mat, {
             baseRoughness: mat.roughness,
@@ -448,7 +473,7 @@ export class OceanSwimmingSystem {
         const base = this._wetMaterialsCache.get(mat);
         mat.roughness = THREE.MathUtils.lerp(base.baseRoughness, Math.max(0.16, base.baseRoughness * 0.42), w);
         if ('clearcoat' in mat) {
-          mat.clearcoat = THREE.MathUtils.lerp(base.baseClearcoat, 0.68, w);
+          mat.clearcoat = THREE.MathUtils.lerp(base.baseClearcoat, Math.max(base.baseClearcoat, 0.55), w);
         }
       }
     });
@@ -486,7 +511,7 @@ export class OceanSwimmingSystem {
   }
 
   /**
-   * Drives full 3D swimming & diving physics for Marcus, oxygen, camera underwater fog, and wet clothes.
+   * Drives full 3D swimming & diving physics, oxygen, underwater fog, and smooth shore/pier climb-out.
    */
   updatePlayerSwimming(ch, dt, input, { camYaw, camPitch, camera, combat, bounds, obstacles, boxObstacles } = {}) {
     if (!ch) return false;
@@ -495,7 +520,6 @@ export class OceanSwimmingSystem {
     const info = this.getWaterInfoAt(pos.x, pos.z, pos.y);
     const wasSwimming = Boolean(ch.swimming);
 
-    // Enter swimming if water depth > 0.85m, exit if wading depth < 0.65m
     const shouldSwim = info.inWater && (wasSwimming ? info.depth > 0.62 : info.depth > 0.85);
     ch.swimming = shouldSwim;
     ch.inWater = info.inWater;
@@ -560,26 +584,23 @@ export class OceanSwimmingSystem {
       ch.yaw += diff * Math.min(1, dt * 7.5);
     }
 
-    // Vertical swimming & surface buoyancy
-    const treadY = info.surfaceY - 1.24; // chest/neck waterline when treading
+    const treadY = info.surfaceY - 1.24;
+    const nearEdge = this._isNearDockOrShore(pos.x, pos.z, info);
     let targetVy = 0;
 
     if (diveDown) {
       targetVy = -2.9;
     } else if (swimUp) {
-      // If near surface and near shallow shore, allow upward boost to climb out
-      if (pos.y >= treadY - 0.12 && info.depth < 1.25) {
-        targetVy = 3.2;
+      if (nearEdge && pos.y >= treadY - 0.35) {
+        targetVy = 3.8;
       } else if (pos.y < treadY) {
         targetVy = 3.4;
       } else {
-        targetVy = 0.6;
+        targetVy = 1.6;
       }
     } else if (pos.y < treadY - 0.08) {
-      // Gentle natural buoyancy pulls slightly toward surface unless diving
       targetVy = hasInput ? THREE.MathUtils.clamp(-camPitch * 2.2, -1.6, 1.4) : 0.48;
     } else {
-      // Bob softly at surface tread level
       targetVy = (treadY - pos.y) * 4.5 + Math.sin(this.elapsed * 2.8) * 0.18;
     }
 
@@ -589,7 +610,6 @@ export class OceanSwimmingSystem {
     let nz = pos.z + ch.vel.z * dt;
     let ny = pos.y + ch.vy * dt;
 
-    // Obstacle push-out (piers, yacht hulls, bridge piers, rocks)
     if (obstacles) {
       for (let i = 0; i < obstacles.length; i++) {
         const ob = obstacles[i];
@@ -630,14 +650,17 @@ export class OceanSwimmingSystem {
 
     const nextInfo = this.getWaterInfoAt(nx, nz, ny);
     const minBedY = (nextInfo.inWater ? nextInfo.bedY : info.bedY) + 0.12;
-    const maxSurfaceY = (nextInfo.inWater ? nextInfo.surfaceY : info.surfaceY) - 0.85;
+    const allowClimb = swimUp && (nearEdge || pos.y >= treadY - 0.35);
+    const surfaceRef = nextInfo.inWater ? nextInfo.surfaceY : info.surfaceY;
+    // Allow climbing out smoothly (up to surfaceY + 0.35 near shore/piers, or +0.68 onto Pier 2 at y=0.42)
+    const climbCap = nearEdge ? 0.68 : 0.35;
+    const maxSurfaceY = surfaceRef + (allowClimb ? climbCap : -0.62);
     ny = THREE.MathUtils.clamp(ny, minBedY, Math.max(minBedY + 0.2, maxSurfaceY));
 
     ch.grounded = ny <= minBedY + 0.06;
     pos.set(nx, ny, nz);
     ch.pivot.rotation.y = ch.yaw;
 
-    // Oxygen logic when Marcus's head goes below surfaceY
     const headY = ny + 1.48;
     const headSubmerged = headY < info.surfaceY;
     if (headSubmerged) {
@@ -649,7 +672,6 @@ export class OceanSwimmingSystem {
       ch.oxygen = Math.min(100, ch.oxygen + 28.0 * dt);
     }
 
-    // Update Oxygen HUD
     if (this._hudEl && this._hudFillEl && this._hudLabelEl) {
       this._hudEl.style.display = 'block';
       this._hudFillEl.style.width = `${Math.round(ch.oxygen)}%`;
@@ -659,10 +681,9 @@ export class OceanSwimmingSystem {
           : 'linear-gradient(90deg,#2ad4ff,#7efce8)';
       this._hudLabelEl.textContent = headSubmerged
         ? `DIVING · O2 ${Math.round(ch.oxygen)}% · [SPACE] UP [C] DIVE`
-        : `SWIMMING · [SPACE] UP [C] DIVE [SHIFT] SPRINT`;
+        : `SWIMMING · [SPACE] UP/CLIMB [C] DIVE [SHIFT] SPRINT`;
     }
 
-    // Update camera underwater fog & caustic light shafts
     this._updateUnderwaterVisuals(camera, info.surfaceY, true);
 
     return true;
@@ -751,4 +772,3 @@ export class OceanSwimmingSystem {
     }
   }
 }
-

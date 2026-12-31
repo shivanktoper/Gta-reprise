@@ -1,4 +1,3 @@
-// src/characters/EmoteController.js
 import * as THREE from 'three';
 import {
   buildSemanticBoneMap,
@@ -38,6 +37,7 @@ const UPPER_AND_GROOVE_BONE_KEYS = [
 
 /**
  * Controls the B-key Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
+ * hidden/none display when closed so CombatSystem never blocks shooting,
  * pre-allocated DOM nodes & smartphone prop materials, rig-agnostic forward bone aiming,
  * reactive NPC Vice Wave responses within 10m using cloned skeleton bones,
  * and clean upper-body bone reset on character switch (Tab) or completion.
@@ -108,13 +108,15 @@ export class EmoteController {
   }
 
   _buildUI() {
-    // Pre-allocate all DOM nodes once at startup; toggle strictly via GPU-composited opacity & transform
+    // Pre-allocate all DOM nodes once; keep display:none + visibility:hidden when closed
+    // so CombatSystem._isUiBlockingCombat() only blocks shooting while the wheel is open.
     this.overlay = document.createElement('div');
     this.overlay.id = 'emote-wheel-overlay';
     Object.assign(this.overlay.style, {
       position: 'fixed',
       inset: '0',
-      display: 'flex',
+      display: 'none',
+      visibility: 'hidden',
       alignItems: 'center',
       justifyContent: 'center',
       pointerEvents: 'none',
@@ -214,11 +216,21 @@ export class EmoteController {
 
   setWheelOpen(open) {
     this.wheelOpen = Boolean(open);
-    this.overlay.style.opacity = this.wheelOpen ? '1' : '0';
-    this.wheelEl.style.pointerEvents = this.wheelOpen ? 'auto' : 'none';
-    this.wheelEl.style.transform = this.wheelOpen
-      ? 'translateZ(0) scale(1)'
-      : 'translateZ(0) scale(0.94)';
+    if (this.wheelOpen) {
+      this.overlay.style.display = 'flex';
+      this.overlay.style.visibility = 'visible';
+      this.overlay.style.pointerEvents = 'auto';
+      this.overlay.style.opacity = '1';
+      this.wheelEl.style.pointerEvents = 'auto';
+      this.wheelEl.style.transform = 'translateZ(0) scale(1)';
+    } else {
+      this.overlay.style.opacity = '0';
+      this.overlay.style.visibility = 'hidden';
+      this.overlay.style.display = 'none';
+      this.overlay.style.pointerEvents = 'none';
+      this.wheelEl.style.pointerEvents = 'none';
+      this.wheelEl.style.transform = 'translateZ(0) scale(0.94)';
+    }
   }
 
   _getCharacterBones(ch) {
@@ -271,7 +283,6 @@ export class EmoteController {
     this._getCharacterBasis(npc.pivot);
 
     const wave = Math.sin(elapsed * 8.2) * 0.44;
-    // Raise right upper arm outward-upward and raise forearm visibly above shoulder
     this._aimBoneToward(bones.rightUpperArm, bones.rightLowerArm, this._composeDir(0.32, 0.72, 0.48), 0.95);
     this._aimBoneToward(bones.rightLowerArm, bones.rightHand, this._composeDir(0.28, 0.22 + wave, 0.94), 0.98);
   }
@@ -356,7 +367,6 @@ export class EmoteController {
     this.activeCharacter = ch;
     ch.emoting = emoteId === 'club_dance';
 
-    // Trigger Vice Wave back on nearby NPCs within 10m using their cloned skeleton bones
     if (emoteId === 'vice_wave' && this.crowd?.npcs) {
       const pPos = ch.pivot.position;
       for (const npc of this.crowd.npcs) {
@@ -392,7 +402,6 @@ export class EmoteController {
     this._prevCharacter = activeChar;
     this.activeCharacter = activeChar;
 
-    // Soft 0.75m player-NPC separation so sidewalk NPCs step around Marcus/Lucia
     if (this.crowd?.npcs && activeChar) {
       applyPlayerNpcSeparation(this.crowd.npcs, activeChar, dt, 0.75);
     }
@@ -418,7 +427,6 @@ export class EmoteController {
       this._phoneProp.visible = false;
     }
 
-    // Update nearby NPC reactive Vice Wave animations cleanly in character space
     for (const [npc, state] of this.npcWavers.entries()) {
       state.rem -= dt;
       const bones = this._getNpcWaveBones(npc);
@@ -437,10 +445,6 @@ export class EmoteController {
     }
   }
 
-  /**
-   * Computes orthonormal world-space character basis for a pivot facing local +Z:
-   * _vF = forward (+Z), _vU = up (+Y), _vR = character's right (-X in right-handed Y-up).
-   */
   _getCharacterBasis(pivot) {
     const q = pivot.quaternion;
     this._vF.set(0, 0, 1).applyQuaternion(q).normalize();
@@ -457,10 +461,6 @@ export class EmoteController {
       .normalize();
   }
 
-  /**
-   * Rig-agnostic world-space directional bone aiming:
-   * rotates `bone` so the vector `bone -> childBone` aligns smoothly toward `targetWorldDir`.
-   */
   _aimBoneToward(bone, childBone, targetWorldDir, blend = 1.0) {
     if (!bone || !childBone) return;
     bone.updateMatrixWorld(true);

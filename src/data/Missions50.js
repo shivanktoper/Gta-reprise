@@ -259,7 +259,7 @@ export const MISSIONS_50 = [
     summary: 'Arrive in style across Downtown boulevards to steal the spotlight at the Plaza Movie Premiere.',
     objectives: [
       { type: 'waypoint', label: 'NORTH AVENUE GATE', x: -150, z: -140, radius: 8.0 },
-      { type: 'waypoint', label: 'PLAZA RED CARPET', x: -182, z: 0, radius: 8.0 },
+      { type: 'waypoint', label: 'PLAZA RED CARPET', x: -167, z: 0, radius: 8.0 },
       { type: 'waypoint', label: 'VIP VALET DROP', x: -150, z: 136, radius: 8.0 },
     ],
     introDialogue: [
@@ -359,7 +359,7 @@ export const MISSIONS_50 = [
   },
 
   // =========================================================================
-  // ACT III (21–30): VICE HARBOR & MARINA (FIXED SOLID PIER/QUAY WAYPOINTS)
+  // ACT III (21–30): VICE HARBOR & MARINA
   // =========================================================================
   {
     id: 21, act: 3, code: 'M21', title: 'Dockside Rendezvous',
@@ -497,14 +497,14 @@ export const MISSIONS_50 = [
   },
   {
     id: 30, act: 3, code: 'M30', title: 'Act III Finale: Tide Turner',
-    region: 'VICE HARBOR', type: 'hijack', reward: 5500, wantedLevel: 3, timeLimit: 90,
-    summary: 'Hijack the cartel boss getaway coupe and race northwest toward Mount Leonida.',
+    region: 'VICE HARBOR', type: 'hijack', reward: 5500, wantedLevel: 3, timeLimit: 110,
+    summary: 'Hijack the cartel boss getaway coupe and race west into Mount Leonida & Redrock Desert.',
     objectives: [
       { type: 'hijack', label: 'STEAL KINGPIN COUPE', x: 56, z: -222, radius: 7.5 },
-      { type: 'waypoint', label: 'ESCAPE TO NORTH CANYON ROAD', x: -185, z: -235, radius: 9.0 },
+      { type: 'waypoint', label: 'ESCAPE TO MOUNT LEONIDA PASS', x: -380, z: 240, radius: 11.0 },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'Take his armored coupe and gun it northwest into the desert canyon!' },
+      { speaker: 'LUCIA', text: 'Take his armored coupe and gun it southwest out to Mount Leonida!' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Act III complete! Welcome to Mount Leonida & Redrock Desert!' },
@@ -512,17 +512,17 @@ export const MISSIONS_50 = [
   },
 
   // =========================================================================
-  // ACT IV (31–40): MOUNT LEONIDA & REDROCK DESERT
+  // ACT IV (31–40): MOUNT LEONIDA & REDROCK DESERT (REAL OUTER REGION COORDS)
   // =========================================================================
   {
     id: 31, act: 4, code: 'M31', title: 'Redrock Trailhead',
     region: 'MOUNT LEONIDA', type: 'waypoint', reward: 4800, wantedLevel: 0, timeLimit: null,
-    summary: 'Climb the Redrock switchbacks to scout the cartel mountain relay post.',
+    summary: 'Climb the Mount Leonida switchbacks to scout the cartel mountain relay post.',
     objectives: [
-      { type: 'waypoint', label: 'CLIMB MOUNT LEONIDA TRAIL', x: -225, z: -230, radius: 8.5 },
+      { type: 'waypoint', label: 'CLIMB MOUNT LEONIDA TRAIL', x: -410, z: 265, radius: 9.0 },
     ],
     introDialogue: [
-      { speaker: 'MARCUS', text: 'Thin air up here above Redrock. Spotting the desert relay tower now.' },
+      { speaker: 'MARCUS', text: 'Thin air up here on Mount Leonida. Spotting the Redrock relay tower now.' },
     ],
     outroDialogue: [
       { speaker: 'DEX', text: 'Relay mapped. Time to hit their Route 66 supply line.' },
@@ -531,13 +531,13 @@ export const MISSIONS_50 = [
   {
     id: 32, act: 4, code: 'M32', title: 'Route 66 Convoy Strike',
     region: 'REDROCK DESERT', type: 'hijack', reward: 5200, wantedLevel: 2, timeLimit: null,
-    summary: 'Intercept a desert cartel convoy vehicle and haul it to the Canyon Hideout.',
+    summary: 'Intercept a desert cartel convoy vehicle in Redrock and haul it to the Canyon Hideout.',
     objectives: [
-      { type: 'hijack', label: 'HIJACK ROUTE 66 CONVOY', x: -238, z: -155, radius: 8.0 },
-      { type: 'waypoint', label: 'DELIVER TO CANYON HIDEOUT', x: -205, z: -245, radius: 8.5 },
+      { type: 'hijack', label: 'HIJACK ROUTE 66 CONVOY', x: -455, z: 315, radius: 8.5 },
+      { type: 'waypoint', label: 'DELIVER TO CANYON HIDEOUT', x: -515, z: 365, radius: 9.5 },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'Convoy spotted on the western strip! Cut them off and take the lead vehicle!' },
+      { speaker: 'LUCIA', text: 'Convoy spotted on the Redrock highway! Cut them off and take the lead vehicle!' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Weapons crates secured in the canyon.' },
@@ -547,12 +547,12 @@ export const MISSIONS_50 = [
     id: 33, act: 4, code: 'M33', title: 'Abandoned Airfield Assault',
     region: 'REDROCK DESERT', type: 'combat', reward: 5500, wantedLevel: 3, timeLimit: null,
     weaponUnlock: 'Heavy Sniper',
-    summary: 'Storm the desert airstrip and neutralize 6 cartel pilots & gunmen.',
+    summary: 'Storm the Redrock Desert airstrip and neutralize 6 cartel pilots & gunmen.',
     objectives: [
-      { type: 'combat', label: 'CLEAR DESERT AIRFIELD', x: -244, z: -210, count: 6 },
+      { type: 'combat', label: 'CLEAR REDROCK AIRFIELD', x: -560, z: 420, count: 6 },
     ],
     introDialogue: [
-      { speaker: 'MARCUS', text: 'Airstrip is crawling with gunmen. Push down the runway!' },
+      { speaker: 'MARCUS', text: 'Airstrip is crawling with gunmen. Push down the Redrock runway!' },
     ],
     outroDialogue: [
       { speaker: 'MARCUS', text: 'Runway cleared! Scored a Heavy Sniper from their hangar!' },
@@ -560,15 +560,15 @@ export const MISSIONS_50 = [
   },
   {
     id: 34, act: 4, code: 'M34', title: 'Canyon Switchback Rally',
-    region: 'MOUNT LEONIDA', type: 'race', reward: 5400, wantedLevel: 0, timeLimit: 75,
+    region: 'MOUNT LEONIDA', type: 'race', reward: 5400, wantedLevel: 0, timeLimit: 95,
     summary: 'Complete the treacherous 3-checkpoint Mount Leonida off-road time trial.',
     objectives: [
-      { type: 'waypoint', label: 'REDROCK RIDGE', x: -240, z: -240, radius: 9.0 },
-      { type: 'waypoint', label: 'WEST CLIFF PASS', x: -242, z: -90, radius: 9.0 },
-      { type: 'waypoint', label: 'VALLEY FINISH', x: -162, z: -180, radius: 9.0 },
+      { type: 'waypoint', label: 'REDROCK RIDGE', x: -420, z: 270, radius: 10.0 },
+      { type: 'waypoint', label: 'WEST CANYON PASS', x: -550, z: 350, radius: 10.0 },
+      { type: 'waypoint', label: 'VALLEY FINISH', x: -470, z: 430, radius: 10.0 },
     ],
     introDialogue: [
-      { speaker: 'ELENA', text: 'Dust and gravel all the way down Mount Leonida — keep it on the road!' },
+      { speaker: 'ELENA', text: 'Dust and gravel all the way down Mount Leonida — keep it on the trail!' },
     ],
     outroDialogue: [
       { speaker: 'ELENA', text: 'Untouchable off-road control!' },
@@ -577,10 +577,10 @@ export const MISSIONS_50 = [
   {
     id: 35, act: 4, code: 'M35', title: 'Sniper Overwatch',
     region: 'MOUNT LEONIDA', type: 'combat', reward: 5800, wantedLevel: 2, timeLimit: null,
-    summary: 'Eliminate cartel spotters overlooking the northern highway.',
+    summary: 'Eliminate cartel spotters overlooking the Mount Leonida highway.',
     objectives: [
-      { type: 'waypoint', label: 'TAKE OVERWATCH RIDGE', x: -198, z: -195, radius: 7.5 },
-      { type: 'combat', label: 'ELIMINATE CARTEL SPOTTERS', x: -198, z: -195, count: 5 },
+      { type: 'waypoint', label: 'TAKE OVERWATCH RIDGE', x: -495, z: 295, radius: 8.5 },
+      { type: 'combat', label: 'ELIMINATE CARTEL SPOTTERS', x: -495, z: 295, count: 5 },
     ],
     introDialogue: [
       { speaker: 'LUCIA', text: 'Sweep the ridge and drop every spotter tracking our plates.' },
@@ -592,9 +592,9 @@ export const MISSIONS_50 = [
   {
     id: 36, act: 4, code: 'M36', title: 'Desert Signal Flare',
     region: 'REDROCK DESERT', type: 'phone', reward: 5100, wantedLevel: 0, timeLimit: null,
-    summary: 'Locate the desert drop zone and call Elena ([P]) for an air-dropped getaway tune.',
+    summary: 'Locate the Redrock flat drop zone and call Elena ([P]) for an air-dropped getaway tune.',
     objectives: [
-      { type: 'waypoint', label: 'REACH REDROCK DROP ZONE', x: -232, z: -185, radius: 8.0 },
+      { type: 'waypoint', label: 'REACH REDROCK DROP ZONE', x: -585, z: 395, radius: 9.0 },
       { type: 'phone', label: 'CALL ELENA ON PHONE [P]', contactId: 'elena' },
     ],
     introDialogue: [
@@ -607,9 +607,9 @@ export const MISSIONS_50 = [
   {
     id: 37, act: 4, code: 'M37', title: 'Bunker Breach',
     region: 'MOUNT LEONIDA', type: 'combat', reward: 6000, wantedLevel: 3, timeLimit: null,
-    summary: 'Clear the hidden Redrock canyon bunker holding bank vault blueprints.',
+    summary: 'Clear the hidden Mount Leonida canyon bunker holding bank vault blueprints.',
     objectives: [
-      { type: 'combat', label: 'BREACH BUNKER GARRISON', x: -222, z: -120, count: 7 },
+      { type: 'combat', label: 'BREACH BUNKER GARRISON', x: -520, z: 325, count: 7 },
     ],
     introDialogue: [
       { speaker: 'RAFAEL', text: 'The National Bank blueprints are locked inside that canyon bunker. Tear it open!' },
@@ -621,28 +621,28 @@ export const MISSIONS_50 = [
   {
     id: 38, act: 4, code: 'M38', title: 'Badlands Manhunt',
     region: 'REDROCK DESERT', type: 'escape', reward: 6200, wantedLevel: 4, timeLimit: null,
-    summary: 'Outrun a 4-Star desert ranger and VCPD pursuit back into city limits.',
+    summary: 'Outrun a 4-Star desert ranger and VCPD pursuit back toward the city overpass.',
     objectives: [
       { type: 'escape', label: 'LOSE 4-STAR DESERT HEAT' },
-      { type: 'waypoint', label: 'RETURN TO DOWNTOWN TUNNEL', x: -154, z: -48, radius: 8.5 },
+      { type: 'waypoint', label: 'RETURN TO WEST OVERPASS', x: -340, z: 210, radius: 9.5 },
     ],
     introDialogue: [
       { speaker: 'DISPATCH', text: '4-Star pursuit in Redrock sector! All interceptors converge!' },
     ],
     outroDialogue: [
-      { speaker: 'LUCIA', text: 'Back inside the city grid without a scratch.' },
+      { speaker: 'LUCIA', text: 'Back toward city limits without a scratch.' },
     ],
   },
   {
     id: 39, act: 4, code: 'M39', title: 'Desert Express',
-    region: 'REDROCK DESERT', type: 'race', reward: 6400, wantedLevel: 1, timeLimit: 70,
-    summary: 'Transport vault thermite from Redrock straight to Starlight Hills in 70 seconds.',
+    region: 'REDROCK DESERT', type: 'race', reward: 6400, wantedLevel: 1, timeLimit: 115,
+    summary: 'Transport vault thermite from Redrock Desert straight to Starlight Residence Hills.',
     objectives: [
-      { type: 'waypoint', label: 'PICK UP THERMITE CRATE', x: -215, z: -160, radius: 7.5 },
-      { type: 'waypoint', label: 'STASH IN STARLIGHT HILLS', x: -195, z: 185, radius: 8.5 },
+      { type: 'waypoint', label: 'PICK UP THERMITE CRATE', x: -530, z: 370, radius: 8.5 },
+      { type: 'waypoint', label: 'STASH IN STARLIGHT HILLS', x: -640, z: -460, radius: 10.0 },
     ],
     introDialogue: [
-      { speaker: 'DEX', text: 'Keep that thermite cool and get it to Starlight Hills before dawn!' },
+      { speaker: 'DEX', text: 'Keep that thermite cool and get it north to Starlight Residence Hills before dawn!' },
     ],
     outroDialogue: [
       { speaker: 'DEX', text: 'Thermite rigged and ready for the big vault.' },
@@ -666,10 +666,10 @@ export const MISSIONS_50 = [
         bonusCredits: 5000,
       },
     },
-    summary: 'Defeat the cartel commander’s convoy escort and share a farewell before Starlight Hills.',
+    summary: 'Defeat the cartel commander’s convoy escort in Redrock and head north to Starlight Hills.',
     objectives: [
-      { type: 'combat', label: 'DESTROY COMMANDER ESCORT', x: -232, z: -198, count: 7 },
-      { type: 'waypoint', label: 'RETREAT TO STARLIGHT HILLS', x: -185, z: 165, radius: 9.0 },
+      { type: 'combat', label: 'DESTROY COMMANDER ESCORT', x: -565, z: 415, count: 7 },
+      { type: 'waypoint', label: 'CLIMB TO STARLIGHT HILLS', x: -655, z: -485, radius: 10.0 },
     ],
     introDialogue: [
       { speaker: 'MARCUS', text: 'Last obstacle before the Bank Heist — wipe their desert command!' },
@@ -680,17 +680,17 @@ export const MISSIONS_50 = [
   },
 
   // =========================================================================
-  // ACT V (41–50): STARLIGHT HILLS & THE GRAND UNION BANK HEIST (3 ENDINGS)
+  // ACT V (41–50): STARLIGHT HILLS & GRAND UNION BANK HEIST (3 ENDINGS)
   // =========================================================================
   {
     id: 41, act: 5, code: 'M41', title: 'Starlight Mansion Gate',
     region: 'STARLIGHT HILLS', type: 'waypoint', reward: 6800, wantedLevel: 0, timeLimit: null,
-    summary: 'Scout the Starlight Hills estate belonging to the Vice City Bank chairman.',
+    summary: 'Scout the Starlight Hills cliffside estate belonging to the Vice City Bank chairman.',
     objectives: [
-      { type: 'waypoint', label: 'SCOUT CHAIRMAN MANSION', x: -192, z: 210, radius: 8.0 },
+      { type: 'waypoint', label: 'SCOUT CHAIRMAN VILLA GATE', x: -680, z: -520, radius: 9.0 },
     ],
     introDialogue: [
-      { speaker: 'RAFAEL', text: 'The bank chairman lives behind Starlight Hills gates. Clone his keycard tonight.' },
+      { speaker: 'RAFAEL', text: 'The bank chairman lives up at Starlight Cliffside Villa. Clone his keycard tonight.' },
     ],
     outroDialogue: [
       { speaker: 'MARCUS', text: 'Gate codes and biometric print cloned.' },
@@ -699,12 +699,12 @@ export const MISSIONS_50 = [
   {
     id: 42, act: 5, code: 'M42', title: 'Estate Security Sweep',
     region: 'STARLIGHT HILLS', type: 'combat', reward: 7200, wantedLevel: 2, timeLimit: null,
-    summary: 'Neutralize private bodyguards patrolling the Starlight Hills pool deck.',
+    summary: 'Neutralize private bodyguards patrolling the Starlight Hills villa terrace.',
     objectives: [
-      { type: 'combat', label: 'ELIMINATE ESTATE GUARDS', x: -212, z: 222, count: 6 },
+      { type: 'combat', label: 'ELIMINATE ESTATE GUARDS', x: -665, z: -505, count: 6 },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'Private detail spotted on the terrace. Quietly or loud — take them out.' },
+      { speaker: 'LUCIA', text: 'Private detail spotted on the cliffside terrace. Quietly or loud — take them out.' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Vault override fob acquired from the master safe!' },
@@ -713,10 +713,10 @@ export const MISSIONS_50 = [
   {
     id: 43, act: 5, code: 'M43', title: 'Chairman’s Supercar',
     region: 'STARLIGHT HILLS', type: 'hijack', reward: 7500, wantedLevel: 2, timeLimit: null,
-    summary: 'Steal the chairman’s armored getaway car from Starlight Hills for the heist.',
+    summary: 'Steal the chairman’s armored getaway car from Starlight Hills and stage it by the National Bank.',
     objectives: [
-      { type: 'hijack', label: 'BOOST CHAIRMAN SUPERCAR', x: -178, z: 228, radius: 7.5 },
-      { type: 'waypoint', label: 'STAGE BEHIND NATIONAL BANK', x: -192, z: 36, radius: 8.0 },
+      { type: 'hijack', label: 'BOOST CHAIRMAN SUPERCAR', x: -695, z: -535, radius: 8.5 },
+      { type: 'waypoint', label: 'STAGE BEHIND NATIONAL BANK', x: -192, z: -36, radius: 8.5 },
     ],
     introDialogue: [
       { speaker: 'ELENA', text: 'That car has bulletproof glass and twin turbos. Stage it behind the bank!' },
@@ -727,15 +727,15 @@ export const MISSIONS_50 = [
   },
   {
     id: 44, act: 5, code: 'M44', title: 'Hills Time Attack',
-    region: 'STARLIGHT HILLS', type: 'race', reward: 7400, wantedLevel: 0, timeLimit: 65,
-    summary: 'Test the getaway route from National Bank through Starlight Hills in 65 seconds.',
+    region: 'STARLIGHT HILLS', type: 'race', reward: 7400, wantedLevel: 0, timeLimit: 105,
+    summary: 'Test the getaway route from National Bank up to Starlight Cliffside Overlook in 105 seconds.',
     objectives: [
-      { type: 'waypoint', label: 'BANK BACK ALLEY', x: -188, z: 28, radius: 8.0 },
-      { type: 'waypoint', label: 'SOUTH BOULEVARD', x: -156, z: 145, radius: 8.0 },
-      { type: 'waypoint', label: 'STARLIGHT OVERLOOK', x: -210, z: 230, radius: 8.5 },
+      { type: 'waypoint', label: 'BANK BACK ALLEY', x: -188, z: -28, radius: 8.5 },
+      { type: 'waypoint', label: 'NORTHWEST RIDGE ROAD', x: -420, z: -260, radius: 9.5 },
+      { type: 'waypoint', label: 'STARLIGHT OVERLOOK', x: -680, z: -520, radius: 10.0 },
     ],
     introDialogue: [
-      { speaker: 'LUCIA', text: 'Dry run on the escape route — 65 seconds or bust!' },
+      { speaker: 'LUCIA', text: 'Dry run on the escape route — 105 seconds or bust!' },
     ],
     outroDialogue: [
       { speaker: 'LUCIA', text: 'Route memorized down to the curb.' },
@@ -746,7 +746,7 @@ export const MISSIONS_50 = [
     region: 'STARLIGHT HILLS', type: 'phone', reward: 7000, wantedLevel: 0, timeLimit: null,
     summary: 'Meet at the Starlight Overlook and call Dex ([P]) to trigger the bank power grid blackout.',
     objectives: [
-      { type: 'waypoint', label: 'STAND AT STARLIGHT OVERLOOK', x: -200, z: 196, radius: 8.0 },
+      { type: 'waypoint', label: 'STAND AT STARLIGHT OVERLOOK', x: -672, z: -512, radius: 9.0 },
       { type: 'phone', label: 'CALL DEX TO CUT GRID [P]', contactId: 'dex' },
     ],
     introDialogue: [
@@ -761,8 +761,8 @@ export const MISSIONS_50 = [
     region: 'DOWNTOWN VICE', type: 'combat', reward: 8500, wantedLevel: 3, timeLimit: null,
     summary: 'Heist Part 1: Storm the Vice City National Bank lobby and eliminate armed vault guards.',
     objectives: [
-      { type: 'waypoint', label: 'ENTER NATIONAL BANK PLAZA', x: -182, z: 16, radius: 7.0 },
-      { type: 'combat', label: 'CLEAR BANK LOBBY GUARDS', x: -182, z: 16, count: 7 },
+      { type: 'waypoint', label: 'ENTER NATIONAL BANK PLAZA', x: -182, z: -28, radius: 7.5 },
+      { type: 'combat', label: 'CLEAR BANK LOBBY GUARDS', x: -182, z: -28, count: 7 },
     ],
     introDialogue: [
       { speaker: 'MARCUS', text: 'Masks on! Everyone down! Clearing the lobby security now!' },
@@ -776,8 +776,8 @@ export const MISSIONS_50 = [
     region: 'DOWNTOWN VICE', type: 'waypoint', reward: 9500, wantedLevel: 4, timeLimit: 60,
     summary: 'Heist Part 2: Crack the inner gold vault and haul the bullion to the getaway car in 60s.',
     objectives: [
-      { type: 'waypoint', label: 'COLLECT GOLD BULLION', x: -195, z: 12, radius: 6.5 },
-      { type: 'waypoint', label: 'LOAD GETAWAY CAR', x: -162, z: 22, radius: 7.0 },
+      { type: 'waypoint', label: 'COLLECT GOLD BULLION', x: -195, z: -28, radius: 6.5 },
+      { type: 'waypoint', label: 'LOAD GETAWAY CAR', x: -162, z: -18, radius: 7.0 },
     ],
     introDialogue: [
       { speaker: 'LUCIA', text: 'SWAT breaches in 60 seconds! Load those gold bars into the trunk!' },
@@ -810,7 +810,7 @@ export const MISSIONS_50 = [
       { speaker: 'DISPATCH', text: '5-STAR BANK HEIST IN PROGRESS! All SWAT units and Air-One deployed!' },
     ],
     outroDialogue: [
-      { speaker: 'MARCUS', text: 'Perimeter shattered! Keep moving south toward Starlight!' },
+      { speaker: 'MARCUS', text: 'Perimeter shattered! Head north toward Starlight Hills!' },
     ],
   },
   {
@@ -819,11 +819,11 @@ export const MISSIONS_50 = [
     summary: 'Heist Part 4: Outlast and lose the 5-Star VCPD Helicopter & cruiser pursuit.',
     objectives: [
       { type: 'escape', label: 'SURVIVE & LOSE 5-STAR CHOPPER' },
-      { type: 'waypoint', label: 'HIDE IN STARLIGHT BUNKER', x: -215, z: 235, radius: 9.0 },
+      { type: 'waypoint', label: 'HIDE IN STARLIGHT VILLA BUNKER', x: -675, z: -515, radius: 10.0 },
     ],
     introDialogue: [
       { speaker: 'VCPD_AIR', text: 'Air-One has visual on the gold getaway car! Keep spotlight locked!' },
-      { speaker: 'LUCIA', text: 'Weave through the towers and hills — lose that chopper spotlight!' },
+      { speaker: 'LUCIA', text: 'Climb into Starlight Hills — lose that chopper spotlight!' },
     ],
     outroDialogue: [
       { speaker: 'MARCUS', text: 'Air-One peeled off! We shook a 5-Star manhunt!' },
@@ -831,19 +831,19 @@ export const MISSIONS_50 = [
   },
   {
     id: 50, act: 5, code: 'M50', title: 'Neon Tide Finale: Kings of Vice',
-    region: 'OCEAN DRIVE', type: 'waypoint', reward: 25000, wantedLevel: 0, timeLimit: null,
+    region: 'VICE HARBOR', type: 'waypoint', reward: 25000, wantedLevel: 0, timeLimit: null,
     weaponUnlock: 'Golden SMG',
     cutscene: 'crew_toast',
     isEndingFinale: true,
-    summary: 'Grand Finale: Return to Ocean Drive Penthouse as Marcus & Lucia for the Crew Toast & Final Ending.',
+    summary: 'Grand Finale: Collect the Union Bank ledger, switch [TAB] to your partner, and toast at Vice Harbor Pier 2.',
     objectives: [
-      { type: 'waypoint', label: 'DRIVE TO OCEAN DRIVE', x: 14, z: -12, radius: 8.0 },
-      { type: 'switch', label: 'SWITCH CHARACTER [TAB] FOR TOAST', targetChar: 'any' },
-      { type: 'waypoint', label: 'ENTER PENTHOUSE BALCONY', x: -12, z: 0, radius: 7.5 },
+      { type: 'waypoint', label: 'RENDEZVOUS AT UNION BANK PLAZA', x: -182, z: -28, radius: 8.0 },
+      { type: 'switch', label: 'SWITCH CHARACTER [TAB] FOR EXTRACTION', targetChar: 'any' },
+      { type: 'waypoint', label: 'TOAST AT HARBOR PIER 2 HELIPAD', x: 94, z: -195, radius: 8.5 },
     ],
     introDialogue: [
-      { speaker: 'MARCUS', text: 'We pulled off the Grand Union Heist and own every district from Redrock to the Harbor.' },
-      { speaker: 'LUCIA', text: 'Take us home to Ocean Drive, partner. Sunset belongs to us.' },
+      { speaker: 'MARCUS', text: 'We pulled off the Grand Union Heist and own every district from Redrock to Starlight Hills.' },
+      { speaker: 'LUCIA', text: 'Meet at Union Bank, then bring the crew to Vice Harbor Pier 2 for the final toast!' },
     ],
     outroDialogue: [
       { speaker: 'RAFAEL', text: '50 contracts cleared. Neon Tide conquered. Welcome to the top of Vice City!' },

@@ -59,7 +59,7 @@ export class DialogueSystem {
       boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
-      zIndex: '55',
+      zIndex: '60',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       pointerEvents: 'auto',
       cursor: 'pointer',
@@ -159,7 +159,6 @@ export class DialogueSystem {
     }
 
     if (this.currentLine && !interrupt) {
-      // Queue behind active dialogue so neither lines nor onComplete callbacks are lost
       this._sequenceQueue.push({
         lines: lines.slice(),
         onComplete,
@@ -172,6 +171,10 @@ export class DialogueSystem {
       const prevCb = this.onComplete;
       this.onComplete = null;
       if (prevCb) prevCb();
+      while (this._sequenceQueue.length > 0) {
+        const queued = this._sequenceQueue.shift();
+        if (queued?.onComplete) queued.onComplete();
+      }
     }
 
     this.queue = lines.slice();
@@ -281,6 +284,8 @@ export class DialogueSystem {
   }
 
   dispose() {
+    this._sequenceQueue.length = 0;
+    this.onComplete = null;
     this.box?.remove();
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});

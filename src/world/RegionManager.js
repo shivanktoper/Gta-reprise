@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
@@ -86,18 +87,21 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
 
 /**
  * Manages the connected 2,400m x 2,400m 5-Region Leonida Open World:
- * 1. Vice Beachfront & Ocean Drive (core + south beach extension)
- * 2. Downtown Vice Financial & Neon Core (rooftop helipads, cranes, MacArthur Causeway Bridge)
- * 3. Starlight Luxury Residence Hills (winding hill roads, retaining walls, infinity-pool mansions, Safehouse Mansion)
- * 4. Mount Leonida Pine & Canyon Range (sculpted multi-peak heightfield, dirt switchbacks, canyon river, wooden suspension bridge, overlook tower, pine forests)
- * 5. Redrock Mojave Desert & Route 66 Outpost (red-orange dunes, saguaros, sandstone arches, Route 66 gas station & diner, abandoned desert airstrip)
- * + Continuous 4-lane highway loop with guardrails, gantries, lane markings & live region detection.
+ * 1. Vice Beachfront & Ocean Drive South Extension (bridging z=125..320 into Redrock)
+ * 2. Downtown Vice Extensions (rooftop helipads, cranes, MacArthur Causeway Bridge & Island)
+ * 3. Starlight Luxury Residence Hills (winding hill roads, retaining walls w/ colliders, rotated mansions)
+ * 4. Mount Leonida Pine & Canyon Range (heightfield peaks, canyon river w/ Beer-Lambert shader, suspension bridge, tower, pines)
+ * 5. Redrock Mojave Desert & Route 66 Outpost (full X: [-1200..1200], Z: [280..1200] coverage, saguaros, arches, Route 66, Airstrip)
+ * + Single-InstancedMesh highway dashes/centerlines/guardrails with full Cannon-es body tracking.
  */
 export class RegionManager {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
+    this.oceanSystem = oceanSystem || (typeof window !== 'undefined' ? window.__oceanSystem : null);
+    this._physicsBodies = [];
+    this._cullableGroups = [];
 
     this.group = new THREE.Group();
     this.group.name = 'Leonida5RegionWorld';
@@ -120,20 +124,20 @@ export class RegionManager {
     this.causewayDeckY = 10.5;
     this.suspensionBridgeY = 21.5;
 
-    // Road spline segments for analytical terrain grading
+    // Road spline segments for analytical terrain grading (zero overlap with DistrictExpander downtown avenues)
     this._highwaySegments = [
       // Main 4-lane perimeter loop
       { ax: -820, az: -480, bx: -145, bz: -480, w: 18, ya: 0, yb: 0 }, // North Highway
       { ax: -820, az: -480, bx: -820, bz: 640, w: 18, ya: 0, yb: 0 },  // West Highway
       { ax: -820, az: 640, bx: 560, bz: 640, w: 18, ya: 0, yb: 0 },    // South Route 66 Interstate
-      { ax: -145, az: -480, bx: -145, bz: 640, w: 18, ya: 0, yb: 0 },  // Downtown North-South Spine
-      // Connectors into Ocean Drive & Harbor
-      { ax: -145, az: 140, bx: 24, bz: 140, w: 15, ya: 0, yb: 0 },
-      { ax: 16, az: 140, bx: 16, bz: 320, w: 14, ya: 0, yb: 0 },
-      { ax: -145, az: -140, bx: 36, bz: -140, w: 15, ya: 0, yb: 0 },
-      // East Redrock connector from Route 66 up toward South Beachfront
+      // Split Downtown North-South Spine at ±270 so it never z-fights DistrictExpander [-270..270]
+      { ax: -145, az: -480, bx: -145, bz: -270, w: 18, ya: 0, yb: 0 },
+      { ax: -145, az: 270, bx: -145, bz: 640, w: 18, ya: 0, yb: 0 },
+      // Bridge Ocean Drive (z = 125..320) seamlessly into Redrock connector (no 166m gap)
+      { ax: 0, az: 125, bx: 0, bz: 320, w: 18, ya: 0, yb: 0 },
+      { ax: 0, az: -140, bx: 0, bz: -125, w: 18, ya: 0, yb: 0 },
+      { ax: 0, az: 320, bx: 560, bz: 320, w: 14, ya: 0, yb: 0 },
       { ax: 560, az: 640, bx: 560, bz: 320, w: 14, ya: 0, yb: 0 },
-      { ax: 560, az: 320, bx: 16, bz: 320, w: 14, ya: 0, yb: 0 },
     ];
 
     this._starlightRoadSegments = [
@@ -141,18 +145,14 @@ export class RegionManager {
       { ax: -470, az: 85, bx: -600, bz: 110, w: 12, ya: 9.5, yb: 16.5 },
       { ax: -600, az: 110, bx: -710, bz: 65, w: 11, ya: 16.5, yb: 11.0 },
       { ax: -710, az: 65, bx: -820, bz: 55, w: 11, ya: 11.0, yb: 0 },
-      // North Mansion spur
       { ax: -470, az: 85, bx: -500, bz: -95, w: 10, ya: 9.5, yb: 14.5 },
-      // South Cliff Mansion spur
       { ax: -600, az: 110, bx: -580, bz: 265, w: 10, ya: 16.5, yb: 13.5 },
     ];
 
     this._mountainTrailSegments = [
-      // Switchback trail from North Highway (-520, -480) up to Canyon Bridge & Summit Overlook
       { ax: -520, az: -480, bx: -500, bz: -620, w: 8.5, ya: 0, yb: 9.5 },
       { ax: -500, az: -620, bx: -635, bz: -665, w: 8.5, ya: 9.5, yb: 16.5 },
       { ax: -635, az: -665, bx: -685, bz: -740, w: 8.5, ya: 16.5, yb: 21.5 },
-      // West side of Suspension Bridge (-765, -740) climbing to Overlook Summit (-885, -940)
       { ax: -765, az: -740, bx: -875, bz: -765, w: 8.5, ya: 21.5, yb: 30.0 },
       { ax: -875, az: -765, bx: -775, bz: -875, w: 8.5, ya: 30.0, yb: 44.0 },
       { ax: -775, az: -875, bx: -885, bz: -945, w: 9.5, ya: 44.0, yb: 54.0 },
@@ -166,18 +166,13 @@ export class RegionManager {
     ];
 
     this._padFlattens = [
-      // Safehouse Mansion plateau
       { x: -600, z: 110, rInner: 36, rOuter: 56, y: 16.5 },
-      // Starlight Cliff Mansions
       { x: -500, z: -105, rInner: 28, rOuter: 46, y: 14.5 },
       { x: -580, z: 270, rInner: 28, rOuter: 46, y: 13.5 },
       { x: -705, z: -45, rInner: 26, rOuter: 44, y: 12.5 },
       { x: -455, z: 205, rInner: 26, rOuter: 44, y: 11.0 },
-      // Mount Leonida Overlook Summit plateau
       { x: -885, z: -945, rInner: 26, rOuter: 48, y: 54.0 },
-      // Desert Airstrip flat apron
       { x: -460, z: 820, rInner: 175, rOuter: 215, y: 0.4 },
-      // Route 66 Outpost flat apron
       { x: 80, z: 640, rInner: 48, rOuter: 76, y: 0.0 },
     ];
 
@@ -192,6 +187,29 @@ export class RegionManager {
     this._buildRedrockDesertRegion();
     this._buildOceanDriveSouthExtension();
     this._buildExpanded2400Perimeter();
+
+    if (typeof window !== 'undefined') {
+      window.__regionManager = this;
+    }
+  }
+
+  _addBody(body) {
+    if (!body || !this.physicsWorld) return body;
+    this.physicsWorld.addBody(body);
+    this._physicsBodies.push(body);
+    return body;
+  }
+
+  updateChunkCulling(focusPos, radiusSq) {
+    if (!focusPos || !this._cullableGroups.length) return;
+    const fx = focusPos.x;
+    const fz = focusPos.z;
+    for (let i = 0; i < this._cullableGroups.length; i++) {
+      const g = this._cullableGroups[i];
+      const dx = g.x - fx;
+      const dz = g.z - fz;
+      g.obj.visible = dx * dx + dz * dz <= radiusSq;
+    }
   }
 
   _registerBoxCollider(centerX, centerZ, halfW, halfD) {
@@ -238,6 +256,45 @@ export class RegionManager {
     }
   }
 
+  /**
+   * Registers rotated obstacle points matching oriented mansions and retaining walls.
+   */
+  _registerRotatedBoxCollider(centerX, centerZ, halfW, halfD, yaw) {
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    // Axis-aligned exact shortcut when aligned near 0 or 90 degrees
+    if (Math.abs(sinY) < 0.08) {
+      this._registerBoxCollider(centerX, centerZ, halfW, halfD);
+      return;
+    }
+    if (Math.abs(cosY) < 0.08) {
+      this._registerBoxCollider(centerX, centerZ, halfD, halfW);
+      return;
+    }
+
+    const r = Math.max(0.45, Math.min(1.6, Math.min(halfW, halfD)));
+    const step = Math.max(1.1, r * 1.8);
+    const toWorld = (lx, lz) => ({
+      x: centerX + lx * cosY + lz * sinY,
+      z: centerZ - lx * sinY + lz * cosY,
+    });
+
+    const ix = Math.max(0, halfW - r);
+    const iz = Math.max(0, halfD - r);
+    for (let lz = -iz; lz <= iz + 0.01; lz += step) {
+      const pL = toWorld(-ix, lz);
+      const pR = toWorld(ix, lz);
+      this.obstacles.push({ x: pL.x, z: pL.z, radius: r });
+      this.obstacles.push({ x: pR.x, z: pR.z, radius: r });
+    }
+    for (let lx = -ix + step; lx < ix - 0.01; lx += step) {
+      const pF = toWorld(lx, -iz);
+      const pB = toWorld(lx, iz);
+      this.obstacles.push({ x: pF.x, z: pF.z, radius: r });
+      this.obstacles.push({ x: pB.x, z: pB.z, radius: r });
+    }
+  }
+
   _buildTextures() {
     this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 18, 90);
     this.concreteTex = loadPbrTextureSet('concrete', this.maxAnisotropy, 10, 10);
@@ -257,23 +314,18 @@ export class RegionManager {
     });
   }
 
-  /**
-   * Analytical terrain heightfield shared identically by Three.js geometry,
-   * Cannon-es Heightfield physics bodies, prop placement, and sampleGroundHeight().
-   */
   getTerrainHeight(x, z) {
-    // 1. Keep core Ocean Drive + Downtown + Harbor basin flat at y = 0
-    if (x >= -330 && x <= 190 && z >= -320 && z <= 310) {
+    // Keep core Ocean Drive + Downtown + Harbor basin + South Ocean Drive connector flat at y = 0
+    if (x >= -330 && x <= 190 && z >= -320 && z <= 335) {
       return 0.0;
     }
-    // Keep east Atlantic Ocean flat underwater / at sea level
-    if (x > 65 && z < 300) {
+    if (x > 65 && z < 280) {
       return 0.0;
     }
 
     let rawH = 0.0;
 
-    // 2. Mount Leonida Pine & Canyon Range (North-West quadrant: x < -310, z < -280)
+    // Mount Leonida Pine & Canyon Range (X < -310, Z < -280)
     if (x < -290 && z < -260) {
       const mWeight = smoothstep(-290, -410, x) * smoothstep(-260, -390, z);
       const peak1 = 84 * Math.exp(-((x + 960) ** 2 + (z + 960) ** 2) / (2 * 185 * 185));
@@ -283,7 +335,6 @@ export class RegionManager {
       const ridgeNoise = 14 * fbm2D((x + 300) * 0.009, (z + 500) * 0.009, 3);
       let mtn = peak1 + peak2 + peak3 + foothills + ridgeNoise;
 
-      // Carve deep Canyon River gorge running north-south near x = -725, z = -1120..-530
       const gorgeCenterX = -725 + Math.sin(z * 0.012) * 26;
       const gorgeDist = Math.abs(x - gorgeCenterX);
       const gorgeSpan = smoothstep(-490, -560, z) * smoothstep(-1150, -1040, z);
@@ -293,25 +344,24 @@ export class RegionManager {
       rawH += mtn * mWeight;
     }
 
-    // 3. Starlight Luxury Residence Hills (West-Center: x < -310, z in [-280..480])
-    if (x < -290 && z >= -320 && z <= 500) {
+    // Starlight Luxury Residence Hills (X < -290, Z: -280..280, smoothly fading before Redrock)
+    if (x < -290 && z >= -320 && z <= 460) {
       const hWeight =
         smoothstep(-290, -400, x) *
         smoothstep(-320, -210, z) *
-        (1.0 - smoothstep(380, 500, z));
+        (1.0 - smoothstep(330, 460, z));
       const roll =
         16.5 * fbm2D((x + 900) * 0.0042, (z + 400) * 0.0042, 3) +
         9.0 * Math.exp(-((x + 600) ** 2 + (z - 110) ** 2) / (2 * 180 * 180));
       rawH += roll * hWeight;
     }
 
-    // 4. Redrock Mojave Desert & Mesas (South & South-East: z > 280)
+    // Redrock Mojave Desert & Mesas (Z > 280, full width X: [-1200..1200])
     if (z > 280) {
       const dWeight = smoothstep(280, 410, z);
       const dunes =
         5.8 * Math.sin(x * 0.018 + z * 0.011) * 0.5 +
         7.5 * fbm2D((x + 1200) * 0.0055, (z + 400) * 0.0055, 4);
-      // Iconic Redrock Sandstone Mesas flanking the desert basin
       const mesa1 =
         28 *
         smoothstep(145, 72, Math.hypot(x - 360, z - 870)) *
@@ -326,7 +376,6 @@ export class RegionManager {
       rawH += (Math.max(0, dunes) + mesa1 + mesa2 + mesa3) * dWeight;
     }
 
-    // 5. Smoothly grade terrain onto building/airstrip/outpost plateaus
     for (let i = 0; i < this._padFlattens.length; i++) {
       const pad = this._padFlattens[i];
       const d = Math.hypot(x - pad.x, z - pad.z);
@@ -336,7 +385,6 @@ export class RegionManager {
       }
     }
 
-    // 6. Smoothly carve/grade terrain along all road networks (skip over suspension bridge gap)
     const gradeSegments = (segs, shoulder) => {
       for (let i = 0; i < segs.length; i++) {
         const s = segs[i];
@@ -373,9 +421,9 @@ export class RegionManager {
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.02, z * 0.02, 2);
         if (y < 0.2) {
-          out.setRGB(0.24, 0.21, 0.16); // Riverbed stone/mud
+          out.setRGB(0.24, 0.21, 0.16);
         } else if (y < 18) {
-          out.setRGB(0.18 + n * 0.06, 0.36 + n * 0.08, 0.19); // Pine valley grass
+          out.setRGB(0.18 + n * 0.06, 0.36 + n * 0.08, 0.19);
         } else if (y < 42) {
           const t = (y - 18) / 24;
           out.setRGB(
@@ -384,18 +432,18 @@ export class RegionManager {
             THREE.MathUtils.lerp(0.19, 0.34, t)
           );
         } else {
-          out.setRGB(0.46 + n * 0.1, 0.45 + n * 0.1, 0.44 + n * 0.1); // Alpine granite peaks
+          out.setRGB(0.46 + n * 0.1, 0.45 + n * 0.1, 0.44 + n * 0.1);
         }
       },
     });
 
-    // 2. Starlight Hills Heightfield Terrain Tile (X: -1200..-300, Z: -280..440)
+    // 2. Starlight Hills Heightfield Terrain Tile (X: -1200..-300, Z: -280..280) — exact seam at Z=280, zero overlap
     this._createTerrainTile({
       name: 'StarlightHillsTerrain',
       minX: -1200,
       maxX: -300,
       minZ: -280,
-      maxZ: 440,
+      maxZ: 280,
       segX: 100,
       segZ: 88,
       physStep: 10,
@@ -406,21 +454,20 @@ export class RegionManager {
       },
     });
 
-    // 3. Redrock Mojave Desert Heightfield Terrain Tile (X: -1200..1120, Z: 280..1200)
+    // 3. Redrock Mojave Desert Heightfield Terrain Tile (Full X: -1200..1200, Z: 280..1200) — zero 80x920 hole
     this._createTerrainTile({
       name: 'RedrockDesertTerrain',
       minX: -1200,
-      maxX: 1120,
+      maxX: 1200,
       minZ: 280,
       maxZ: 1200,
-      segX: 150,
+      segX: 160,
       segZ: 86,
       physStep: 16,
       texture: this.sandTex,
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.016, z * 0.016, 2);
         if (y > 9.5) {
-          // Layered redrock mesa sandstone
           const band = Math.sin(y * 1.4) * 0.05;
           out.setRGB(0.68 + band, 0.31 + band * 0.6, 0.19 + band * 0.4);
         } else {
@@ -429,25 +476,28 @@ export class RegionManager {
       },
     });
 
-    // Flat western/northern urban apron (X: -320..60, Z: -1200..-280) at y = 0
+    // Flat northern urban apron strictly bounded X [-300..58], Z [-1200..-280] (zero z-fighting with downtown/bay)
     const northApron = new THREE.Mesh(
-      new THREE.PlaneGeometry(420, 920),
+      new THREE.PlaneGeometry(358, 920),
       new THREE.MeshStandardMaterial({
         map: this.grassTex.map,
         normalMap: this.grassTex.normalMap,
         color: '#34583c',
         roughness: 0.92,
+        polygonOffset: true,
+        polygonOffsetFactor: 3,
+        polygonOffsetUnits: 3,
       })
     );
     northApron.rotation.x = -Math.PI / 2;
-    northApron.position.set(-130, -0.02, -740);
+    northApron.position.set(-121, -0.02, -740);
     northApron.receiveShadow = true;
     this.group.add(northApron);
 
     const northFlatBody = new CANNON.Body({ mass: 0 });
-    northFlatBody.addShape(new CANNON.Box(new CANNON.Vec3(210, 1, 460)));
-    northFlatBody.position.set(-130, -1.02, -740);
-    this.physicsWorld.addBody(northFlatBody);
+    northFlatBody.addShape(new CANNON.Box(new CANNON.Vec3(179, 1, 460)));
+    northFlatBody.position.set(-121, -1.02, -740);
+    this._addBody(northFlatBody);
   }
 
   _createTerrainTile({ name, minX, maxX, minZ, maxZ, segX, segZ, physStep, texture, colorFn }) {
@@ -490,7 +540,6 @@ export class RegionManager {
     this.group.add(mesh);
     this._disposables.push(geo, mat);
 
-    // Matching Cannon-es Heightfield collider
     const nx = Math.round(width / physStep);
     const nz = Math.round(depth / physStep);
     const matrix = [];
@@ -509,7 +558,7 @@ export class RegionManager {
     hfBody.addShape(hfShape);
     hfBody.position.set(minX, 0, maxZ);
     hfBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
-    this.physicsWorld.addBody(hfBody);
+    this._addBody(hfBody);
   }
 
   _buildHighwayLoopAndConnectors() {
@@ -537,6 +586,10 @@ export class RegionManager {
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 7.2, 8);
     const lampHeadGeo = new THREE.BoxGeometry(0.9, 0.18, 0.32);
 
+    // Batched InstancedMesh accumulators across the entire highway network
+    const centerLineMatrices = [];
+    const laneDashMatrices = [];
+    const railBeamMatrices = [];
     const railPostMatrices = [];
     const poleMatrices = [];
     const lampHeadMatrices = [];
@@ -589,51 +642,59 @@ export class RegionManager {
         const midX = (seg.ax + seg.bx) * 0.5;
         const midZ = (seg.az + seg.bz) * 0.5;
         const midY = (seg.ya + seg.yb) * 0.5 + 0.065;
+        const nx = Math.cos(yaw);
+        const nz = -Math.sin(yaw);
 
-        // Double-yellow centerline
+        // Batch double-yellow centerline into single InstancedMesh
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(-Math.PI / 2 - pitch, yaw, 0);
         for (const off of [-0.18, 0.18]) {
-          const line = new THREE.Mesh(new THREE.PlaneGeometry(0.14, len), centerLineMat);
-          line.rotation.order = 'YXZ';
-          line.rotation.y = yaw;
-          line.rotation.x = -Math.PI / 2 - pitch;
-          const nx = Math.cos(yaw);
-          const nz = -Math.sin(yaw);
-          line.position.set(midX + nx * off, midY, midZ + nz * off);
-          this.group.add(line);
+          dummy.position.set(midX + nx * off, midY, midZ + nz * off);
+          dummy.scale.set(1, len, 1);
+          dummy.updateMatrix();
+          centerLineMatrices.push(dummy.matrix.clone());
         }
 
-        // Dashed white lane dividers on 4-lane highways
+        // Batch white lane dashes into single InstancedMesh
         if (isHighway && seg.w >= 16) {
           const dashCount = Math.floor(len / 12);
+          dummy.rotation.order = 'YXZ';
+          dummy.rotation.set(-Math.PI / 2 - pitch, yaw, 0);
+          dummy.scale.set(1, 1, 1);
           for (let d = 0; d < dashCount; d++) {
             const dt = (d + 0.5) / dashCount;
             const lx = THREE.MathUtils.lerp(seg.ax, seg.bx, dt);
             const lz = THREE.MathUtils.lerp(seg.az, seg.bz, dt);
             const ly = THREE.MathUtils.lerp(seg.ya, seg.yb, dt) + 0.07;
-            const nx = Math.cos(yaw);
-            const nz = -Math.sin(yaw);
             for (const laneOff of [-4.2, 4.2]) {
-              const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 4.5), laneLineMat);
-              dash.rotation.order = 'YXZ';
-              dash.rotation.y = yaw;
-              dash.rotation.x = -Math.PI / 2 - pitch;
-              dash.position.set(lx + nx * laneOff, ly, lz + nz * laneOff);
-              this.group.add(dash);
+              dummy.position.set(lx + nx * laneOff, ly, lz + nz * laneOff);
+              dummy.updateMatrix();
+              laneDashMatrices.push(dummy.matrix.clone());
             }
           }
         }
 
-        // Galvanized W-beam guardrails & highway sodium streetlights
+        // Galvanized W-beam guardrails (with Cannon-es + obstacle colliders) & highway streetlights
         if (isHighway) {
-          const nx = Math.cos(yaw);
-          const nz = -Math.sin(yaw);
           for (const side of [-1, 1]) {
-            const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.28, len), guardrailMat);
-            rail.rotation.order = 'YXZ';
-            rail.rotation.y = yaw;
-            rail.rotation.x = -pitch;
-            rail.position.set(midX + nx * side * (halfW + 0.65), midY + 0.55, midZ + nz * side * (halfW + 0.65));
-            this.group.add(rail);
+            const rx = midX + nx * side * (halfW + 0.65);
+            const rz = midZ + nz * side * (halfW + 0.65);
+            const ry = midY + 0.55;
+
+            dummy.rotation.order = 'YXZ';
+            dummy.rotation.set(-pitch, yaw, 0);
+            dummy.position.set(rx, ry, rz);
+            dummy.scale.set(1, 1, len);
+            dummy.updateMatrix();
+            railBeamMatrices.push(dummy.matrix.clone());
+
+            const railBody = new CANNON.Body({ mass: 0 });
+            railBody.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 0.45, len * 0.5)));
+            railBody.position.set(rx, ry, rz);
+            railBody.quaternion.setFromEuler(-pitch, yaw, 0, 'YXZ');
+            this._addBody(railBody);
+
+            this._registerRotatedBoxCollider(rx, rz, 0.22, len * 0.5, yaw);
 
             const postSteps = Math.max(2, Math.floor(len / 18));
             for (let p = 0; p <= postSteps; p++) {
@@ -702,12 +763,16 @@ export class RegionManager {
       buildRoadStrip(seg, false, desertDirtMat);
     }
 
+    const centerLinesMesh = buildInstanced(new THREE.PlaneGeometry(0.14, 1.0), centerLineMat, centerLineMatrices);
+    const laneDashesMesh = buildInstanced(new THREE.PlaneGeometry(0.14, 4.5), laneLineMat, laneDashMatrices);
+    const railBeamsMesh = buildInstanced(new THREE.BoxGeometry(0.16, 0.28, 1.0), guardrailMat, railBeamMatrices, { castShadow: true });
     const rPosts = buildInstanced(railPostGeo, postMat, railPostMatrices, { castShadow: true });
     const lPoles = buildInstanced(poleGeo, poleMat, poleMatrices, { castShadow: true });
     const lHeads = buildInstanced(lampHeadGeo, sodiumMat, lampHeadMatrices);
-    if (rPosts) this.group.add(rPosts);
-    if (lPoles) this.group.add(lPoles);
-    if (lHeads) this.group.add(lHeads);
+
+    for (const m of [centerLinesMesh, laneDashesMesh, railBeamsMesh, rPosts, lPoles, lHeads]) {
+      if (m) this.group.add(m);
+    }
 
     // Overhead Interstate Highway Gantry Signs
     const gantries = [
@@ -727,7 +792,14 @@ export class RegionManager {
         leg.position.set(sx, 3.8, 0);
         leg.castShadow = true;
         grp.add(leg);
-        this.obstacles.push({ x: g.x + Math.cos(g.rotY) * sx, z: g.z - Math.sin(g.rotY) * sx, radius: 0.45 });
+        const legX = g.x + Math.cos(g.rotY) * sx;
+        const legZ = g.z - Math.sin(g.rotY) * sx;
+        this.obstacles.push({ x: legX, z: legZ, radius: 0.45 });
+
+        const legBody = new CANNON.Body({ mass: 0 });
+        legBody.addShape(new CANNON.Cylinder(0.24, 0.28, 7.6, 8));
+        legBody.position.set(legX, 3.8, legZ);
+        this._addBody(legBody);
       }
       const truss = new THREE.Mesh(new THREE.BoxGeometry(21.2, 0.75, 0.65), guardrailMat);
       truss.position.set(0, 7.3, 0);
@@ -749,11 +821,9 @@ export class RegionManager {
   }
 
   /**
-   * Region 2 Extensions: Rooftop Helipads, Tower Cranes, and Elevated MacArthur-style
-   * Causeway Bridge spanning Biscayne Bay with warm sodium streetlights & purple/pink under-bridge pier glow.
+   * Region 2 Extensions: Rooftop Helipads, Cranes, MacArthur Causeway Bridge & Island (w/ barrier colliders).
    */
   _buildDowntownRooftopsAndCauseway() {
-    // 1. Rooftop Helipads & Cranes on Downtown Vice Skyscrapers
     const helipadSites = [
       { x: -112, z: -30, y: 66.2 },
       { x: -182, z: -96, y: 86.2 },
@@ -793,7 +863,6 @@ export class RegionManager {
       this.group.add(pad);
     }
 
-    // Animated Construction Tower Cranes on Downtown skyline
     const craneMat = new THREE.MeshStandardMaterial({ color: '#e6a825', roughness: 0.48, metalness: 0.4 });
     const craneSites = [
       { x: -112, z: 28, y: 78 },
@@ -820,7 +889,7 @@ export class RegionManager {
       this.cranes.push(jibGroup);
     }
 
-    // 2. Elevated MacArthur-style Causeway Bridge (Z = -310, X = -145 .. +375)
+    // MacArthur Causeway Bridge (Z = -310, X = -145 .. +372)
     const bridgeZ = -310;
     const deckY = this.causewayDeckY;
     const concreteMat = new THREE.MeshStandardMaterial({
@@ -840,7 +909,6 @@ export class RegionManager {
     const underPurpleMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#9a42ff').multiplyScalar(1.35) });
     const poleMat = new THREE.MeshStandardMaterial({ color: '#242b36', roughness: 0.35, metalness: 0.8 });
 
-    // West Approach Ramp (X = -145 .. -35, rises 0 -> 10.5m)
     const buildBridgeRamp = (x0, x1, y0, y1) => {
       const span = Math.abs(x1 - x0);
       const midX = (x0 + x1) * 0.5;
@@ -849,7 +917,7 @@ export class RegionManager {
       const hyp = Math.hypot(span, y1 - y0);
 
       const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(hyp, 0.8, 16), concreteMat);
-      rampMesh.position.set(midX, midY - 0.4, bridgeZ);
+      rampMesh.position.set(midX, midY - 0.4 * Math.cos(slope), bridgeZ);
       rampMesh.rotation.z = slope;
       rampMesh.receiveShadow = true;
       rampMesh.castShadow = true;
@@ -857,7 +925,6 @@ export class RegionManager {
 
       const roadTop = new THREE.Mesh(new THREE.PlaneGeometry(hyp, 14), deckAsphaltMat);
       roadTop.rotation.x = -Math.PI / 2;
-      roadTop.rotation.y = 0;
       roadTop.position.set(midX, midY + 0.03, bridgeZ);
       roadTop.rotation.order = 'ZYX';
       roadTop.rotation.z = slope;
@@ -865,15 +932,28 @@ export class RegionManager {
 
       const rampBody = new CANNON.Body({ mass: 0 });
       rampBody.addShape(new CANNON.Box(new CANNON.Vec3(hyp * 0.5, 0.4, 8)));
-      rampBody.position.set(midX, midY - 0.4, bridgeZ);
+      rampBody.position.set(midX, midY - 0.4 * Math.cos(slope), bridgeZ);
       rampBody.quaternion.setFromEuler(0, 0, slope);
-      this.physicsWorld.addBody(rampBody);
+      this._addBody(rampBody);
+
+      // Sloped side jersey barrier colliders on ramps
+      for (const sideZ of [-7.7, 7.7]) {
+        const bMesh = new THREE.Mesh(new THREE.BoxGeometry(hyp, 0.95, 0.55), concreteMat);
+        bMesh.position.set(midX, midY + 0.45, bridgeZ + sideZ);
+        bMesh.rotation.z = slope;
+        this.group.add(bMesh);
+
+        const bBody = new CANNON.Body({ mass: 0 });
+        bBody.addShape(new CANNON.Box(new CANNON.Vec3(hyp * 0.5, 0.48, 0.28)));
+        bBody.position.set(midX, midY + 0.45, bridgeZ + sideZ);
+        bBody.quaternion.setFromEuler(0, 0, slope);
+        this._addBody(bBody);
+      }
     };
 
     buildBridgeRamp(-145, -35, 0, deckY);
-    buildBridgeRamp(265, 375, deckY, 0);
+    buildBridgeRamp(265, 372, deckY, 0.28);
 
-    // Main Elevated Bridge Span (X = -35 .. +265, height = 10.5m)
     const spanLen = 300;
     const spanMidX = 115;
     const deck = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 1.1, 16.6), concreteMat);
@@ -888,20 +968,24 @@ export class RegionManager {
     deckRoad.receiveShadow = true;
     this.group.add(deckRoad);
 
-    // Jersey barriers along bridge sides
+    // Jersey barriers along bridge deck WITH Cannon-es colliders
     for (const sideZ of [-7.7, 7.7]) {
       const barrier = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.95, 0.55), concreteMat);
       barrier.position.set(spanMidX, deckY + 0.48, bridgeZ + sideZ);
       barrier.castShadow = true;
       this.group.add(barrier);
+
+      const bBody = new CANNON.Body({ mass: 0 });
+      bBody.addShape(new CANNON.Box(new CANNON.Vec3(spanLen * 0.5, 0.48, 0.28)));
+      bBody.position.set(spanMidX, deckY + 0.48, bridgeZ + sideZ);
+      this._addBody(bBody);
     }
 
     const deckBody = new CANNON.Body({ mass: 0 });
     deckBody.addShape(new CANNON.Box(new CANNON.Vec3(spanLen * 0.5, 0.55, 8.3)));
     deckBody.position.set(spanMidX, deckY - 0.55, bridgeZ);
-    this.physicsWorld.addBody(deckBody);
+    this._addBody(deckBody);
 
-    // Concrete bay piers + warm sodium deck lamps + purple/pink under-bridge pier glow
     for (let px = -20; px <= 250; px += 30) {
       for (const pzOff of [-5.5, 5.5]) {
         const pier = new THREE.Mesh(new THREE.BoxGeometry(2.6, deckY + 1.5, 2.6), concreteMat);
@@ -910,7 +994,6 @@ export class RegionManager {
         pier.receiveShadow = true;
         this.group.add(pier);
 
-        // Purple/pink neon under-bridge pier collar glow
         const glowMat = ((px / 30) % 2 === 0) ? underPinkMat : underPurpleMat;
         const glowCollar = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.55, 2.8), glowMat);
         glowCollar.position.set(px, 3.2, bridgeZ + pzOff);
@@ -919,7 +1002,7 @@ export class RegionManager {
         const pierCol = new CANNON.Body({ mass: 0 });
         pierCol.addShape(new CANNON.Box(new CANNON.Vec3(1.3, 5, 1.3)));
         pierCol.position.set(px, 4.5, bridgeZ + pzOff);
-        this.physicsWorld.addBody(pierCol);
+        this._addBody(pierCol);
         this._registerBoxCollider(px, bridgeZ + pzOff, 1.4, 1.4);
       }
 
@@ -927,14 +1010,12 @@ export class RegionManager {
       capBeam.position.set(px, deckY - 1.4, bridgeZ);
       this.group.add(capBeam);
 
-      // Under-bridge purple/pink atmospheric point lights every 60m
       if (((px + 20) / 30) % 2 === 0) {
         const underLight = new THREE.PointLight(px % 60 === 40 ? '#ff38b8' : '#9a42ff', 22, 46, 1.5);
         underLight.position.set(px, 4.2, bridgeZ);
         this.group.add(underLight);
       }
 
-      // Warm sodium highway lamps on deck
       for (const sideZ of [-7.5, 7.5]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 6.2, 8), poleMat);
         post.position.set(px, deckY + 3.1, bridgeZ + sideZ);
@@ -950,22 +1031,22 @@ export class RegionManager {
       }
     }
 
-    // East Causeway Island Turnaround Plaza (X = 375..445, Z = -340..-280)
-    const islandPad = new THREE.Mesh(new THREE.CylinderGeometry(38, 42, 1.2, 24), concreteMat);
-    islandPad.position.set(408, -0.35, bridgeZ);
+    // East Causeway Island Turnaround Plaza (centered at (408, -310), radius 42, top at y = 0.28)
+    const islandPad = new THREE.Mesh(new THREE.CylinderGeometry(42, 44, 1.2, 28), concreteMat);
+    islandPad.position.set(408, -0.32, bridgeZ);
     islandPad.receiveShadow = true;
     this.group.add(islandPad);
 
-    const islandRoad = new THREE.Mesh(new THREE.RingGeometry(14, 34, 28), deckAsphaltMat);
+    const islandRoad = new THREE.Mesh(new THREE.RingGeometry(14, 38, 28), deckAsphaltMat);
     islandRoad.rotation.x = -Math.PI / 2;
-    islandRoad.position.set(408, 0.28, bridgeZ);
+    islandRoad.position.set(408, 0.29, bridgeZ);
     islandRoad.receiveShadow = true;
     this.group.add(islandRoad);
 
     const islandBody = new CANNON.Body({ mass: 0 });
-    islandBody.addShape(new CANNON.Cylinder(38, 42, 1.2, 16));
-    islandBody.position.set(408, -0.35, bridgeZ);
-    this.physicsWorld.addBody(islandBody);
+    islandBody.addShape(new CANNON.Cylinder(42, 44, 1.2, 20));
+    islandBody.position.set(408, -0.32, bridgeZ);
+    this._addBody(islandBody);
   }
 
   /**
@@ -1013,7 +1094,7 @@ export class RegionManager {
       roughness: 0.86,
     });
 
-    // Concrete retaining walls along the Starlight Hills winding drive
+    // Concrete retaining walls WITH Cannon-es & obstacle colliders
     const wallSpecs = [
       { x: -450, z: 66, len: 64, rotY: -0.22 },
       { x: -575, z: 145, len: 74, rotY: -0.18 },
@@ -1027,6 +1108,14 @@ export class RegionManager {
       wall.castShadow = true;
       wall.receiveShadow = true;
       this.group.add(wall);
+
+      const wBody = new CANNON.Body({ mass: 0 });
+      wBody.addShape(new CANNON.Box(new CANNON.Vec3(ws.len * 0.5, 1.6, 0.55)));
+      wBody.position.set(ws.x, wy + 0.8, ws.z);
+      wBody.quaternion.setFromEuler(0, ws.rotY, 0);
+      this._addBody(wBody);
+
+      this._registerRotatedBoxCollider(ws.x, ws.z, ws.len * 0.5, 0.65, ws.rotY);
     }
 
     const mansions = [
@@ -1043,27 +1132,23 @@ export class RegionManager {
       grp.rotation.y = m.yaw;
       const s = m.scale;
 
-      // Broad travertine terrace deck + paved motor court driveway
       const deck = new THREE.Mesh(new THREE.BoxGeometry(28 * s, 1.4, 24 * s), marbleMat);
       deck.position.y = 0.2;
       deck.receiveShadow = true;
       deck.castShadow = true;
       grp.add(deck);
 
-      // Lower luxury pavilion wing
       const wing1 = new THREE.Mesh(new THREE.BoxGeometry(16 * s, 4.6 * s, 12 * s), stuccoMat);
       wing1.position.set(-4 * s, 0.9 + 2.3 * s, -2 * s);
       wing1.castShadow = true;
       wing1.receiveShadow = true;
       grp.add(wing1);
 
-      // Glass living gallery overlooking the hills/ocean
       const glassWall = new THREE.Mesh(new THREE.BoxGeometry(13.5 * s, 4.1 * s, 9.5 * s), glassMat);
       glassWall.position.set(3.5 * s, 0.9 + 2.05 * s, 2.5 * s);
       glassWall.castShadow = true;
       grp.add(glassWall);
 
-      // Cantilevered upper floor master suite with dark timber soffit
       const upper = new THREE.Mesh(new THREE.BoxGeometry(18 * s, 4.0 * s, 11 * s), stuccoMat);
       upper.position.set(-1 * s, 0.9 + 6.4 * s, -0.5 * s);
       upper.castShadow = true;
@@ -1073,7 +1158,6 @@ export class RegionManager {
       soffit.position.set(-1 * s, 0.9 + 4.4 * s, -0.5 * s);
       grp.add(soffit);
 
-      // Cantilevered Infinity Pool
       const poolRim = new THREE.Mesh(new THREE.BoxGeometry(9.6 * s, 1.2, 6.2 * s), marbleMat);
       poolRim.position.set(9.2 * s, 0.3, -4.8 * s);
       grp.add(poolRim);
@@ -1081,7 +1165,6 @@ export class RegionManager {
       poolWater.position.set(9.2 * s, 0.5, -4.8 * s);
       grp.add(poolWater);
 
-      // Manicured boxwood hedges flanking driveway & terrace
       for (const hz of [-10.8 * s, 10.8 * s]) {
         const hedge = new THREE.Mesh(new THREE.BoxGeometry(22 * s, 1.3, 1.15), hedgeMat);
         hedge.position.set(0, 1.45, hz);
@@ -1117,15 +1200,26 @@ export class RegionManager {
       this.group.add(grp);
       this.cameraOccluders.push(wing1, upper, glassWall);
 
-      const mBody = new CANNON.Body({ mass: 0 });
-      mBody.addShape(new CANNON.Box(new CANNON.Vec3(12 * s, 4.5 * s, 9 * s)));
-      mBody.position.set(m.x, m.y + 4.5 * s, m.z);
-      mBody.quaternion.setFromEuler(0, m.yaw, 0);
-      this.physicsWorld.addBody(mBody);
-      this._registerBoxCollider(m.x, m.z, 12 * s, 10 * s);
+      // Rotate mansion Cannon-es boxes and obstacle bounds identically to m.yaw
+      const cosY = Math.cos(m.yaw);
+      const sinY = Math.sin(m.yaw);
+      const addRotatedBox = (lx, ly, lz, hx, hy, hz) => {
+        const wx = m.x + lx * cosY + lz * sinY;
+        const wz = m.z - lx * sinY + lz * cosY;
+        const b = new CANNON.Body({ mass: 0 });
+        b.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
+        b.position.set(wx, m.y + ly, wz);
+        b.quaternion.setFromEuler(0, m.yaw, 0);
+        this._addBody(b);
+      };
+
+      addRotatedBox(0, 0.2, 0, 14 * s, 0.7, 12 * s);
+      addRotatedBox(-4 * s, 0.9 + 2.3 * s, -2 * s, 8 * s, 2.3 * s, 6 * s);
+      addRotatedBox(3.5 * s, 0.9 + 2.05 * s, 2.5 * s, 6.75 * s, 2.05 * s, 4.75 * s);
+      addRotatedBox(-1 * s, 0.9 + 6.4 * s, -0.5 * s, 9 * s, 2.0 * s, 5.5 * s);
+      this._registerRotatedBoxCollider(m.x, m.z, 12 * s, 10 * s, m.yaw);
     }
 
-    // Lush hillside cypress/palm clusters across Starlight Hills
     this._scatterHillsideFoliage();
   }
 
@@ -1142,7 +1236,7 @@ export class RegionManager {
 
     for (let i = 0; i < 160; i++) {
       const tx = -1080 + rand() * 720;
-      const tz = -220 + rand() * 620;
+      const tz = -220 + rand() * 480;
       if (this._padFlattens.some((p) => Math.hypot(tx - p.x, tz - p.z) < p.rOuter * 0.78)) continue;
       if (this._starlightRoadSegments.some((s) => distToSegment(tx, tz, s.ax, s.az, s.bx, s.bz).dist < 10)) continue;
       const ty = this.getTerrainHeight(tx, tz);
@@ -1167,10 +1261,8 @@ export class RegionManager {
 
   /**
    * Region 4: Mount Leonida Pine & Canyon Range
-   * - Canyon River + Wooden Suspension Bridge + Scenic Overlook Tower + Multi-tier Pine Forest + Boulders
    */
   _buildMountLeonidaRegion() {
-    // 1. Canyon River water ribbon running through the carved gorge
     const riverGeo = new THREE.PlaneGeometry(52, 620, 14, 40);
     riverGeo.rotateX(-Math.PI / 2);
     const rPos = riverGeo.attributes.position;
@@ -1181,22 +1273,23 @@ export class RegionManager {
     }
     riverGeo.computeVertexNormals();
 
-    const riverMat = new THREE.MeshPhysicalMaterial({
-      color: '#197996',
-      roughness: 0.14,
-      metalness: 0.12,
-      clearcoat: 0.8,
-      normalMap: this.canyonWaterNormal,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      transparent: true,
-      opacity: 0.92,
-    });
+    const riverMat = this.oceanSystem?.createWaterMaterial
+      ? this.oceanSystem.createWaterMaterial({ isRiver: true })
+      : new THREE.MeshPhysicalMaterial({
+          color: '#197996',
+          roughness: 0.14,
+          metalness: 0.12,
+          clearcoat: 0.8,
+          normalMap: this.canyonWaterNormal,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          transparent: true,
+          opacity: 0.92,
+        });
     const riverMesh = new THREE.Mesh(riverGeo, riverMat);
     riverMesh.position.set(0, -0.45, -840);
     riverMesh.receiveShadow = true;
     this.group.add(riverMesh);
 
-    // 2. Wooden Suspension Bridge spanning the Canyon River at Z = -740 (X = -765 .. -685, Y = 21.5)
     const bridgeCenterX = -725;
     const bridgeZ = -740;
     const bridgeY = this.suspensionBridgeY;
@@ -1210,7 +1303,6 @@ export class RegionManager {
     });
     const cableMat = new THREE.MeshStandardMaterial({ color: '#3a424d', roughness: 0.4, metalness: 0.82 });
 
-    // Plank bridge deck
     const plankCount = 46;
     const plankGeo = new THREE.BoxGeometry(1.55, 0.28, 7.6);
     const plankMatrices = [];
@@ -1226,13 +1318,11 @@ export class RegionManager {
     const planks = buildInstanced(plankGeo, timberMat, plankMatrices, { castShadow: true, receiveShadow: true });
     if (planks) this.group.add(planks);
 
-    // Bridge side beams + physics deck collider
     const deckBody = new CANNON.Body({ mass: 0 });
     deckBody.addShape(new CANNON.Box(new CANNON.Vec3(bridgeSpan * 0.5, 0.25, 3.8)));
     deckBody.position.set(bridgeCenterX, bridgeY - 0.25, bridgeZ);
-    this.physicsWorld.addBody(deckBody);
+    this._addBody(deckBody);
 
-    // Wooden A-frame suspension towers & catenary steel cables
     for (const towerX of [bridgeCenterX - 28, bridgeCenterX + 28]) {
       for (const sideZ of [-3.6, 3.6]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.65, 11.5, 0.65), timberMat);
@@ -1244,7 +1334,6 @@ export class RegionManager {
       crossBeam.position.set(towerX, bridgeY + 10.2, bridgeZ);
       this.group.add(crossBeam);
 
-      // Foundation pier down into canyon sides
       const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 18, 8.0), timberMat);
       pier.position.set(towerX, bridgeY - 9.0, bridgeZ);
       this.group.add(pier);
@@ -1263,7 +1352,6 @@ export class RegionManager {
       cableMesh.castShadow = true;
       this.group.add(cableMesh);
 
-      // Bridge safety side rails & vertical hangers
       const rail = new THREE.Mesh(new THREE.BoxGeometry(bridgeSpan, 0.14, 0.14), timberMat);
       rail.position.set(bridgeCenterX, bridgeY + 1.05, bridgeZ + sideZ);
       this.group.add(rail);
@@ -1279,10 +1367,9 @@ export class RegionManager {
       const rCol = new CANNON.Body({ mass: 0 });
       rCol.addShape(new CANNON.Box(new CANNON.Vec3(bridgeSpan * 0.5, 0.75, 0.18)));
       rCol.position.set(bridgeCenterX, bridgeY + 0.75, bridgeZ + sideZ);
-      this.physicsWorld.addBody(rCol);
+      this._addBody(rCol);
     }
 
-    // 3. Scenic Overlook Fire Tower at (-885, 54.0, -945)
     const tx = -885;
     const tz = -945;
     const ty = 54.0;
@@ -1309,7 +1396,8 @@ export class RegionManager {
     const roof = new THREE.Mesh(new THREE.ConeGeometry(4.4, 2.2, 4), new THREE.MeshStandardMaterial({ color: '#39523f', roughness: 0.7 }));
     roof.position.y = 16.5;
     roof.rotation.y = Math.PI / 4;
-    tower.add(roof);
+    tower.
+add(roof);
 
     const towerBeacon = new THREE.PointLight('#ffba66', 18, 36, 1.5);
     towerBeacon.position.set(0, 14.2, 0);
@@ -1317,7 +1405,11 @@ export class RegionManager {
     this.group.add(tower);
     this._registerBoxCollider(tx, tz, 3.0, 3.0);
 
-    // 4. Dense Multi-Limbed Pine Forest & Granite Boulders across Mount Leonida
+    const towerBody = new CANNON.Body({ mass: 0 });
+    towerBody.addShape(new CANNON.Box(new CANNON.Vec3(3.0, 8.0, 3.0)));
+    towerBody.position.set(tx, ty + 8.0, tz);
+    this._addBody(towerBody);
+
     const rand = mulberry32(7171);
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 6.4, 7);
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3626', roughness: 0.94 });
@@ -1387,12 +1479,10 @@ export class RegionManager {
 
   /**
    * Region 5: Redrock Mojave Desert & Route 66 Outpost
-   * - Saguaro Cacti, Natural Sandstone Arches, Route 66 Gas Station & Diner, Abandoned Desert Airstrip
    */
   _buildRedrockDesertRegion() {
     const rand = mulberry32(6666);
 
-    // 1. Giant Saguaro Cacti (main trunk + two curved arms)
     const cactusMat = new THREE.MeshStandardMaterial({ color: '#3b6e3c', roughness: 0.85 });
     const trunkGeo = new THREE.CylinderGeometry(0.26, 0.32, 4.6, 8);
     const armGeo = new THREE.CylinderGeometry(0.18, 0.22, 1.8, 7);
@@ -1419,14 +1509,12 @@ export class RegionManager {
       dummy.updateMatrix();
       cTrunks.push(dummy.matrix.clone());
 
-      // Left arm
       dummy.position.set(cx + Math.cos(yaw) * 0.55 * sc, cy + 2.7 * sc, cz - Math.sin(yaw) * 0.55 * sc);
       dummy.rotation.set(0, yaw, -0.35);
       dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       cArms.push(dummy.matrix.clone());
 
-      // Right arm
       if (rand() > 0.25) {
         dummy.position.set(cx - Math.cos(yaw) * 0.55 * sc, cy + 2.2 * sc, cz + Math.sin(yaw) * 0.55 * sc);
         dummy.rotation.set(0, yaw, 0.35);
@@ -1441,7 +1529,6 @@ export class RegionManager {
     if (ctMesh) this.group.add(ctMesh);
     if (caMesh) this.group.add(caMesh);
 
-    // 2. Natural Redrock Sandstone Arches (drive-through scenic landmarks)
     const archMat = new THREE.MeshStandardMaterial({
       map: this.sandTex.map,
       normalMap: this.sandTex.normalMap,
@@ -1468,15 +1555,12 @@ export class RegionManager {
         const pBody = new CANNON.Body({ mass: 0 });
         pBody.addShape(new CANNON.Cylinder(2.9 * as.scale, 3.3 * as.scale, 10, 8));
         pBody.position.set(px, ay + 4.5, pz);
-        this.physicsWorld.addBody(pBody);
+        this._addBody(pBody);
         this.obstacles.push({ x: px, z: pz, radius: 3.3 * as.scale });
       }
     }
 
-    // 3. Route 66 Roadside Gas Station & Diner Outpost (X = 80, Z = 674)
     this._buildRoute66Outpost(80, 674);
-
-    // 4. Abandoned Desert Airstrip & Hangars (X = -460, Z = 820)
     this._buildDesertAirstrip(-460, 820);
   }
 
@@ -1502,17 +1586,21 @@ export class RegionManager {
       clearcoat: 0.85,
     });
 
-    // Paved forecourt apron off Route 66
     const apron = new THREE.Mesh(new THREE.BoxGeometry(44, 0.12, 34), concreteMat);
     apron.position.y = 0.06;
     apron.receiveShadow = true;
     outpost.add(apron);
 
-    // Gas Canopy supported by steel columns
+    // Gas Canopy + Cannon-es roof & column colliders
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(20, 0.85, 11), trimMat);
     canopy.position.set(-4, 5.2, -5);
     canopy.castShadow = true;
     outpost.add(canopy);
+
+    const canopyBody = new CANNON.Body({ mass: 0 });
+    canopyBody.addShape(new CANNON.Box(new CANNON.Vec3(10, 0.45, 5.5)));
+    canopyBody.position.set(ox - 4, 5.2, oz - 5);
+    this._addBody(canopyBody);
 
     const canopyNeon = new THREE.Mesh(
       new THREE.BoxGeometry(20.2, 0.2, 11.2),
@@ -1527,10 +1615,15 @@ export class RegionManager {
         col.position.set(cx, 2.6, cz);
         col.castShadow = true;
         outpost.add(col);
+
+        const colBody = new CANNON.Body({ mass: 0 });
+        colBody.addShape(new CANNON.Cylinder(0.25, 0.25, 5.2, 8));
+        colBody.position.set(ox + cx, 2.6, oz + cz);
+        this._addBody(colBody);
+        this.obstacles.push({ x: ox + cx, z: oz + cz, radius: 0.35 });
       }
     }
 
-    // 4 Illuminated Fuel Dispensers on concrete islands
     for (const px of [-7.5, -0.5]) {
       const island = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.24, 1.4), concreteMat);
       island.position.set(px, 0.18, -5);
@@ -1553,11 +1646,10 @@ export class RegionManager {
       const iBody = new CANNON.Body({ mass: 0 });
       iBody.addShape(new CANNON.Box(new CANNON.Vec3(2.1, 1.0, 0.7)));
       iBody.position.set(ox + px, 1.0, oz - 5);
-      this.physicsWorld.addBody(iBody);
+      this._addBody(iBody);
       this._registerBoxCollider(ox + px, oz - 5, 2.1, 0.75);
     }
 
-    // Route 66 Diner & Store building behind pumps
     const diner = new THREE.Mesh(new THREE.BoxGeometry(20, 4.6, 10), dinerMat);
     diner.position.set(-4, 2.3, 8);
     diner.castShadow = true;
@@ -1571,13 +1663,18 @@ export class RegionManager {
     const dinerBody = new CANNON.Body({ mass: 0 });
     dinerBody.addShape(new CANNON.Box(new CANNON.Vec3(10, 2.3, 5)));
     dinerBody.position.set(ox - 4, 2.3, oz + 8);
-    this.physicsWorld.addBody(dinerBody);
+    this._addBody(dinerBody);
     this._registerBoxCollider(ox - 4, oz + 8, 10, 5);
 
-    // Tall Roadside Route 66 Neon Totem Sign
     const totemPole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 9.5, 8), new THREE.MeshStandardMaterial({ color: '#3b3e45' }));
     totemPole.position.set(14, 4.75, -10);
     outpost.add(totemPole);
+
+    const totemBody = new CANNON.Body({ mass: 0 });
+    totemBody.addShape(new CANNON.Cylinder(0.28, 0.34, 9.5, 8));
+    totemBody.position.set(ox + 14, 4.75, oz - 10);
+    this._addBody(totemBody);
+    this.obstacles.push({ x: ox + 14, z: oz - 10, radius: 0.42 });
 
     const signTex = createNeonSignTexture('ROUTE 66', {
       subtext: 'MOJAVE GAS & DINER',
@@ -1616,29 +1713,36 @@ export class RegionManager {
     const metalMat = new THREE.MeshStandardMaterial({ color: '#7a756f', roughness: 0.68, metalness: 0.55 });
     const rustMat = new THREE.MeshStandardMaterial({ color: '#8f5236', roughness: 0.85, metalness: 0.3 });
 
-    // 320m x 28m Runway tarmac
     const runway = new THREE.Mesh(new THREE.BoxGeometry(320, 0.16, 28), tarmacMat);
     runway.position.y = 0.08;
     runway.receiveShadow = true;
     airstrip.add(runway);
 
-    // Centerline dashed runway markings + threshold bars
+    // Single InstancedMesh for all runway centerline dashes & threshold bars
+    const dashGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    dashGeo.rotateX(-Math.PI / 2);
+    const markingMatrices = [];
+    const dummy = new THREE.Object3D();
+
     for (let rx = -140; rx <= 140; rx += 18) {
-      const dash = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 0.55), stripeMat);
-      dash.rotation.x = -Math.PI / 2;
-      dash.position.set(rx, 0.18, 0);
-      airstrip.add(dash);
+      dummy.position.set(rx, 0.18, 0);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(8.5, 1, 0.55);
+      dummy.updateMatrix();
+      markingMatrices.push(dummy.matrix.clone());
     }
     for (const endX of [-152, 152]) {
       for (let tz = -10; tz <= 10; tz += 3.2) {
-        const bar = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.2), stripeMat);
-        bar.rotation.x = -Math.PI / 2;
-        bar.position.set(endX, 0.18, tz);
-        airstrip.add(bar);
+        dummy.position.set(endX, 0.18, tz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(10, 1, 1.2);
+        dummy.updateMatrix();
+        markingMatrices.push(dummy.matrix.clone());
       }
     }
+    const runwayMarkings = buildInstanced(dashGeo, stripeMat, markingMatrices);
+    if (runwayMarkings) airstrip.add(runwayMarkings);
 
-    // Two Drive-Through Corrugated Aircraft Hangars north of the runway
     for (const hx of [-65, -20]) {
       const hz = -36;
       const hangar = new THREE.Group();
@@ -1662,12 +1766,11 @@ export class RegionManager {
         const wBody = new CANNON.Body({ mass: 0 });
         wBody.addShape(new CANNON.Box(new CANNON.Vec3(0.55, 4.5, 14)));
         wBody.position.set(ax + hx + sx, 4.9, az + hz);
-        this.physicsWorld.addBody(wBody);
+        this._addBody(wBody);
         this._registerBoxCollider(ax + hx + sx, az + hz, 0.6, 14);
       }
     }
 
-    // Old Airstrip Control Tower + Animated Orange Windsock
     const ctrlTower = new THREE.Mesh(new THREE.BoxGeometry(6.5, 14, 6.5), rustMat);
     ctrlTower.position.set(42, 7, -34);
     ctrlTower.castShadow = true;
@@ -1680,9 +1783,21 @@ export class RegionManager {
     ctrlCab.position.set(42, 15.2, -34);
     airstrip.add(ctrlCab);
 
+    const towerBody = new CANNON.Body({ mass: 0 });
+    towerBody.addShape(new CANNON.Box(new CANNON.Vec3(3.3, 8.5, 3.3)));
+    towerBody.position.set(ax + 42, 0.4 + 8.5, az - 34);
+    this._addBody(towerBody);
+    this._registerBoxCollider(ax + 42, az - 34, 3.4, 3.4);
+
     const sockPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 7.5, 6), metalMat);
     sockPole.position.set(58, 3.75, -24);
     airstrip.add(sockPole);
+
+    const sockBody = new CANNON.Body({ mass: 0 });
+    sockBody.addShape(new CANNON.Cylinder(0.12, 0.14, 7.5, 6));
+    sockBody.position.set(ax + 58, 0.4 + 3.75, az - 24);
+    this._addBody(sockBody);
+    this.obstacles.push({ x: ax + 58, z: az - 24, radius: 0.28 });
 
     this.windsock = new THREE.Mesh(
       new THREE.ConeGeometry(0.45, 2.2, 10, 1, true),
@@ -1692,13 +1807,9 @@ export class RegionManager {
     this.windsock.position.set(ax + 59.1, 0.4 + 7.2, az - 24);
     this.group.add(this.windsock);
 
-    this._registerBoxCollider(ax + 42, az - 34, 3.4, 3.4);
     this.group.add(airstrip);
   }
 
-  /**
-   * Region 1 Southern Extension: Lummus South Boardwalk, Beach Cabanas, and Coastal Kiosks
-   */
   _buildOceanDriveSouthExtension() {
     const bwMat = new THREE.MeshStandardMaterial({
       map: this.woodTex.map,
@@ -1710,7 +1821,6 @@ export class RegionManager {
     boardwalkExt.receiveShadow = true;
     this.group.add(boardwalkExt);
 
-    // Coastal Beach Cabanas along South Lummus Beach
     const cabanaFrameMat = new THREE.MeshStandardMaterial({ color: '#efe7dc', roughness: 0.55 });
     const stripeA = new THREE.MeshStandardMaterial({ color: '#3cf2ff', roughness: 0.65, side: THREE.DoubleSide });
     const stripeB = new THREE.MeshStandardMaterial({ color: '#ff4eb8', roughness: 0.65, side: THREE.DoubleSide });
@@ -1753,7 +1863,7 @@ export class RegionManager {
       const body = new CANNON.Body({ mass: 0 });
       body.addShape(new CANNON.Box(new CANNON.Vec3(hx, hy, hz)));
       body.position.set(x, y, z);
-      this.physicsWorld.addBody(body);
+      this._addBody(body);
     };
     makeWall(0, 12, b.minZ - 2, 1220, 24, 2);
     makeWall(0, 12, b.maxZ + 2, 1220, 24, 2);
@@ -1765,7 +1875,7 @@ export class RegionManager {
    * Returns exact ground/bridge/deck height at (x, z) across all 5 regions.
    */
   sampleGroundHeight(x, z) {
-    // 1. MacArthur Causeway Bridge Deck & Ramps (Z in [-318.3..-301.7])
+    // 1. MacArthur Causeway Bridge & Ramps checked BEFORE Causeway Island so ramp slopes connect cleanly
     if (z >= -318.3 && z <= -301.7) {
       if (x >= -145 && x < -35) {
         return ((x + 145) / 110) * this.causewayDeckY;
@@ -1773,33 +1883,31 @@ export class RegionManager {
       if (x >= -35 && x <= 265) {
         return this.causewayDeckY;
       }
-      if (x > 265 && x <= 375) {
-        return (1 - (x - 265) / 110) * this.causewayDeckY;
-      }
-      if (Math.hypot(x - 408, z + 310) < 40) {
-        return 0.28;
+      if (x > 265 && x <= 372) {
+        return THREE.MathUtils.lerp(this.causewayDeckY, 0.28, (x - 265) / 107);
       }
     }
 
-    // 2. Mount Leonida Wooden Suspension Bridge Deck (X in [-765..-685], Z in [-743.8..-736.2])
+    // 2. Causeway Island (radius 42 around (408, -310))
+    if (Math.hypot(x - 408, z + 310) <= 42) {
+      return 0.28;
+    }
+
+    // 3. Mount Leonida Wooden Suspension Bridge Deck
     if (x >= -765 && x <= -685 && z >= -743.8 && z <= -736.2) {
       return this.suspensionBridgeY;
     }
 
-    // 3. Desert Airstrip tarmac pad
+    // 4. Desert Airstrip tarmac pad
     if (x >= -620 && x <= -300 && z >= 806 && z <= 834) {
       return 0.56;
     }
 
-    // 4. Sculpted 2400x2400 analytical terrain
     return this.getTerrainHeight(x, z);
   }
 
-  /**
-   * Live region & landmark detection across the 2,400m x 2,400m open world.
-   */
   getRegionAt(x, z) {
-    if (z >= -322 && z <= -298 && x >= -150 && x <= 445) return 'MACARTHUR CAUSEWAY';
+    if (z >= -322 && z <= -298 && x >= -150 && x <= 450) return 'MACARTHUR CAUSEWAY';
     if (Math.hypot(x + 600, z - 110) < 55) return 'SAFEHOUSE MANSION';
     if (Math.hypot(x + 460, z - 820) < 195) return 'DESERT AIRSTRIP';
     if (Math.hypot(x - 80, z - 665) < 55) return 'ROUTE 66 OUTPOST';
@@ -1828,6 +1936,10 @@ export class RegionManager {
   }
 
   dispose() {
+    for (const body of this._physicsBodies) {
+      this.physicsWorld?.removeBody?.(body);
+    }
+    this._physicsBodies.length = 0;
     for (const d of this._disposables) d.dispose?.();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
@@ -1837,5 +1949,8 @@ export class RegionManager {
       }
     });
     this.scene.remove(this.group);
+    if (typeof window !== 'undefined' && window.__regionManager === this) {
+      window.__regionManager = null;
+    }
   }
 }

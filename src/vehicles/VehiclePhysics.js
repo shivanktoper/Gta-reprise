@@ -28,6 +28,7 @@ const CAR_MODEL_Y_OFFSET = -0.52;
 const SUSPENSION_STIFFNESS = 42;
 const SUSPENSION_REST_LENGTH = 0.34;
 const GRAVITY_ACCEL = 14.8;
+const FIXED_STEP = 1 / 60;
 
 function createPaintMaterial(name, color) {
   const paint = new THREE.MeshPhysicalMaterial({
@@ -148,8 +149,9 @@ function createBrushedAlloyMaterial(name, mesh) {
 
 /**
  * Drivable multi-model .glb vehicle backed by Cannon-es RaycastVehicle.
- * Fixes high-speed flip torque via local CoM downforce (0,0,0), adds [R]/auto
- * self-righting recovery, and supports hijacking any of the 6 CC0 fleet cars.
+ * - Exits at actual car world position & ground height across all 5 regions
+ * - Disposes swapped meshes/materials cleanly on hijackVehicleModel()
+ * - Runs unified fixed-timestep (60Hz) drive integration so acceleration is identical at any FPS
  */
 export class VehiclePhysics {
   constructor(scene, physicsWorld) {
@@ -173,6 +175,7 @@ export class VehiclePhysics {
     this.vehicle = null;
     this.wheelVisualMeshes = [];
     this._proceduralWheelPivots = [];
+    this._modelMaterials = [];
 
     this.state = 'on_foot';
     this.driver = null;
@@ -180,6 +183,7 @@ export class VehiclePhysics {
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
     this._flippedTimer = 0;
+    this._controlAccum = 0;
 
     this.seatLocalPos = new THREE.Vector3(-0.37, -0.92, 0.16);
     this.steeringCenterLocal = new THREE.Vector3(-0.37, 0.22, -0.35);
@@ -189,20 +193,30 @@ export class VehiclePhysics {
     this.isBraking = false;
     this.isReversing = false;
     this.gear = 'N';
+    this.engineForceMult = 1.0;
+    this.topSpeedMult = 1.0;
+    this.bounds = { minX: -1200, maxX: 1200, minZ: -1200, maxZ: 1200 };
+    this.groundSampler = null;
 
     this.ready = false;
     this._tmpQuat = new THREE.Quaternion();
     this._tmpQuat2 = new THREE.Quaternion();
+    this._tmpQuat3 = new THREE.Quaternion();
     this._tmpVec = new THREE.Vector3();
     this._tmpVec2 = new THREE.Vector3();
     this._tmpVec3 = new THREE.Vector3();
+    this._tmpVec4 = new THREE.Vector3();
+    this._tmpVec5 = new THREE.Vector3();
+    this._tmpVec6 = new THREE.Vector3();
+    this._tmpVec7 = new THREE.Vector3();
+    this._tmpVec8 = new THREE.Vector3();
     this._tmpDirCur = new THREE.Vector3();
     this._tmpDirDst = new THREE.Vector3();
     this._downforceVec = new CANNON.Vec3(0, 0, 0);
     this._zeroOffsetVec = new CANNON.Vec3(0, 0, 0);
 
     this._onKeyDown = (e) => {
-      if (e.code === 'KeyR' && !e.repeat && (this.state === 'driving' || this.state === 'on_foot')) {
+      if (e.code === 'KeyR' && !e.repeat && this.state === 'driving') {
         this.selfRight();
       }
     };
@@ -294,7 +308,15 @@ export class VehiclePhysics {
     return this;
   }
 
+  _disposeCurrentVisualMaterials() {
+    for (const m of this._modelMaterials) {
+      m?.dispose?.();
+    }
+    this._modelMaterials.length = 0;
+  }
+
   _setupVisualModel(model) {
+    this._disposeCurrentVisualMaterials();
     this.carModel = model;
     this.carModel.name = 'SupercarMesh';
     this.bodyMaterial = null;
@@ -315,12 +337,13 @@ export class VehiclePhysics {
         if (/Body_Color|carpaint|paint/i.test(mName) || /^body$/i.test(oName)) {
           if (!this.bodyMaterial) {
             this.bodyMaterial = createPaintMaterial(mName, PAINT_PALETTE[this.paintIndex].color);
+            this._modelMaterials.push(this.bodyMaterial);
           }
           return this.bodyMaterial;
         }
 
         if (/Glass_Gray|window|windshield/i.test(mName) || /^glass$/i.test(oName)) {
-          return new THREE.MeshPhysicalMaterial({
+          const glass = new THREE.MeshPhysicalMaterial({
             name: mName,
             color: '#0a1118',
             metalness: 0.2,
@@ -333,10 +356,14 @@ export class VehiclePhysics {
             depthWrite: false,
             envMapIntensity: 2.3,
           });
+          this._modelMaterials.push(glass);
+          return glass;
         }
 
         if (/(^|[_\s])(rim|alloy)s?([_\s]|$)/i.test(mName) || /^rim_[fr][lr]/i.test(oName)) {
-          return createBrushedAlloyMaterial(mName, obj);
+          const alloy = createBrushedAlloyMaterial(mName, obj);
+          this._modelMaterials.push(alloy);
+          return alloy;
         }
 
         if (/Taillight_Glass|lights_red|brake/i.test(mName) || /lights_red|taillight/i.test(oName)) {
@@ -349,6 +376,7 @@ export class VehiclePhysics {
               roughness: 0.12,
               metalness: 0.1,
             });
+            this._modelMaterials.push(this.taillightLensMat);
           }
           return this.taillightLensMat;
         }
@@ -363,6 +391,7 @@ export class VehiclePhysics {
               roughness: 0.06,
               metalness: 0.1,
             });
+            this._modelMaterials.push(this.headlightLensMat);
           }
           return this.headlightLensMat;
         }
@@ -383,9 +412,6 @@ export class VehiclePhysics {
     });
   }
 
-  /**
-   * Self-rights the vehicle if flipped on its side or roof (triggered by [R] or auto-recovery).
-   */
   selfRight() {
     if (!this.chassisBody) return false;
     const yaw = this.getYaw();
@@ -398,13 +424,30 @@ export class VehiclePhysics {
     return true;
   }
 
-  /**
-   * Swaps the player-controlled RaycastVehicle body to a hijacked CC0 or Ferrari .glb car.
-   */
+  setPerformanceMult(mult = 1.0) {
+    const safe = Math.max(0.7, Math.min(2.0, Number(mult) || 1.0));
+    this.engineForceMult = safe;
+    this.topSpeedMult = Math.sqrt(safe);
+  }
+
+  setWorldContext({ bounds = null, groundSampler = null } = {}) {
+    if (bounds) {
+      this.bounds = {
+        minX: Math.min(bounds.minX ?? -1200, -260),
+        maxX: Math.max(bounds.maxX ?? 1200, 260),
+        minZ: Math.min(bounds.minZ ?? -1200, -260),
+        maxZ: Math.max(bounds.maxZ ?? 1200, 260),
+      };
+    }
+    if (groundSampler) this.groundSampler = groundSampler;
+  }
+
   async hijackVehicleModel(url, worldPos, worldYaw, driver) {
     if (!url || !this.chassisBody) return false;
 
-    this.chassisBody.position.set(worldPos.x, Math.max(0.58, worldPos.y + 0.58), worldPos.z);
+    const gy = this.groundSampler ? this.groundSampler(worldPos.x, worldPos.z, worldPos.y) : worldPos.y;
+    const safeGy = Number.isFinite(gy) ? gy : 0;
+    this.chassisBody.position.set(worldPos.x, Math.max(safeGy + 0.58, 0.58), worldPos.z);
     const isSupercar = /supercar|ferrari/i.test(url);
     const bodyYaw = isSupercar ? worldYaw : worldYaw + Math.PI;
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
@@ -416,11 +459,24 @@ export class VehiclePhysics {
       const gltf = await loadVehicleGLB(url);
       const nextModel = gltf.scene.clone(true);
 
-      if (this.carModel) this.root.remove(this.carModel);
+      // Remove and clean up old model & procedural wheel pivots
+      if (this.carModel) {
+        this.root.remove(this.carModel);
+        this.carModel.traverse((o) => {
+          if (o.isMesh && o.geometry && o.geometry.userData?._procedural) {
+            o.geometry.dispose();
+          }
+        });
+        this.carModel = null;
+      }
       for (const wp of this.wheelVisualMeshes) {
         wp.visible = false;
       }
+      for (const p of this._proceduralWheelPivots) {
+        this.root.remove(p);
+      }
       this._proceduralWheelPivots = [];
+      this.steeringWheelNode = null;
 
       nextModel.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(nextModel);
@@ -440,7 +496,6 @@ export class VehiclePhysics {
 
       this._setupVisualModel(nextModel);
 
-      // Wrap swapped wheels in root-aligned pivots so spin never wobbles on rotated GLBs
       const wheelCandidates = [];
       nextModel.traverse((o) => {
         if (/(wheel|tire|tyre)/i.test(o.name || '') && !/(wheel|tire|tyre)/i.test(o.parent?.name || '')) {
@@ -621,25 +676,37 @@ export class VehiclePhysics {
     this.stateTimer = 0.16;
     const exitingDriver = this.driver;
 
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.root.quaternion).normalize();
+    const carPos = this.getPosition(new THREE.Vector3());
+
+    // Never clamp player back to Ocean Drive — stay at actual car world position across all 5 regions
+    const minX = Math.min(this.bounds?.minX ?? -1200, carPos.x - 10, -1200);
+    const maxX = Math.max(this.bounds?.maxX ?? 1200, carPos.x + 10, 1200);
+    const minZ = Math.min(this.bounds?.minZ ?? -1200, carPos.z - 10, -1200);
+    const maxZ = Math.max(this.bounds?.maxZ ?? 1200, carPos.z + 10, 1200);
+
+    let exitPos = carPos.clone().addScaledVector(right, -2.15);
+    if (exitPos.x < minX + 0.6) {
+      exitPos = carPos.clone().addScaledVector(right, 2.15);
+    }
+    exitPos.x = THREE.MathUtils.clamp(exitPos.x, minX + 0.5, maxX - 0.5);
+    exitPos.z = THREE.MathUtils.clamp(exitPos.z, minZ + 0.5, maxZ - 0.5);
+
+    const sampledY = this.groundSampler
+      ? this.groundSampler(exitPos.x, exitPos.z, carPos.y)
+      : Math.max(0, carPos.y - 0.58);
+    exitPos.y = Number.isFinite(sampledY) ? sampledY : Math.max(0, carPos.y - 0.58);
+
     if (exitingDriver?.pivot) {
       exitingDriver.pivot.visible = true;
       restoreRigPose(exitingDriver.pivot);
+      exitingDriver.pivot.position.copy(exitPos);
       exitingDriver.pivot.rotation.set(0, this.getYaw(), 0);
       if (exitingDriver.animator?.mixer) {
         exitingDriver.animator.mixer.timeScale = this._driverPrevTimeScale || 1;
       }
     }
     this._driverBoneMap = null;
-
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.root.quaternion).normalize();
-    const carPos = this.getPosition(new THREE.Vector3());
-    let exitPos = carPos.clone().addScaledVector(right, -2.05);
-    if (exitPos.x < WORLD.bounds.minX + 0.6) {
-      exitPos = carPos.clone().addScaledVector(right, 2.05);
-    }
-    exitPos.x = Math.max(WORLD.bounds.minX + 0.5, Math.min(WORLD.bounds.maxX - 0.5, exitPos.x));
-    exitPos.z = Math.max(WORLD.bounds.minZ + 0.5, Math.min(WORLD.bounds.maxZ - 0.5, exitPos.z));
-    exitPos.y = Math.abs(exitPos.x) > WORLD.roadHalfWidth ? WORLD.curbHeight : 0;
 
     return { driver: exitingDriver, exitPos };
   }
@@ -666,7 +733,7 @@ export class VehiclePhysics {
     const targetWorldQ = deltaW.multiply(curWorldQ);
 
     if (bone.parent) {
-      const parentWorldQ = new THREE.Quaternion();
+      const parentWorldQ = this._tmpQuat3;
       bone.parent.getWorldQuaternion(parentWorldQ);
       targetWorldQ.premultiply(parentWorldQ.invert());
     }
@@ -691,7 +758,7 @@ export class VehiclePhysics {
     this.root.localToWorld(seatWorld);
     pivot.position.copy(seatWorld);
 
-    const rot180 = this._tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const rot180 = this._tmpQuat.setFromAxisAngle(this._tmpVec4.set(0, 1, 0), Math.PI);
     pivot.quaternion.copy(this.root.quaternion).multiply(rot180);
     pivot.updateMatrixWorld(true);
 
@@ -707,81 +774,208 @@ export class VehiclePhysics {
     }
 
     const carQuat = this.root.quaternion;
-    const carForward = new THREE.Vector3(0, 0, -1).applyQuaternion(carQuat).normalize();
-    const carRight = new THREE.Vector3(1, 0, 0).applyQuaternion(carQuat).normalize();
-    const carUp = new THREE.Vector3(0, 1, 0).applyQuaternion(carQuat).normalize();
+    const carForward = this._tmpVec4.set(0, 0, -1).applyQuaternion(carQuat).normalize();
+    const carRight = this._tmpVec5.set(1, 0, 0).applyQuaternion(carQuat).normalize();
+    const carUp = this._tmpVec6.set(0, 1, 0).applyQuaternion(carQuat).normalize();
 
     this._aimBoneToward(
       bm.spine,
       bm.spine1 || bm.spine2 || bm.neck,
-      carUp.clone().multiplyScalar(0.95).addScaledVector(carForward, -0.22)
+      this._tmpVec7.copy(carUp).multiplyScalar(0.95).addScaledVector(carForward, -0.22)
     );
     this._aimBoneToward(
       bm.neck || bm.head,
       bm.head,
-      carUp.clone().multiplyScalar(0.98).addScaledVector(carForward, 0.12)
+      this._tmpVec7.copy(carUp).multiplyScalar(0.98).addScaledVector(carForward, 0.12)
     );
 
     this._aimBoneToward(
       bm.leftUpperLeg,
       bm.leftLowerLeg,
-      carForward.clone().multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, -0.14)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, -0.14)
     );
     this._aimBoneToward(
       bm.rightUpperLeg,
       bm.rightLowerLeg,
-      carForward.clone().multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, 0.14)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.94).addScaledVector(carUp, 0.22).addScaledVector(carRight, 0.14)
     );
     this._aimBoneToward(
       bm.leftLowerLeg,
       bm.leftFoot,
-      carForward.clone().multiplyScalar(0.48).addScaledVector(carUp, -0.88)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.48).addScaledVector(carUp, -0.88)
     );
     this._aimBoneToward(
       bm.rightLowerLeg,
       bm.rightFoot,
-      carForward.clone().multiplyScalar(0.48).addScaledVector(carUp, -0.88)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.48).addScaledVector(carUp, -0.88)
     );
 
     this._aimBoneToward(
       bm.leftUpperArm,
       bm.leftLowerArm,
-      carForward.clone().multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, -0.32)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, -0.32)
     );
     this._aimBoneToward(
       bm.rightUpperArm,
       bm.rightLowerArm,
-      carForward.clone().multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, 0.32)
+      this._tmpVec7.copy(carForward).multiplyScalar(0.70).addScaledVector(carUp, -0.58).addScaledVector(carRight, 0.32)
     );
 
     const wheelAngle = this.currentSteer * 2.4;
     const rimRadius = 0.175;
-    const swCenterWorld = this.steeringCenterLocal.clone();
+    const swCenterWorld = this._tmpVec7.copy(this.steeringCenterLocal);
     this.root.localToWorld(swCenterWorld);
 
     const gripAngleL = Math.PI - 0.35 + wheelAngle;
     const gripAngleR = 0.35 + wheelAngle;
 
-    const gripWorldL = swCenterWorld.clone()
-      .addScaledVector(carRight, Math.cos(gripAngleL) * rimRadius)
-      .addScaledVector(carUp, Math.sin(gripAngleL) * rimRadius * 0.78)
-      .addScaledVector(carForward, -Math.sin(gripAngleL) * rimRadius * 0.35);
-
-    const gripWorldR = swCenterWorld.clone()
-      .addScaledVector(carRight, Math.cos(gripAngleR) * rimRadius)
-      .addScaledVector(carUp, Math.sin(gripAngleR) * rimRadius * 0.78)
-      .addScaledVector(carForward, -Math.sin(gripAngleR) * rimRadius * 0.35);
-
     if (bm.leftLowerArm && bm.leftHand) {
-      const elbowPosL = bm.leftLowerArm.getWorldPosition(new THREE.Vector3());
+      const gripWorldL = this._tmpVec8.copy(swCenterWorld)
+        .addScaledVector(carRight, Math.cos(gripAngleL) * rimRadius)
+        .addScaledVector(carUp, Math.sin(gripAngleL) * rimRadius * 0.78)
+        .addScaledVector(carForward, -Math.sin(gripAngleL) * rimRadius * 0.35);
+      const elbowPosL = bm.leftLowerArm.getWorldPosition(this._tmpVec2);
       this._aimBoneToward(bm.leftLowerArm, bm.leftHand, gripWorldL.sub(elbowPosL));
     }
     if (bm.rightLowerArm && bm.rightHand) {
-      const elbowPosR = bm.rightLowerArm.getWorldPosition(new THREE.Vector3());
+      const gripWorldR = this._tmpVec8.copy(swCenterWorld)
+        .addScaledVector(carRight, Math.cos(gripAngleR) * rimRadius)
+        .addScaledVector(carUp, Math.sin(gripAngleR) * rimRadius * 0.78)
+        .addScaledVector(carForward, -Math.sin(gripAngleR) * rimRadius * 0.35);
+      const elbowPosR = bm.rightLowerArm.getWorldPosition(this._tmpVec2);
       this._aimBoneToward(bm.rightLowerArm, bm.rightHand, gripWorldR.sub(elbowPosR));
     }
 
     this.driver.yaw = this.getYaw();
+  }
+
+  _stepDrivePhysics(fixedDt, forward, right, handbrake) {
+    const forwardVec = this.getForward(this._tmpVec);
+    const vel = this.chassisBody.velocity;
+    const forwardSpeed = vel.x * forwardVec.x + vel.z * forwardVec.z;
+
+    const maxSteer = THREE.MathUtils.lerp(0.58, 0.26, Math.min(1, Math.abs(forwardSpeed) / 38));
+    const targetSteer = -right * maxSteer;
+    const steerAlpha = 1 - Math.exp(-9.0 * fixedDt);
+    this.currentSteer = THREE.MathUtils.lerp(this.currentSteer, targetSteer, steerAlpha);
+
+    this.vehicle.setSteeringValue(this.currentSteer, 0);
+    this.vehicle.setSteeringValue(this.currentSteer, 1);
+
+    if (this.vehicle.wheelInfos[2] && this.vehicle.wheelInfos[3]) {
+      const rearGrip = handbrake ? 1.15 : 4.2;
+      this.vehicle.wheelInfos[2].frictionSlip = rearGrip;
+      this.vehicle.wheelInfos[3].frictionSlip = rearGrip;
+    }
+
+    const wheelsOnGround =
+      this.vehicle.wheelInfos.some((w) => w.raycastResult?.hasHit) ||
+      (Math.abs(vel.y) < 1.5);
+
+    const topSpeedMs = 45.8 * this.topSpeedMult;
+    const maxReverseMs = 18.0;
+    let engineForce = 0;
+    let brakeForce = 0;
+
+    this.isBraking = false;
+    this.isReversing = false;
+
+    if (handbrake) {
+      brakeForce = 28;
+      this.isBraking = true;
+      if (wheelsOnGround && Math.abs(forwardSpeed) > 1.5) {
+        const decel = Math.sign(forwardSpeed) * Math.min(Math.abs(forwardSpeed), 8.5 * fixedDt);
+        vel.x -= forwardVec.x * decel;
+        vel.z -= forwardVec.z * decel;
+      }
+    } else if (forward > 0) {
+      if (forwardSpeed < -1.2) {
+        brakeForce = 115;
+        this.isBraking = true;
+        if (wheelsOnGround) {
+          const stopStep = Math.min(Math.abs(forwardSpeed), 22.0 * fixedDt);
+          vel.x += forwardVec.x * stopStep;
+          vel.z += forwardVec.z * stopStep;
+        }
+      } else if (forwardSpeed < topSpeedMs) {
+        const normSpeed = Math.max(0, forwardSpeed) / topSpeedMs;
+        const accelCurve = 12.2 * this.engineForceMult * (1.0 - 0.72 * Math.pow(normSpeed, 1.3));
+        const aeroDrag = 0.0011 * forwardSpeed * Math.abs(forwardSpeed);
+        const netAccel = Math.max(0.45, accelCurve - aeroDrag);
+        engineForce = -2300 * this.engineForceMult;
+
+        if (wheelsOnGround) {
+          const dv = Math.min(topSpeedMs - forwardSpeed, netAccel * fixedDt);
+          vel.x += forwardVec.x * dv;
+          vel.z += forwardVec.z * dv;
+        }
+      } else {
+        const excess = forwardSpeed - topSpeedMs;
+        vel.x -= forwardVec.x * Math.min(excess, 4.0 * fixedDt);
+        vel.z -= forwardVec.z * Math.min(excess, 4.0 * fixedDt);
+      }
+    } else if (forward < 0) {
+      if (forwardSpeed > 1.2) {
+        brakeForce = 120;
+        this.isBraking = true;
+        if (wheelsOnGround) {
+          const stopStep = Math.min(forwardSpeed, 24.0 * fixedDt);
+          vel.x -= forwardVec.x * stopStep;
+          vel.z -= forwardVec.z * stopStep;
+        }
+      } else if (forwardSpeed > -maxReverseMs) {
+        engineForce = 1800;
+        this.isReversing = true;
+        if (wheelsOnGround) {
+          const revDv = Math.min(maxReverseMs + forwardSpeed, 7.2 * fixedDt);
+          vel.x -= forwardVec.x * revDv;
+          vel.z -= forwardVec.z * revDv;
+        }
+      }
+    } else {
+      brakeForce = 0.8;
+      if (wheelsOnGround && Math.abs(forwardSpeed) > 0.05) {
+        const coastDrag = Math.min(Math.abs(forwardSpeed), (1.35 + 0.04 * Math.abs(forwardSpeed)) * fixedDt);
+        const s = Math.sign(forwardSpeed);
+        vel.x -= forwardVec.x * coastDrag * s;
+        vel.z -= forwardVec.z * coastDrag * s;
+      }
+    }
+
+    this.vehicle.applyEngineForce(engineForce * 0.35, 0);
+    this.vehicle.applyEngineForce(engineForce * 0.35, 1);
+    this.vehicle.applyEngineForce(engineForce * 0.78, 2);
+    this.vehicle.applyEngineForce(engineForce * 0.78, 3);
+
+    this.vehicle.setBrake(brakeForce, 0);
+    this.vehicle.setBrake(brakeForce, 1);
+    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 2);
+    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
+
+    if (this._proceduralWheelPivots.length > 0) {
+      const spin = (forwardSpeed * fixedDt) / 0.35;
+      for (const w of this._proceduralWheelPivots) {
+        w.rotation.x += spin;
+      }
+    }
+
+    if (Math.abs(forwardSpeed) > 12) {
+      this._downforceVec.set(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0);
+      this.chassisBody.applyForce(this._downforceVec, this._zeroOffsetVec);
+    }
+
+    const up = this._tmpVec4.set(0, 1, 0).applyQuaternion(this.root.quaternion);
+    if (up.y < 0.75) {
+      this.chassisBody.angularVelocity.scale(0.88, this.chassisBody.angularVelocity);
+    }
+    if (up.y < 0.25 && Math.hypot(vel.x, vel.z) < 3.5) {
+      this._flippedTimer += fixedDt;
+      if (this._flippedTimer >= 1.2) {
+        this.selfRight();
+      }
+    } else {
+      this._flippedTimer = 0;
+    }
   }
 
   applyControls(input, dt) {
@@ -818,123 +1012,27 @@ export class VehiclePhysics {
     const { forward, right } = input.getMoveAxes();
     const handbrake = input.isDown('Space');
 
-    const forwardVec = this.getForward(this._tmpVec);
+    this._controlAccum = Math.min(this._controlAccum + safeDt, FIXED_STEP * 4);
+    let stepped = false;
+    while (this._controlAccum >= FIXED_STEP) {
+      this._stepDrivePhysics(FIXED_STEP, forward, right, handbrake);
+      this._controlAccum -= FIXED_STEP;
+      stepped = true;
+    }
+    if (!stepped && safeDt > 0) {
+      // Smooth steering & wheel spin between fixed steps without altering acceleration curve
+      const fracDt = Math.min(this._controlAccum, safeDt);
+      if (this._proceduralWheelPivots.length > 0) {
+        const vel = this.chassisBody.velocity;
+        const fwd = this.getForward(this._tmpVec);
+        const fs = vel.x * fwd.x + vel.z * fwd.z;
+        const spin = (fs * fracDt) / 0.35;
+        for (const w of this._proceduralWheelPivots) w.rotation.x += spin;
+      }
+    }
+
     const vel = this.chassisBody.velocity;
-    const forwardSpeed = vel.x * forwardVec.x + vel.z * forwardVec.z;
     this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
-
-    const maxSteer = THREE.MathUtils.lerp(0.58, 0.26, Math.min(1, Math.abs(forwardSpeed) / 38));
-    const targetSteer = -right * maxSteer;
-    const steerAlpha = 1 - Math.exp(-9.0 * safeDt);
-    this.currentSteer = THREE.MathUtils.lerp(this.currentSteer, targetSteer, steerAlpha);
-
-    this.vehicle.setSteeringValue(this.currentSteer, 0);
-    this.vehicle.setSteeringValue(this.currentSteer, 1);
-
-    if (this.vehicle.wheelInfos[2] && this.vehicle.wheelInfos[3]) {
-      const rearGrip = handbrake ? 1.15 : 4.2;
-      this.vehicle.wheelInfos[2].frictionSlip = rearGrip;
-      this.vehicle.wheelInfos[3].frictionSlip = rearGrip;
-    }
-
-    const wheelsOnGround =
-      this.vehicle.wheelInfos.some((w) => w.raycastResult?.hasHit) ||
-      (this.chassisBody.position.y < 1.25 && Math.abs(vel.y) < 1.5);
-
-    const topSpeedMs = 45.8;
-    const maxReverseMs = 18.0;
-    let engineForce = 0;
-    let brakeForce = 0;
-
-    this.isBraking = false;
-    this.isReversing = false;
-
-    if (handbrake) {
-      brakeForce = 28;
-      this.isBraking = true;
-      if (wheelsOnGround && Math.abs(forwardSpeed) > 1.5) {
-        const decel = Math.sign(forwardSpeed) * Math.min(Math.abs(forwardSpeed), 8.5 * safeDt);
-        vel.x -= forwardVec.x * decel;
-        vel.z -= forwardVec.z * decel;
-      }
-    } else if (forward > 0) {
-      if (forwardSpeed < -1.2) {
-        brakeForce = 115;
-        this.isBraking = true;
-        if (wheelsOnGround) {
-          const stopStep = Math.min(Math.abs(forwardSpeed), 22.0 * safeDt);
-          vel.x += forwardVec.x * stopStep;
-          vel.z += forwardVec.z * stopStep;
-        }
-      } else if (forwardSpeed < topSpeedMs) {
-        const normSpeed = Math.max(0, forwardSpeed) / topSpeedMs;
-        const accelCurve = 12.2 * (1.0 - 0.72 * Math.pow(normSpeed, 1.3));
-        const aeroDrag = 0.0011 * forwardSpeed * Math.abs(forwardSpeed);
-        const netAccel = Math.max(0.45, accelCurve - aeroDrag);
-        engineForce = -2300;
-
-        if (wheelsOnGround) {
-          const dv = Math.min(topSpeedMs - forwardSpeed, netAccel * safeDt);
-          vel.x += forwardVec.x * dv;
-          vel.z += forwardVec.z * dv;
-        }
-      } else {
-        const excess = forwardSpeed - topSpeedMs;
-        vel.x -= forwardVec.x * Math.min(excess, 4.0 * safeDt);
-        vel.z -= forwardVec.z * Math.min(excess, 4.0 * safeDt);
-      }
-    } else if (forward < 0) {
-      if (forwardSpeed > 1.2) {
-        brakeForce = 120;
-        this.isBraking = true;
-        if (wheelsOnGround) {
-          const stopStep = Math.min(forwardSpeed, 24.0 * safeDt);
-          vel.x -= forwardVec.x * stopStep;
-          vel.z -= forwardVec.z * stopStep;
-        }
-      } else if (forwardSpeed > -maxReverseMs) {
-        engineForce = 1800;
-        this.isReversing = true;
-        if (wheelsOnGround) {
-          const revDv = Math.min(maxReverseMs + forwardSpeed, 7.2 * safeDt);
-          vel.x -= forwardVec.x * revDv;
-          vel.z -= forwardVec.z * revDv;
-        }
-      }
-    } else {
-      brakeForce = 0.8;
-      if (wheelsOnGround && Math.abs(forwardSpeed) > 0.05) {
-        const coastDrag = Math.min(Math.abs(forwardSpeed), (1.35 + 0.04 * Math.abs(forwardSpeed)) * safeDt);
-        const s = Math.sign(forwardSpeed);
-        vel.x -= forwardVec.x * coastDrag * s;
-        vel.z -= forwardVec.z * coastDrag * s;
-      }
-    }
-
-    this.vehicle.applyEngineForce(engineForce * 0.35, 0);
-    this.vehicle.applyEngineForce(engineForce * 0.35, 1);
-    this.vehicle.applyEngineForce(engineForce * 0.78, 2);
-    this.vehicle.applyEngineForce(engineForce * 0.78, 3);
-
-    this.vehicle.setBrake(brakeForce, 0);
-    this.vehicle.setBrake(brakeForce, 1);
-    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 2);
-    this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
-
-    this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
-
-    if (this._proceduralWheelPivots.length > 0) {
-      const spin = (forwardSpeed * safeDt) / 0.35;
-      for (const w of this._proceduralWheelPivots) {
-        w.rotation.x += spin;
-      }
-    }
-
-    // Apply aerodynamic downforce strictly at local CoM (0, 0, 0) to eliminate flip torque!
-    if (Math.abs(forwardSpeed) > 12) {
-      this._downforceVec.set(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0);
-      this.chassisBody.applyForce(this._downforceVec, this._zeroOffsetVec);
-    }
 
     if (this.isReversing) {
       this.gear = 'R';
@@ -950,20 +1048,6 @@ export class VehiclePhysics {
       this.gear = '4';
     } else {
       this.gear = '5';
-    }
-
-    // Auto self-righting recovery if car rolls onto side or roof
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.root.quaternion);
-    if (up.y < 0.75) {
-      this.chassisBody.angularVelocity.scale(0.88, this.chassisBody.angularVelocity);
-    }
-    if (up.y < 0.25 && Math.hypot(vel.x, vel.z) < 3.5) {
-      this._flippedTimer += safeDt;
-      if (this._flippedTimer >= 1.2) {
-        this.selfRight();
-      }
-    } else {
-      this._flippedTimer = 0;
     }
 
     if (this.taillightLensMat) {
@@ -1028,6 +1112,7 @@ export class VehiclePhysics {
     if (typeof window !== 'undefined' && this._onKeyDown) {
       window.removeEventListener('keydown', this._onKeyDown);
     }
+    this._disposeCurrentVisualMaterials();
     this.scene.remove(this.root);
     for (const wp of this.wheelVisualMeshes) this.scene.remove(wp);
     if (this.vehicle) this.vehicle.removeFromWorld(this.physicsWorld);

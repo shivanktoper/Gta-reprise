@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
+import {
+  cloneCharacterRig,
+  CharacterAnimator,
+  getCachedCrowdDonorRig,
+  isMannequinRig,
+} from '../characters/AutoRigLoader.js';
 
 export const WEAPON_DEFS = {
   1: {
@@ -169,6 +175,7 @@ export class CombatSystem {
     this.hitMarkerTimer = 0;
     this.wastedTimer = 0;
     this.baseFov = camera?.fov || 58;
+    this._lastUpdateStamp = -1;
 
     this._mouseLeftDown = false;
     this._mouseRightDown = false;
@@ -177,7 +184,6 @@ export class CombatSystem {
     this._audioCtx = null;
     this._raycaster = new THREE.Raycaster();
     this._tmpA = new THREE.Vector3();
-    this._tmpB = new THREE.Vector3();
 
     this._tracerPool = [];
     this._activeTracers = [];
@@ -219,6 +225,10 @@ export class CombatSystem {
     this._buildWeaponModels();
     this._buildHUD();
     this._bindEvents();
+
+    if (typeof window !== 'undefined') {
+      window.__combatSystem = this;
+    }
   }
 
   setWorldRefs({ player, crowd, wanted, traffic, physicsWorld, missions, districts, occluders, boxObstacles, obstacles } = {}) {
@@ -366,6 +376,8 @@ export class CombatSystem {
 
     this._crosshair = document.createElement('div');
     this._crosshair.id = 'combat-crosshair';
+
+// src/systems/CombatSystem.js (continued from line above)
     Object.assign(this._crosshair.style, {
       position: 'fixed',
       left: '50%',
@@ -443,11 +455,16 @@ export class CombatSystem {
 
   _isUiBlockingCombat() {
     if (typeof document === 'undefined') return false;
+    if (typeof window !== 'undefined' && window.__viceMenuLocked) return true;
     const isVis = (sel) => {
       const el = document.querySelector(sel);
       if (!el) return false;
       const st = window.getComputedStyle(el);
-      return st.display !== 'none' && st.visibility !== 'hidden';
+      return (
+        st.display !== 'none' &&
+        st.visibility !== 'hidden' &&
+        parseFloat(st.opacity || '1') > 0.05
+      );
     };
     return (
       isVis('#emote-wheel-overlay') ||
@@ -475,7 +492,7 @@ export class CombatSystem {
 
     this._onMouseDown = (e) => {
       if (this._isUiBlockingCombat()) return;
-      if (e.target?.closest?.('button, a, input, select, #emote-wheel-overlay, #vice-phone-shell, #ownership-modal-overlay, [data-mission-modal]')) return;
+      if (!document.pointerLockElement && e.target?.closest?.('button, a, input, select, #emote-wheel-overlay, #vice-phone-shell, #ownership-modal-overlay, [data-mission-modal]')) return;
       if (e.button === 0) {
         this._mouseLeftDown = true;
         this._justPressedLeft = true;
@@ -578,12 +595,13 @@ export class CombatSystem {
     }
     const def = WEAPON_DEFS[this.currentSlot];
     if (!def) return;
-    if (def.isMelee && pos) {
-      if (this.fireCooldown <= 0) {
+    if (def.isMelee) {
+      const strikePos = pos || ch?.pivot?.position;
+      if (strikePos && this.fireCooldown <= 0) {
         this.fireCooldown = def.fireRate;
-        this._performMeleeStrike(pos, yaw ?? ch?.yaw ?? 0, def);
+        this._performMeleeStrike(strikePos, yaw ?? ch?.yaw ?? 0, def);
       }
-    } else if (!def.isMelee && ch && this.fireCooldown <= 0) {
+    } else if (ch && this.fireCooldown <= 0) {
       this._fireEquippedGun(ch);
     }
   }
@@ -657,7 +675,10 @@ export class CombatSystem {
     }
     this.onCreditsChange?.(-100);
     this._wantedRef?.setWantedLevel?.(0);
+    this._missionsRef?.onPlayerWasted?.();
     for (const h of this._hostiles) {
+      h.animator?.dispose?.();
+      h.clone?.dispose?.();
       this.scene.remove(h.pivot);
     }
     this._hostiles.length = 0;
@@ -968,34 +989,36 @@ export class CombatSystem {
     const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
     this._spawnShellCasing(muzzleWorld, camRight);
 
-    // Compute true world aim convergence target PAST the 3rd-person player (never behind camera)
+    // Raycast forward from player's chest/shoulder aim point toward world convergence past 3rd-person player
     const camOrigin = this.camera.position.clone();
     const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const camToPlayer = camOrigin.distanceTo(ch.pivot.position);
-    const aimPoint = camOrigin.clone().addScaledVector(camDir, Math.max(def.range, 60));
-
-    if (this.occluders.length > 0) {
-      this._raycaster.set(camOrigin, camDir);
-      this._raycaster.near = camToPlayer + 0.65;
-      this._raycaster.far = def.range + camToPlayer;
-      const camHits = this._raycaster.intersectObjects(this.occluders, true);
-      if (camHits.length > 0) {
-        aimPoint.copy(camHits[0].point);
-      }
-    }
-
-    // Rotate character cleanly toward aim direction
     const flatYaw = Math.atan2(camDir.x, camDir.z);
     ch.yaw = flatYaw;
     ch.pivot.rotation.y = flatYaw;
 
-    // Origin for ballistics is player muzzle / shoulder aim height
     const fireOrigin = new THREE.Vector3(
       ch.pivot.position.x + Math.sin(flatYaw) * 0.45,
       ch.pivot.position.y + 1.42,
       ch.pivot.position.z + Math.cos(flatYaw) * 0.45
     );
-    const baseShotDir = aimPoint.clone().sub(fireOrigin).normalize();
+
+    const camToPlayer = camOrigin.distanceTo(fireOrigin);
+    let aimPoint = fireOrigin.clone().addScaledVector(camDir, def.range);
+
+    if (this.occluders.length > 0) {
+      this._raycaster.set(camOrigin, camDir);
+      this._raycaster.near = camToPlayer + 0.85;
+      this._raycaster.far = def.range + camToPlayer;
+      const camHits = this._raycaster.intersectObjects(this.occluders, true);
+      if (camHits.length > 0) {
+        const candidate = camHits[0].point;
+        if (candidate.clone().sub(fireOrigin).dot(camDir) > 0.5) {
+          aimPoint.copy(candidate);
+        }
+      }
+    }
+
+    const baseShotDir = aimPoint.sub(fireOrigin).normalize();
 
     if (this._wantedRef && this._wantedRef.stars === 0) {
       this._wantedRef.registerGunfire?.(ch.pivot.position);
@@ -1049,7 +1072,7 @@ export class CombatSystem {
         if (tWater > 0.4 && tWater < bestDist) {
           const wx = fireOrigin.x + shotDir.x * tWater;
           const wz = fireOrigin.z + shotDir.z * tWater;
-          const shorelineX = WORLD.beachShoreline ?? (WORLD.boardwalkOuterX + 14.8);
+          const shorelineX = Math.max(64.0, WORLD.beachShoreline ?? 64.0);
           if (wx > shorelineX) {
             bestDist = tWater;
             hitPoint.set(wx, 0.02, wz);
@@ -1081,12 +1104,30 @@ export class CombatSystem {
       checkCars(trafficCars, false);
       checkCars(policeCruisers, true);
 
+      // Hit detection against airborne VCPD Attack Helicopter
+      const wHeli = this._wantedRef?.heli;
+      if (wHeli?.root?.visible) {
+        const hp = wHeli.root.position;
+        const toHeli = this._tmpA.set(hp.x - fireOrigin.x, hp.y - fireOrigin.y, hp.z - fireOrigin.z);
+        const proj = toHeli.dot(shotDir);
+        if (proj >= 1.0 && proj <= bestDist) {
+          const closest = fireOrigin.clone().addScaledVector(shotDir, proj);
+          if (closest.distanceToSquared(hp) < 3.6 * 3.6) {
+            bestDist = proj;
+            hitPoint.copy(closest);
+            hitNormal.subVectors(closest, hp).normalize();
+            hitType = 'metal';
+            hitTarget = { kind: 'police_heli', obj: wHeli };
+          }
+        }
+      }
+
       const checkPedList = (list, isHostile) => {
         for (let i = 0; i < list.length; i++) {
           const npc = list[i];
           const pos = npc?.pivot?.position;
           if (!pos || npc.dead) continue;
-          // Protect Story NPCs from player damage
+          // Protect Story NPCs from player gunfire
           if (!isHostile && (npc.isStoryNpc || npc.protected || npc.invulnerable)) continue;
 
           const center = new THREE.Vector3(pos.x, pos.y + 1.05, pos.z);
@@ -1106,7 +1147,6 @@ export class CombatSystem {
       checkPedList(crowdNpcs, false);
       checkPedList(this._hostiles, true);
 
-      // Check active mission combat targets
       const mHit = this._missionsRef?.damageTargetAtRay?.(fireOrigin, shotDir, bestDist, def.damage);
       if (mHit && mHit.dist < bestDist) {
         bestDist = mHit.dist;
@@ -1139,9 +1179,18 @@ export class CombatSystem {
               this._wantedRef.setWantedLevel(1);
             }
           }
-        } else if (hitTarget.kind === 'police_car') {
+        } else if (hitTarget.kind === 'police_car' || hitTarget.kind === 'police_heli') {
           if (this._wantedRef && this._wantedRef.stars < 2) {
             this._wantedRef.setWantedLevel(2);
+          }
+          if (hitTarget.kind === 'police_heli') {
+            hitTarget.obj.hp = (hitTarget.obj.hp ?? 240) - def.damage;
+            if (hitTarget.obj.hp <= 0) {
+              hitTarget.obj.hp = 240;
+              hitTarget.obj.spawnedForStars = false;
+              hitTarget.obj.root.position.y += 18;
+              this.onCreditsChange?.(500);
+            }
           }
         } else if (hitTarget.kind === 'traffic_car') {
           hitTarget.obj.speed = Math.min(26, hitTarget.obj.speed + 8);
@@ -1158,24 +1207,69 @@ export class CombatSystem {
     this._refreshHUD();
   }
 
-  spawnHostileGunman(pos, { kind = 'gang', hp = 90 } = {}) {
-    const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
-      color: kind === 'swat' ? '#1c2432' : '#7a252d',
-      roughness: 0.72,
+  _resolveHostileDonorRig() {
+    const crowdRigs = (this._crowdRef?.baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
+    if (crowdRigs.length > 0) {
+      return crowdRigs.find((r) => !/female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`)) || crowdRigs[0];
+    }
+    return getCachedCrowdDonorRig();
+  }
+
+  spawnHostileGunman(pos, { kind = 'swat', hp = 110 } = {}) {
+    const donor = this._resolveHostileDonorRig();
+    if (!donor) return null; // Never fall back to blocky primitives
+
+    const palette = kind === 'swat'
+      ? {
+          skin: '#c48660',
+          jacket: '#141a26',
+          shirt: '#1c2434',
+          pants: '#111620',
+          shoe: '#0e1016',
+          hair: '#141110',
+          cap: '#111620',
+          stubbleAmount: 0.6,
+        }
+      : {
+          skin: '#b87652',
+          jacket: '#7a252d',
+          shirt: '#1e1e24',
+          pants: '#1a1e28',
+          shoe: '#14161c',
+          hair: '#16110f',
+          cap: '#54181e',
+          stubbleAmount: 0.5,
+        };
+
+    const clone = cloneCharacterRig(donor, {
+      allowProtagonistClone: false,
+      attachAccessories: true,
+      customPalette: palette,
     });
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.75, 4, 8), mat);
-    torso.position.y = 0.9;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), new THREE.MeshStandardMaterial({ color: '#c48866' }));
-    head.position.y = 1.52;
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.35), new THREE.MeshStandardMaterial({ color: '#14161a' }));
-    gun.position.set(0.22, 1.18, 0.25);
-    group.add(torso, head, gun);
-    group.position.copy(pos);
-    this.scene.add(group);
+    clone.pivot.position.copy(pos);
+    clone.pivot.name = kind === 'swat' ? 'VCPDSwatOfficer' : 'HostileEnforcer';
+    this.scene.add(clone.pivot);
+
+    // Attach 3D tactical rifle prop to right hand
+    const scaleInv = 1 / Math.max(0.01, clone.pivot.children[0]?.scale?.y || 1);
+    const gun = new THREE.Group();
+    const gunMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.35, metalness: 0.8 });
+    const rec = new THREE.Mesh(new THREE.BoxGeometry(0.045 * scaleInv, 0.08 * scaleInv, 0.36 * scaleInv), gunMat);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.012 * scaleInv, 0.012 * scaleInv, 0.32 * scaleInv, 6), gunMat);
+    bar.rotation.x = Math.PI * 0.5;
+    bar.position.set(0, 0.015 * scaleInv, 0.3 * scaleInv);
+    gun.add(rec, bar);
+    gun.position.set(0, 0.04 * scaleInv, 0.08 * scaleInv);
+    const hand = clone.boneMap?.rightHand || clone.boneMap?.rightLowerArm;
+    if (hand) hand.add(gun);
+
+    const animator = new CharacterAnimator(clone.pivot, clone.clips);
+    animator.play('idle', { fadeDuration: 0, timeScale: 1 });
 
     const h = {
-      pivot: group,
+      clone,
+      animator,
+      pivot: clone.pivot,
       kind,
       hp,
       dead: false,
@@ -1191,9 +1285,10 @@ export class CombatSystem {
     if (wantedStars >= 3 && this._hostiles.length < Math.min(4, wantedStars - 1)) {
       const angle = Math.random() * Math.PI * 2;
       const spawnDist = 26 + Math.random() * 12;
-      const sx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * spawnDist, WORLD.bounds.minX + 4, WORLD.bounds.maxX - 8);
+      const sx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * spawnDist, WORLD.bounds.minX + 4, Math.min(WORLD.bounds.maxX - 8, 56));
       const sz = THREE.MathUtils.clamp(playerPos.z + Math.sin(angle) * spawnDist, WORLD.bounds.minZ + 4, WORLD.bounds.maxZ - 4);
-      this.spawnHostileGunman(new THREE.Vector3(sx, 0, sz), { kind: 'swat', hp: 110 });
+      const sy = this._districtsRef?.sampleGroundHeight?.(sx, sz) ?? 0;
+      this.spawnHostileGunman(new THREE.Vector3(sx, sy, sz), { kind: 'swat', hp: 110 });
     }
 
     for (let i = this._hostiles.length - 1; i >= 0; i--) {
@@ -1201,6 +1296,8 @@ export class CombatSystem {
       if (h.dead) {
         h.fireTimer -= dt;
         if (h.fireTimer < -6) {
+          h.animator?.dispose?.();
+          h.clone?.dispose?.();
           this.scene.remove(h.pivot);
           this._hostiles.splice(i, 1);
         }
@@ -1208,6 +1305,8 @@ export class CombatSystem {
       }
 
       if (wantedStars === 0 && h.kind === 'swat') {
+        h.animator?.dispose?.();
+        h.clone?.dispose?.();
         this.scene.remove(h.pivot);
         this._hostiles.splice(i, 1);
         continue;
@@ -1217,6 +1316,8 @@ export class CombatSystem {
       toP.y = 0;
       const dist = toP.length();
       if (dist > 85) {
+        h.animator?.dispose?.();
+        h.clone?.dispose?.();
         this.scene.remove(h.pivot);
         this._hostiles.splice(i, 1);
         continue;
@@ -1225,13 +1326,24 @@ export class CombatSystem {
       const yaw = Math.atan2(toP.x, toP.z);
       h.pivot.rotation.y = yaw;
 
+      let moving = false;
       if (dist > 14) {
         toP.divideScalar(dist);
         h.pivot.position.addScaledVector(toP, 3.2 * dt);
+        moving = true;
       } else if (dist > 5) {
         const right = new THREE.Vector3(toP.z, 0, -toP.x).normalize();
         h.pivot.position.addScaledVector(right, h.strafeDir * 1.6 * dt);
+        moving = true;
       }
+
+      const gy = this._districtsRef?.sampleGroundHeight?.(h.pivot.position.x, h.pivot.position.z);
+      if (Number.isFinite(gy)) {
+        h.pivot.position.y = THREE.MathUtils.lerp(h.pivot.position.y, gy, Math.min(1, dt * 12));
+      }
+
+      h.animator?.play(moving ? 'walk' : 'idle', { fadeDuration: 0.2, timeScale: moving ? 1.15 : 1.0 });
+      h.animator?.update(dt);
 
       h.fireTimer -= dt;
       if (h.fireTimer <= 0 && dist < 48) {
@@ -1374,10 +1486,15 @@ export class CombatSystem {
   }
 
   update(dt, elapsedOrOpts = 0, maybeOpts = {}) {
+    // Deduplicate if both main.js and PlayerController invoke combat.update within the same frame
+    const nowStamp = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowStamp - this._lastUpdateStamp < 2.0) return;
+    this._lastUpdateStamp = nowStamp;
+
     const opts = (typeof elapsedOrOpts === 'object' && elapsedOrOpts !== null) ? elapsedOrOpts : maybeOpts;
     const character = opts.character || this._playerRef?.getActive?.() || null;
-    const driving = Boolean(opts.driving);
-    const sprinting = Boolean(opts.sprinting);
+    const driving = Boolean(opts.driving ?? character?.inVehicle);
+    const sprinting = Boolean(opts.sprinting ?? character?.isSprinting);
     const menuLocked = Boolean(opts.menuLocked) || this._isUiBlockingCombat();
 
     this._updateEffects(dt);
@@ -1492,7 +1609,11 @@ export class CombatSystem {
     }
     for (const s of this._shells) this.scene.remove(s.mesh);
     for (const p of this._particles) this.scene.remove(p.mesh);
-    for (const h of this._hostiles) this.scene.remove(h.pivot);
+    for (const h of this._hostiles) {
+      h.animator?.dispose?.();
+      h.clone?.dispose?.();
+      this.scene.remove(h.pivot);
+    }
     this._shellGeo.dispose();
     this._shellMat.dispose();
     this._sparkGeo.dispose();

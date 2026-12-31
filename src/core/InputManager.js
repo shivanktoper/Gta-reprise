@@ -44,6 +44,15 @@ export class InputManager {
     this.justPressed.delete(code);
   }
 
+  _isUiElement(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(
+      target.closest(
+        'button, a, input, select, textarea, #emote-wheel-overlay, #vice-phone-shell, #ownership-modal-overlay, #mission-menu-overlay, #cinematic-choice-overlay, [data-mission-modal]'
+      )
+    );
+  }
+
   _bindEvents() {
     this._onKeyDown = (e) => {
       if (this._isTextFocused()) return;
@@ -77,8 +86,13 @@ export class InputManager {
     };
 
     this._onMouseDown = (e) => {
+      if (!this._enabled || this._isTextFocused()) return;
       if (e.button !== 0 && e.button !== 2) return;
-      if (e.target !== this.domElement) return;
+      const lockedToCanvas = document.pointerLockElement === this.domElement;
+      if (!lockedToCanvas) {
+        if (this._isUiElement(e.target)) return;
+        if (e.target !== this.domElement && e.target !== document.body) return;
+      }
       const mCode = e.button === 0 ? 'Mouse0' : 'Mouse2';
       this.keys.add(mCode);
       this.justPressed.add(mCode);

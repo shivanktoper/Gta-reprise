@@ -1,9 +1,7 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
-import { InteriorBuilder } from './InteriorBuilder.js';
-import { RegionManager } from './RegionManager.js';
-import { OceanSwimmingSystem } from './OceanSwimmingSystem.js';
 import {
   loadPbrTextureSet,
   createFacadeWindowTextures,
@@ -11,19 +9,19 @@ import {
 } from './ProceduralTextures.js';
 
 /**
- * Expands the Ocean Drive beachfront slice into a connected 2,400m x 2,400m 5-Region Open World:
- * 1. Vice Beachfront & Ocean Drive
- * 2. Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage, Bank, Helipads, Causeway)
- * 3. Starlight Luxury Residence Hills (Winding roads, retaining walls, infinity-pool mansions, Safehouse Mansion)
- * 4. Mount Leonida Pine & Canyon Range (Heightfield peaks, canyon river, wooden suspension bridge, overlook tower, pine forests)
- * 5. Redrock Mojave Desert & Route 66 Outpost (Sandstone arches, saguaros, Route 66 gas/diner, abandoned desert airstrip)
- * + Vice Harbor & Yacht Marina + Biscayne Bay northern horizon
+ * Expands the Ocean Drive beachfront slice into the connected 2,400m x 2,400m Urban Core:
+ * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage, Helipads, Causeway connectors)
+ * - Vice Harbor & Yacht Marina (Promenade, 4 Piers with swim-out ladders, floating yachts)
+ * - Biscayne Bay northern horizon with Beer-Lambert water
+ * - East Ocean seabed physics slab (x > 70, z < 280)
+ * - Single-instance architecture: does NOT instantiate RegionManager or InteriorBuilder
  */
 export class DistrictExpander {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
+    this.regionManager = regionManager || (typeof window !== 'undefined' ? window.__regionManager : null);
 
     this.group = new THREE.Group();
     this.group.name = 'DistrictExpander2400m';
@@ -54,14 +52,9 @@ export class DistrictExpander {
     ];
 
     this.oceanSystem =
+      oceanSystem ||
       (typeof window !== 'undefined' && window.__oceanSystem) ||
-      new OceanSwimmingSystem(this.scene);
-
-    this.bankInterior = new InteriorBuilder(this.scene, this.physicsWorld, {
-      maxAnisotropy: this.maxAnisotropy,
-      obstacles: this.obstacles,
-      boxObstacles: this.boxObstacles,
-    });
+      null;
 
     this._convertInfinitePlaneToUrbanSlab();
 
@@ -72,24 +65,19 @@ export class DistrictExpander {
     this._buildViceHarborMarina();
     this._buildNorthernBayHorizon();
 
-    this.bankInterior.buildNationalBank();
-    this.cameraOccluders.push(...this.bankInterior.cameraOccluders);
-
-    this.regionManager = new RegionManager(this.scene, this.physicsWorld, {
-      maxAnisotropy: this.maxAnisotropy,
-    });
-    this.cameraOccluders.push(...this.regionManager.cameraOccluders);
-    this.obstacles.push(...this.regionManager.obstacles);
-    this.boxObstacles.push(...this.regionManager.boxObstacles);
-
-    // Register unified world ground sampler for WeatherTimeSystem rain splashes & OceanSwimmingSystem
     const boundSampler = this.sampleGroundHeight.bind(this);
-    this.oceanSystem.setGroundSampler(boundSampler);
+    if (this.oceanSystem?.setGroundSampler) {
+      this.oceanSystem.setGroundSampler(boundSampler);
+    }
     if (typeof window !== 'undefined') {
       window.__worldGroundSampler = boundSampler;
       window.__districtExpander = this;
       window.__weatherTime?.setGroundSampler?.(boundSampler);
     }
+  }
+
+  setRegionManager(regionManager) {
+    this.regionManager = regionManager;
   }
 
   _addPhysicsBody(body) {
@@ -107,13 +95,17 @@ export class DistrictExpander {
       }
     }
     if (replacedPlane) {
-      // Urban core slab: X [-300..70], Z [-280..280]
       const urbanSlab = new CANNON.Body({ mass: 0 });
       urbanSlab.addShape(new CANNON.Box(new CANNON.Vec3(185, 1.0, 280)));
       urbanSlab.position.set(-115, -1.0, 0);
       this._addPhysicsBody(urbanSlab);
+    }
 
-      // East Ocean seabed slab covering full X [70..1200], Z [-1200..280] (top surface at y = -3.5)
+    // Ensure East Ocean seabed physics slab covering X [70..1200], Z [-1200..280] (top surface at y = -3.5)
+    const hasEastOcean = this.physicsWorld.bodies.some(
+      (b) => b.mass === 0 && Math.abs(b.position.x - 635) < 10 && Math.abs(b.position.z + 460) < 10
+    );
+    if (!hasEastOcean) {
       const eastOceanSlab = new CANNON.Body({ mass: 0 });
       eastOceanSlab.addShape(new CANNON.Box(new CANNON.Vec3(565, 1.0, 740)));
       eastOceanSlab.position.set(635, -4.5, -460);
@@ -379,10 +371,10 @@ export class DistrictExpander {
       this.group.add(mesh);
     };
 
-    // Downtown avenues cleanly spanning Z [-270..270] so RegionManager spines connect seamlessly at ±270
+    // Downtown avenues strictly spanning Z [-270..270] so RegionManager spines connect seamlessly at ±270 without z-fighting
     addAvenue(-145, 0, 18, 540, 0);
     addAvenue(-230, 0, 16, 500, 0);
-    addAvenue(-95, -140, 16, 290, Math.PI / 2);
+    addAvenue(-95, -140, 16, 286, Math.PI / 2);
     addAvenue(-115, 140, 16, 250, Math.PI / 2);
 
     const harborPad = new THREE.Mesh(new THREE.PlaneGeometry(34, 24), padMat);
@@ -417,7 +409,7 @@ export class DistrictExpander {
       polygonOffsetUnits: 4,
     });
 
-    // Strictly bounded to X [-300..-38], Z [-280..280] so there is zero overlap with outer RegionManager terrains
+    // Strictly bounded to X [-300..-38], Z [-280..280]
     const downtownGround = new THREE.Mesh(new THREE.PlaneGeometry(262, 560), outerLotMat);
     downtownGround.rotation.x = -Math.PI / 2;
     downtownGround.position.set(-169, -0.008, 0);
@@ -452,6 +444,7 @@ export class DistrictExpander {
     const postGeo = new THREE.CylinderGeometry(0.06, 0.1, 5.4, 8);
     const globeGeo = new THREE.SphereGeometry(0.24, 10, 8);
 
+    // Plaza lamps shifted clear of Bank (-182, -30) and Ammu-Nation (-182, +30) doors
     const lampCoords = [
       { x: -135, z: -72 },
       { x: -135, z: -24 },
@@ -460,8 +453,8 @@ export class DistrictExpander {
       { x: -155, z: -72 },
       { x: -155, z: 24 },
       { x: -155, z: 72 },
-      { x: -182, z: -30 },
-      { x: -182, z: 30 },
+      { x: -198, z: -22 },
+      { x: -166, z: 22 },
       { x: -206, z: -24 },
       { x: -206, z: 24 },
       { x: -222, z: -54 },
@@ -667,7 +660,6 @@ export class DistrictExpander {
       plinth.receiveShadow = true;
       grp.add(plinth);
 
-      // Recessed lobby glass behind outer travertine columns & 3D mullions
       const lobbyGlass = new THREE.Mesh(
         new THREE.BoxGeometry(tw.d - 1.5, 8.25, tw.w - 1.5),
         lobbyGlassMat
@@ -736,7 +728,8 @@ export class DistrictExpander {
   }
 
   /**
-   * 4-level Downtown Parking Garage with continuous sloped driveable ramps (Level 0 -> 1 -> 2 -> 3 Roof).
+   * 4-level Downtown Parking Garage with right-side up sloped driveable ramps (0->1->2->3 Roof)
+   * and Cannon-es parapet guard wall colliders on all elevated decks.
    */
   _buildHollowParkingGarage() {
     const gx = -112;
@@ -758,7 +751,6 @@ export class DistrictExpander {
     });
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#f5b832' });
 
-    // Ground slab (full 26x24)
     const groundSlab = new THREE.Mesh(new THREE.BoxGeometry(26, 0.44, 24), slabMat);
     groundSlab.position.y = 0.22;
     groundSlab.receiveShadow = true;
@@ -775,7 +767,7 @@ export class DistrictExpander {
     groundBody.position.set(gx, 0.22, gz);
     this._addPhysicsBody(groundBody);
 
-    // Upper levels 1, 2, 3: Main West Deck (local x in [-13..4.4], width 17.4) + East Ramp Landing Bays
+    // Upper levels 1, 2, 3 + solid parapet physics colliders
     for (let lvl = 1; lvl < 4; lvl++) {
       const y = lvl * 3.8;
 
@@ -796,7 +788,6 @@ export class DistrictExpander {
       mainBody.position.set(gx - 4.3, y + 0.22, gz);
       this._addPhysicsBody(mainBody);
 
-      // North & South landing slabs in East Ramp Bay (x in [4.4..13], z in [-12..-7.5] and [7.5..12])
       for (const lz of [-9.75, 9.75]) {
         const landing = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.44, 4.5), slabMat);
         landing.position.set(8.7, y + 0.22, lz);
@@ -816,29 +807,25 @@ export class DistrictExpander {
         this._addPhysicsBody(lBody);
       }
 
-      // Parapet guard walls on upper decks
-      const northWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
-      northWall.position.set(0, y + 0.96, -11.8);
-      garage.add(northWall);
+      const addParapet = (lx, lz, w, d) => {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 1.05, d), slabMat);
+        wall.position.set(lx, y + 0.96, lz);
+        wall.castShadow = true;
+        garage.add(wall);
 
-      const southWall = new THREE.Mesh(new THREE.BoxGeometry(26, 1.05, 0.4), slabMat);
-      southWall.position.set(0, y + 0.96, 11.8);
-      garage.add(southWall);
+        const pBody = new CANNON.Body({ mass: 0 });
+        pBody.addShape(new CANNON.Box(new CANNON.Vec3(w * 0.5, 0.525, d * 0.5)));
+        pBody.position.set(gx + lx, y + 0.96, gz + lz);
+        this._addPhysicsBody(pBody);
+      };
 
-      const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.05, 24), slabMat);
-      westWall.position.set(-12.8, y + 0.96, 0);
-      garage.add(westWall);
-
-      const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.05, 24), slabMat);
-      eastWall.position.set(12.8, y + 0.96, 0);
-      garage.add(eastWall);
+      addParapet(0, -11.8, 26, 0.4);
+      addParapet(0, 11.8, 26, 0.4);
+      addParapet(-12.8, 0, 0.4, 24);
+      addParapet(12.8, 0, 0.4, 24);
     }
 
-    // 3 Sloped Concrete Drive Ramps connecting Level 0 -> 1 -> 2 -> 3
-    // Alternating lanes in East Bay:
-    // Ramp 0->1: x = +6.55, z: +7.5 -> -7.5 (climbs north)
-    // Ramp 1->2: x = +10.85, z: -7.5 -> +7.5 (climbs south)
-    // Ramp 2->3: x = +6.55, z: +7.5 -> -7.5 (climbs north)
+    // 3 Right-Side-Up Sloped Concrete Drive Ramps connecting Level 0 -> 1 -> 2 -> 3
     this._garageRamps = [
       { lx: 6.55, halfW: 2.1, zStart: 7.5, zEnd: -7.5, yStart: 0.44, yEnd: 4.24 },
       { lx: 10.85, halfW: 2.1, zStart: -7.5, zEnd: 7.5, yStart: 4.24, yEnd: 8.04 },
@@ -850,33 +837,52 @@ export class DistrictExpander {
       const dy = r.yEnd - r.yStart;
       const run = Math.abs(dz);
       const hyp = Math.hypot(run, dy);
-      const pitch = Math.atan2(dy, dz); // rotation around X axis
+      // Right-handed X rotation: +alpha raises -Z end (dz < 0); -alpha raises +Z end (dz > 0)
+      const alpha = Math.atan2(dy, run);
+      const pitch = dz < 0 ? alpha : -alpha;
 
       const midZ = (r.zStart + r.zEnd) * 0.5;
-      const midY = (r.yStart + r.yEnd) * 0.5 - 0.18;
+      const midY = (r.yStart + r.yEnd) * 0.5;
 
+      const rampGroup = new THREE.Group();
+      rampGroup.position.set(r.lx, midY, midZ);
+      rampGroup.rotation.x = pitch;
+
+      // Solid slab with top face strictly at local y = 0 (right-side up)
       const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(r.halfW * 2, 0.36, hyp), slabMat);
-      rampMesh.position.set(r.lx, midY, midZ);
-      rampMesh.rotation.x = -pitch;
+      rampMesh.position.set(0, -0.18, 0);
       rampMesh.castShadow = true;
       rampMesh.receiveShadow = true;
-      garage.add(rampMesh);
+      rampGroup.add(rampMesh);
 
-      const rampPad = new THREE.Mesh(new THREE.PlaneGeometry(r.halfW * 1.85, hyp), deckAsphaltMat);
-      rampPad.position.set(r.lx, midY + 0.19, midZ);
-      rampPad.rotation.x = -Math.PI / 2 - pitch;
+      // Asphalt surface box (double-thick 0.025m box so never culled or upside down)
+      const rampPad = new THREE.Mesh(new THREE.BoxGeometry(r.halfW * 1.86, 0.025, hyp), deckAsphaltMat);
+      rampPad.position.set(0, 0.005, 0);
       rampPad.receiveShadow = true;
-      garage.add(rampPad);
+      rampGroup.add(rampPad);
 
-      const arrowStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.18, hyp * 0.72), stripeMat);
-      arrowStrip.position.set(r.lx, midY + 0.2, midZ);
-      arrowStrip.rotation.x = -Math.PI / 2 - pitch;
-      garage.add(arrowStrip);
+      const arrowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, hyp * 0.72), stripeMat);
+      arrowStrip.position.set(0, 0.01, 0);
+      rampGroup.add(arrowStrip);
 
+      // Side curb guards along the ramp edges
+      for (const sideX of [-r.halfW + 0.1, r.halfW - 0.1]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.32, hyp), slabMat);
+        curb.position.set(sideX, 0.16, 0);
+        rampGroup.add(curb);
+      }
+
+      garage.add(rampGroup);
+
+      // Exact aligned Cannon-es ramp box (local (0, -0.18, 0) rotated around X by pitch)
       const rampBody = new CANNON.Body({ mass: 0 });
       rampBody.addShape(new CANNON.Box(new CANNON.Vec3(r.halfW, 0.18, hyp * 0.5)));
-      rampBody.position.set(gx + r.lx, midY, gz + midZ);
-      rampBody.quaternion.setFromEuler(-pitch, 0, 0);
+      rampBody.position.set(
+        gx + r.lx,
+        midY - 0.18 * Math.cos(pitch),
+        gz + midZ + 0.18 * Math.sin(pitch)
+      );
+      rampBody.quaternion.setFromEuler(pitch, 0, 0);
       this._addPhysicsBody(rampBody);
     }
 
@@ -1037,39 +1043,51 @@ export class DistrictExpander {
         }
       }
 
+      // Leave a 4m boarding ladder opening on south side (side = +2.86, x in [103..107]) for ocean swim-out
       for (const side of [-2.86, 2.86]) {
-        const railStartX = 56.25;
-        const railEndX = 141.75;
-        const railLen = railEndX - railStartX;
-        const railMidX = (railStartX + railEndX) * 0.5;
+        const segRanges = side > 0
+          ? [[56.25, 103.0], [107.0, 141.75]]
+          : [[56.25, 141.75]];
 
-        const topRail = new THREE.Mesh(new THREE.BoxGeometry(railLen, 0.08, 0.1), timberRailMat);
-        topRail.position.set(railMidX, 0.42 + 1.0, pz + side);
-        topRail.castShadow = true;
-        this.group.add(topRail);
+        for (const [railStartX, railEndX] of segRanges) {
+          const railLen = railEndX - railStartX;
+          const railMidX = (railStartX + railEndX) * 0.5;
 
-        const midRail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, railLen, 6), railCableMat);
-        midRail.rotation.z = Math.PI / 2;
-        midRail.position.set(railMidX, 0.42 + 0.56, pz + side);
-        this.group.add(midRail);
+          const topRail = new THREE.Mesh(new THREE.BoxGeometry(railLen, 0.08, 0.1), timberRailMat);
+          topRail.position.set(railMidX, 0.42 + 1.0, pz + side);
+          topRail.castShadow = true;
+          this.group.add(topRail);
 
-        const lowRail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, railLen, 6), railCableMat);
-        lowRail.rotation.z = Math.PI / 2;
-        lowRail.position.set(railMidX, 0.42 + 0.28, pz + side);
-        this.group.add(lowRail);
+          const midRail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, railLen, 6), railCableMat);
+          midRail.rotation.z = Math.PI / 2;
+          midRail.position.set(railMidX, 0.42 + 0.56, pz + side);
+          this.group.add(midRail);
 
-        for (let sx = 56.5; sx <= 141; sx += 5) {
-          dummy.position.set(sx, 0.42 + 0.51, pz + side);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          stanchionMatrices.push(dummy.matrix.clone());
+          const lowRail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, railLen, 6), railCableMat);
+          lowRail.rotation.z = Math.PI / 2;
+          lowRail.position.set(railMidX, 0.42 + 0.28, pz + side);
+          this.group.add(lowRail);
+
+          for (let sx = railStartX + 0.25; sx <= railEndX - 0.25; sx += 5) {
+            dummy.position.set(sx, 0.42 + 0.51, pz + side);
+            dummy.rotation.set(0, 0, 0);
+            dummy.updateMatrix();
+            stanchionMatrices.push(dummy.matrix.clone());
+          }
+
+          const railCollider = new CANNON.Body({ mass: 0 });
+          railCollider.addShape(new CANNON.Box(new CANNON.Vec3(railLen * 0.5, 0.65, 0.14)));
+          railCollider.position.set(railMidX, 0.42 + 0.55, pz + side);
+          this._addPhysicsBody(railCollider);
+          this._registerBoxCollider(railMidX, pz + side, railLen * 0.5, 0.22);
         }
+      }
 
-        const railCollider = new CANNON.Body({ mass: 0 });
-        railCollider.addShape(new CANNON.Box(new CANNON.Vec3(railLen * 0.5, 0.65, 0.14)));
-        railCollider.position.set(railMidX, 0.42 + 0.55, pz + side);
-        this._addPhysicsBody(railCollider);
-        this._registerBoxCollider(railMidX, pz + side, railLen * 0.5, 0.22);
+      // Swim-out wooden step ladder at x = 105 on south pier edge
+      for (let step = 0; step < 3; step++) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.08, 0.26), timberRailMat);
+        rung.position.set(105, -0.35 + step * 0.34, pz + 3.05);
+        this.group.add(rung);
       }
 
       const endTop = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 5.72), timberRailMat);
@@ -1331,8 +1349,10 @@ export class DistrictExpander {
   }
 
   _buildNorthernBayHorizon() {
-    // Strictly east of urban north apron (X: [60..1200], Z: [-1200..-280]) with Gerstner + Beer-Lambert water
-    const bayMat = this.oceanSystem.createWaterMaterial({ isRiver: false });
+    const bayMat = this.oceanSystem?.createWaterMaterial
+      ? this.oceanSystem.createWaterMaterial({ isRiver: false })
+      : new THREE.MeshPhysicalMaterial({ color: '#0c5e8a', roughness: 0.14, metalness: 0.12, transparent: true, opacity: 0.94 });
+
     const bayGeo = new THREE.PlaneGeometry(1140, 920, 48, 48);
     bayGeo.rotateX(-Math.PI / 2);
     const northBay = new THREE.Mesh(bayGeo, bayMat);
@@ -1427,9 +1447,31 @@ export class DistrictExpander {
       return bestY;
     }
 
-    if (x >= -222 && x <= -159 && z >= -24 && z <= 24) {
+    // Downtown Plaza + Bank + Ammu-Nation floor slabs
+    if (
+      (x >= -205 && x <= -159 && z >= -24 && z <= 24) ||
+      (x >= -194 && x <= -170 && z >= -50 && z <= -24) ||
+      (x >= -194 && x <= -170 && z >= 24 && z <= 52)
+    ) {
       return 0.16;
     }
+
+    // Sunburst Laundromat & Starlight Safehouse interior slabs
+    if (
+      (x >= -96 && x <= -75 && z >= 22 && z <= 46) ||
+      (x >= -97 && x <= -75 && z >= -49 && z <= -23)
+    ) {
+      return 0.08;
+    }
+
+    // Vice Ocean Diner & Club Vice boardwalk slabs
+    if (
+      (x >= 22 && x <= 43 && z >= 24 && z <= 48) ||
+      (x >= 22 && x <= 43 && z >= -52 && z <= -28)
+    ) {
+      return WORLD.curbHeight;
+    }
+
     if (z >= -125 && z <= 125 && x >= -40 && x <= 140) {
       if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
       if (x > WORLD.boardwalkOuterX) {
@@ -1441,11 +1483,27 @@ export class DistrictExpander {
       if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
       return 0.0;
     }
-    return this.regionManager.sampleGroundHeight(x, z);
+
+    // South boardwalk extension
+    if (z > 125 && z <= 320 && x >= WORLD.boardwalkOuterX - 6.5 && x <= WORLD.boardwalkOuterX) {
+      return 0.34;
+    }
+
+    const rm = this.regionManager || (typeof window !== 'undefined' ? window.__regionManager : null);
+    if (rm?.sampleGroundHeight) {
+      return rm.sampleGroundHeight(x, z);
+    }
+    return 0.0;
   }
 
   getDistrictAt(x, z) {
-    return this.regionManager.getRegionAt(x, z);
+    const rm = this.regionManager || (typeof window !== 'undefined' ? window.__regionManager : null);
+    if (rm?.getRegionAt) {
+      return rm.getRegionAt(x, z);
+    }
+    if (x >= 12 && z <= -130) return 'VICE HARBOR';
+    if (x <= -42) return 'DOWNTOWN VICE';
+    return 'OCEAN DRIVE';
   }
 
   getTrafficLoops() {
@@ -1466,16 +1524,13 @@ export class DistrictExpander {
         { x: -140, z: -475 },
         { x: -815, z: -475 },
         { x: -815, z: 635 },
-        { x: 555, z: 635 },
-        { x: 555, z: 325 },
-        { x: 0, z: 325 },
-        { x: 0, z: 144 },
+        { x: -140, z: 635 },
         { x: -140, z: 144 },
       ],
     ];
   }
 
-  update(dt, elapsed, context = null) {
+  update(dt, elapsed) {
     for (const y of this.yachts) {
       y.mesh.position.y = y.baseY + Math.sin(elapsed * 1.15 + y.phase) * 0.11;
       y.mesh.rotation.z = Math.sin(elapsed * 0.9 + y.phase) * 0.014;
@@ -1485,21 +1540,17 @@ export class DistrictExpander {
       this.fountainRing.rotation.z = elapsed * 0.8;
     }
     this.oceanSystem?.update(dt, elapsed);
-    this.bankInterior.update(dt, elapsed, context || {});
-    this.regionManager.update(dt, elapsed);
   }
 
   dispose() {
     for (const body of this._physicsBodies) {
-      this.physicsWorld?.removeBody(body);
+      this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
     for (const d of this._disposables) {
       d.dispose?.();
     }
     this._disposables.length = 0;
-    this.bankInterior?.dispose();
-    this.regionManager?.dispose();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

@@ -15,14 +15,17 @@ const ROADBLOCK_SITES = [
   { x: -85, z: 0, yaw: Math.PI / 2 },
 ];
 
+const WORLD_CRUISER_LIMIT = 1200;
+
 /**
  * 1-5 Star Wanted & VCPD Pursuit System:
  * - G key cycles wanted stars (1..5 -> 0)
- * - 1★–2★: VCPD Patrol Cruisers pursue across expanded [-1200, 1200] map bounds with
- *          suspension-mounted lightbars (bodyBounceGroup), sirens, & roadblocks
- * - 3★–5★: Spawns visible VCPD Attack Helicopter overhead with building/terrain clearance,
- *          fixed downward volumetric searchlight beam (rotateX(-Math.PI * 0.5)), door-gunner
- *          tracer fire, and reliable EVADING countdown timer
+ * - 1★–2★: VCPD Patrol Cruisers pursue across [-1200, 1200] map bounds with
+ *          suspension-mounted lightbars (bodyBounceGroup), sirens, & colliding roadblocks
+ * - 3★–5★: Spawns visible VCPD Attack Helicopter overhead within 65m with building/terrain
+ *          clearance, 'YXZ' pitch/yaw stability, downward volumetric searchlight beam
+ *          (rotateX(-Math.PI * 0.5)), door-gunner tracer fire damaging player via
+ *          window.__GAME__.damagePlayer(dmg), and reliable EVADING countdown timer.
  */
 export class WantedSystem {
   constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
@@ -42,14 +45,17 @@ export class WantedSystem {
     this.flashPhase = 0;
     this.cruisers = [];
     this.roadblocks = [];
+    this._roadblockColliders = [];
     this.onEvaded = null;
+    this.onPlayerHit = null;
 
     this.sirenLight = new THREE.PointLight('#3b82ff', 0, 26, 1.5);
     this.scene.add(this.sirenLight);
 
-    // Helicopter gunner tracer projectiles
     this._heliTracers = [];
     this._heliFireTimer = 0;
+    this._tmpAimTarget = new THREE.Vector3();
+    this._tmpGoalPos = new THREE.Vector3();
 
     this._sharedGeos = {
       barBase: new THREE.BoxGeometry(1.18, 0.08, 0.24),
@@ -66,7 +72,14 @@ export class WantedSystem {
       swatArmor: new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.45, metalness: 0.6 }),
       heliBody: new THREE.MeshStandardMaterial({ color: '#18202c', roughness: 0.38, metalness: 0.55 }),
       heliStripe: new THREE.MeshStandardMaterial({ color: '#e6ecf2', roughness: 0.4 }),
-      heliGlass: new THREE.MeshPhysicalMaterial({ color: '#0d1a26', roughness: 0.06, metalness: 0.25, clearcoat: 1.0, transparent: true, opacity: 0.72 }),
+      heliGlass: new THREE.MeshPhysicalMaterial({
+        color: '#0d1a26',
+        roughness: 0.06,
+        metalness: 0.25,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.72,
+      }),
       rotorMat: new THREE.MeshStandardMaterial({ color: '#111317', roughness: 0.5, metalness: 0.7 }),
       tracerMat: new THREE.MeshBasicMaterial({ color: '#ffe169' }),
       beamMat: new THREE.MeshBasicMaterial({
@@ -98,7 +111,47 @@ export class WantedSystem {
     return this.carAsset;
   }
 
+  getRoadblockColliders() {
+    return this._roadblockColliders;
+  }
+
+  _syncRoadblockColliders() {
+    if (Array.isArray(this.boxObstacles)) {
+      for (let i = this.boxObstacles.length - 1; i >= 0; i--) {
+        if (this.boxObstacles[i]?.__isRoadblock) {
+          this.boxObstacles.splice(i, 1);
+        }
+      }
+    }
+    this._roadblockColliders = [];
+
+    for (let i = 0; i < this.roadblocks.length; i++) {
+      const rb = this.roadblocks[i];
+      if (!rb?.root) continue;
+      const pos = rb.root.position;
+      const yaw = rb.root.rotation.y || 0;
+      const cos = Math.abs(Math.cos(yaw));
+      const sin = Math.abs(Math.sin(yaw));
+      const halfW = 1.05 * cos + 2.45 * sin;
+      const halfD = 2.45 * cos + 1.05 * sin;
+      const aabb = {
+        minX: pos.x - halfW,
+        maxX: pos.x + halfW,
+        minZ: pos.z - halfD,
+        maxZ: pos.z + halfD,
+        minY: pos.y - 0.5,
+        maxY: pos.y + 2.1,
+        __isRoadblock: true,
+      };
+      this._roadblockColliders.push(aabb);
+      if (Array.isArray(this.boxObstacles)) {
+        this.boxObstacles.push(aabb);
+      }
+    }
+  }
+
   _buildHUD() {
+    if (typeof document === 'undefined') return;
     const dockedRow = document.getElementById('wanted-stars-row');
     if (dockedRow) {
       this.dockedMode = true;
@@ -187,9 +240,10 @@ export class WantedSystem {
       isPolice: true,
     });
 
-    // Attach police lightbar directly to bodyBounceGroup so it rides suspension bounce cleanly
+    const roofY = Math.min(1.62, Math.max(1.25, (built.bounds?.max?.y ?? 1.56) - 0.02));
     const barGroup = new THREE.Group();
-    barGroup.position.set(0, 1.56, -0.05);
+    barGroup.name = 'VCPDLightbar';
+    barGroup.position.set(0, roofY, -0.05);
     const housing = new THREE.Mesh(this._sharedGeos.barBase, this._sharedMats.barHousing);
     const redHalf = new THREE.Mesh(this._sharedGeos.lampHalf, this._sharedMats.redBar);
     redHalf.position.x = -0.32;
@@ -204,13 +258,17 @@ export class WantedSystem {
   _createPoliceHelicopter() {
     const root = new THREE.Group();
     root.name = 'VCPDAttackHelicopter';
+    root.rotation.order = 'YXZ';
 
     const fuselage = new THREE.Mesh(new THREE.CapsuleGeometry(0.95, 3.4, 6, 12), this._sharedMats.heliBody);
     fuselage.rotation.x = Math.PI * 0.5;
     fuselage.scale.set(1.0, 1.0, 1.15);
     fuselage.castShadow = true;
 
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.92, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), this._sharedMats.heliGlass);
+    const canopy = new THREE.Mesh(
+      new THREE.SphereGeometry(0.92, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      this._sharedMats.heliGlass
+    );
     canopy.position.set(0, 0.15, 1.25);
     canopy.rotation.x = Math.PI * 0.32;
 
@@ -243,7 +301,6 @@ export class WantedSystem {
     const tBlade2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 1.5), this._sharedMats.rotorMat);
     tailRotor.add(tBlade1, tBlade2);
 
-    // Sweeping volumetric searchlight cone + spotlight pointing downward (-Y)
     const searchPivot = new THREE.Group();
     searchPivot.position.set(0, -0.82, 1.35);
 
@@ -266,6 +323,8 @@ export class WantedSystem {
       beamMesh,
       orbitAngle: 0,
       altitude: 34,
+      hp: 240,
+      patrolTarget: new THREE.Vector3(0, 34, 0),
       spawnedForStars: false,
     };
   }
@@ -274,7 +333,13 @@ export class WantedSystem {
     if (typeof window === 'undefined') return;
     if (!this._audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) this._audioCtx = new Ctx();
+      if (Ctx) {
+        try {
+          this._audioCtx = new Ctx();
+        } catch {
+          return;
+        }
+      }
     }
     const ctx = this._audioCtx;
     if (!ctx) return;
@@ -336,6 +401,25 @@ export class WantedSystem {
     if (x >= -125 && x <= -99 && z >= -116 && z <= -92) return 0.44;
     if (x >= 12 && x <= 56 && z >= -264 && z <= -132) return 0.28;
     return 0.0;
+  }
+
+  _getBuildingClearanceY(x, z, radius = 9.0) {
+    let highest = 0;
+    if (!Array.isArray(this.boxObstacles)) return highest;
+    for (let i = 0; i < this.boxObstacles.length; i++) {
+      const b = this.boxObstacles[i];
+      if (!b || b.__isRoadblock) continue;
+      if (
+        x >= b.minX - radius &&
+        x <= b.maxX + radius &&
+        z >= b.minZ - radius &&
+        z <= b.maxZ + radius
+      ) {
+        const top = Number.isFinite(b.maxY) ? b.maxY : 24;
+        if (top > highest) highest = top;
+      }
+    }
+    return highest;
   }
 
   registerGunfire(pos) {
@@ -400,17 +484,20 @@ export class WantedSystem {
         this.group.add(block.root);
         this.roadblocks.push(block);
       }
+      this._syncRoadblockColliders();
     }
 
-    // 3★–5★ VCPD Attack Helicopter visibility & spawn reset
-    this.heli.root.visible = clamped >= 3;
-    if (clamped >= 3 && prevStars < 3) {
-      this.heli.spawnedForStars = false; // Snap near player on first update frame
+    if (this.heli?.root) {
+      this.heli.root.visible = clamped >= 3;
+      if (clamped >= 3 && prevStars < 3) {
+        this.heli.hp = 240;
+        this.heli.spawnedForStars = false;
+      }
     }
 
     if (clamped === 0) {
       this.sirenLight.intensity = 0;
-      this.heli.spawnedForStars = false;
+      if (this.heli) this.heli.spawnedForStars = false;
       this._updatePursuitAudio(999);
     }
     this._refreshHUD();
@@ -423,7 +510,8 @@ export class WantedSystem {
   }
 
   _refreshHUD() {
-    if (this.dockedMode) {
+    if (!this.statusLabel) return;
+    if (this.dockedMode && this.row) {
       this.row.classList.toggle('hidden', this.stars === 0);
     }
 
@@ -458,12 +546,12 @@ export class WantedSystem {
   }
 
   _isBlockedPoint(x, z, pad = 1.75) {
-    // Keep cruisers out of ocean water east of beach while expanding map bounds to [-1200, 1200]
-    if (z > -130 && x > 48.0) return true;
-    if (x < -1200 || x > 1200 || z < -1200 || z > 1200) return true;
+    if (z > -130 && x > 56.0) return true;
+    if (x < -WORLD_CRUISER_LIMIT || x > WORLD_CRUISER_LIMIT || z < -WORLD_CRUISER_LIMIT || z > WORLD_CRUISER_LIMIT) return true;
 
     for (let i = 0; i < this.boxObstacles.length; i++) {
       const b = this.boxObstacles[i];
+      if (!b) continue;
       if (
         x > b.minX - pad &&
         x < b.maxX + pad &&
@@ -476,6 +564,7 @@ export class WantedSystem {
 
     for (let i = 0; i < this.obstacles.length; i++) {
       const o = this.obstacles[i];
+      if (!o) continue;
       const r = (o.radius || 0.8) + pad;
       const dx = x - o.x;
       const dz = z - o.z;
@@ -497,15 +586,17 @@ export class WantedSystem {
   }
 
   _resolveCruiserCollisions(pos) {
+    if (!pos) return;
     let nx = pos.x;
     let nz = pos.z;
 
-    if (nz > -130 && nx > 47.5) nx = 47.5;
+    if (nz > -130 && nx > 55.5) nx = 55.5;
 
     const pad = 1.6;
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this.boxObstacles.length; i++) {
         const b = this.boxObstacles[i];
+        if (!b) continue;
         const minX = b.minX - pad;
         const maxX = b.maxX + pad;
         const minZ = b.minZ - pad;
@@ -525,6 +616,7 @@ export class WantedSystem {
 
       for (let i = 0; i < this.obstacles.length; i++) {
         const o = this.obstacles[i];
+        if (!o) continue;
         const minR = (o.radius || 0.7) + 1.25;
         const dx = nx - o.x;
         const dz = nz - o.z;
@@ -538,14 +630,16 @@ export class WantedSystem {
       }
     }
 
-    pos.x = THREE.MathUtils.clamp(nx, -1200, 1200);
-    pos.z = THREE.MathUtils.clamp(nz, -1200, 1200);
+    pos.x = THREE.MathUtils.clamp(nx, -WORLD_CRUISER_LIMIT, WORLD_CRUISER_LIMIT);
+    pos.z = THREE.MathUtils.clamp(nz, -WORLD_CRUISER_LIMIT, WORLD_CRUISER_LIMIT);
   }
 
   _fireHeliGunner(heliPos, playerPos) {
-    const spreadX = (Math.random() - 0.5) * 3.5;
-    const spreadZ = (Math.random() - 0.5) * 3.5;
-    const target = new THREE.Vector3(playerPos.x + spreadX, playerPos.y + 0.5, playerPos.z + spreadZ);
+    if (!heliPos || !playerPos || !Number.isFinite(playerPos.x)) return;
+    const py = Number.isFinite(playerPos.y) ? playerPos.y : 0;
+    const spreadX = (Math.random() - 0.5) * 3.4;
+    const spreadZ = (Math.random() - 0.5) * 3.4;
+    const target = new THREE.Vector3(playerPos.x + spreadX, py + 0.8, playerPos.z + spreadZ);
     const origin = new THREE.Vector3(heliPos.x, heliPos.y - 0.9, heliPos.z);
     const dir = target.clone().sub(origin).normalize();
 
@@ -556,28 +650,33 @@ export class WantedSystem {
 
     this._heliTracers.push({
       mesh,
-      vel: dir.multiplyScalar(72),
-      life: 0.75,
+      vel: dir.multiplyScalar(76),
+      life: 0.85,
     });
 
-    // Apply light avoidable damage if burst lands close to exposed on-foot player
-    if (Math.hypot(spreadX, spreadZ) < 1.35 && typeof window !== 'undefined') {
-      const stats = window.__viceStats;
-      if (stats && typeof stats.hp === 'number') {
-        stats.hp = Math.max(0, stats.hp - 4);
-        window.dispatchEvent(new CustomEvent('vice:player-hit', { detail: { dmg: 4, hp: stats.hp } }));
+    if (Math.hypot(spreadX, spreadZ) < 1.35) {
+      const dmg = this.stars >= 5 ? 6 : 4;
+      if (typeof window !== 'undefined' && typeof window.__GAME__?.damagePlayer === 'function') {
+        window.__GAME__.damagePlayer(dmg);
+      } else if (typeof this.onPlayerHit === 'function') {
+        this.onPlayerHit(dmg, heliPos);
+      } else if (typeof window !== 'undefined' && typeof window.__combatSystem?.applyDamage === 'function') {
+        window.__combatSystem.applyDamage(dmg, heliPos);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vice:player-hit', { detail: { dmg } }));
       }
     }
   }
 
-  update(dt, { playerPos, obstacles, boxObstacles, groundSampler } = {}) {
-    if (obstacles) this.obstacles = obstacles;
-    if (boxObstacles) this.boxObstacles = boxObstacles;
-    if (groundSampler) this.groundSampler = groundSampler;
+  update(dt, opts = {}) {
+    const safeOpts = opts || {};
+    if (safeOpts.obstacles) this.obstacles = safeOpts.obstacles;
+    if (safeOpts.boxObstacles) this.boxObstacles = safeOpts.boxObstacles;
+    if (safeOpts.groundSampler) this.groundSampler = safeOpts.groundSampler;
 
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
-    // Update active helicopter gunner tracers
     for (let i = this._heliTracers.length - 1; i >= 0; i--) {
       const t = this._heliTracers[i];
       t.life -= safeDt;
@@ -588,10 +687,14 @@ export class WantedSystem {
       }
     }
 
-    if (this.stars === 0 || !playerPos) {
+    const playerPos = safeOpts.playerPos;
+    if (this.stars === 0 || !playerPos || !Number.isFinite(playerPos.x) || !Number.isFinite(playerPos.z)) {
       this._updatePursuitAudio(999);
       return;
     }
+    const px = playerPos.x;
+    const py = Number.isFinite(playerPos.y) ? playerPos.y : 0;
+    const pz = playerPos.z;
 
     this.flashPhase += safeDt * 11.0;
     const redOn = Math.sin(this.flashPhase) > 0;
@@ -605,14 +708,15 @@ export class WantedSystem {
 
     for (let i = 0; i < this.cruisers.length; i++) {
       const c = this.cruisers[i];
+      if (!c?.root) continue;
 
       const flankAngle = (i - 1) * 0.75;
-      const goalX = playerPos.x + Math.sin(flankAngle) * 7.5;
-      const goalZ = playerPos.z + Math.cos(flankAngle) * 7.5;
+      const goalX = px + Math.sin(flankAngle) * 7.5;
+      const goalZ = pz + Math.cos(flankAngle) * 7.5;
 
       const dx = goalX - c.root.position.x;
       const dz = goalZ - c.root.position.z;
-      const distToPlayer = Math.hypot(playerPos.x - c.root.position.x, playerPos.z - c.root.position.z);
+      const distToPlayer = Math.hypot(px - c.root.position.x, pz - c.root.position.z);
 
       if (distToPlayer < minDist) {
         minDist = distToPlayer;
@@ -620,11 +724,13 @@ export class WantedSystem {
       }
 
       if (distToPlayer > 170 && !this.isEvading) {
-        const candX = THREE.MathUtils.clamp(playerPos.x + (i % 2 === 0 ? 70 : -70), -1100, 40);
-        const candZ = THREE.MathUtils.clamp(playerPos.z + (i === 0 ? -95 : 95), -1100, 1100);
+        const candX = THREE.MathUtils.clamp(px + (i % 2 === 0 ? 70 : -70), -1100, 48);
+        const candZ = THREE.MathUtils.clamp(pz + (i === 0 ? -95 : 95), -1100, 1100);
         c.root.position.set(candX, this._sampleFloorHeight(candX, candZ), candZ);
         this._resolveCruiserCollisions(c.root.position);
         c.root.position.y = this._sampleFloorHeight(c.root.position.x, c.root.position.z);
+        const postTpDist = Math.hypot(px - c.root.position.x, pz - c.root.position.z);
+        if (postTpDist < minDist) minDist = postTpDist;
       }
 
       let desiredYaw = Math.atan2(dx, dz);
@@ -662,10 +768,10 @@ export class WantedSystem {
 
       c.root.position.x += Math.sin(c.yaw) * c.speed * safeDt;
       c.root.position.z += Math.cos(c.yaw) * c.speed * safeDt;
-      this._resolveCruiserCollisions(c.root.position);
 
       for (let j = i + 1; j < this.cruisers.length; j++) {
         const other = this.cruisers[j];
+        if (!other?.root) continue;
         const cx = c.root.position.x - other.root.position.x;
         const cz = c.root.position.z - other.root.position.z;
         const d2 = cx * cx + cz * cz;
@@ -678,6 +784,7 @@ export class WantedSystem {
           other.root.position.z -= (cz / d) * push;
         }
       }
+      this._resolveCruiserCollisions(c.root.position);
 
       if (distToPlayer > 10.5 && c.speed > 2.0) {
         const moved = Math.hypot(c.root.position.x - c.lastX, c.root.position.z - c.lastZ);
@@ -709,49 +816,65 @@ export class WantedSystem {
       for (const w of c.wheels) w.rotation.x += spin;
     }
 
-    // 3★–5★ VCPD Attack Helicopter overhead orbit + fixed downward spotlight + gunner fire
-    if (this.stars >= 3) {
+    // 3★–5★ VCPD Attack Helicopter overhead orbit + downward volumetric spotlight + gunner fire
+    if (this.stars >= 3 && this.heli?.root) {
       this.heli.root.visible = true;
       const orbitR = this.isEvading ? 54.0 : 28.0;
-      const floorClear = this._sampleFloorHeight(playerPos.x, playerPos.z);
-      const safeAlt = Math.max(32.0, playerPos.y + 30.0, floorClear + 32.0);
+
+      this.heli.orbitAngle += safeDt * (0.42 + this.stars * 0.05);
+      const hx = THREE.MathUtils.clamp(px + Math.cos(this.heli.orbitAngle) * orbitR, -1180, 1180);
+      const hz = THREE.MathUtils.clamp(pz + Math.sin(this.heli.orbitAngle) * orbitR, -1180, 1180);
+
+      const floorClear = this._sampleFloorHeight(hx, hz);
+      const bldgClear = Math.max(
+        this._getBuildingClearanceY(hx, hz, 10.0),
+        this._getBuildingClearanceY(this.heli.root.position.x, this.heli.root.position.z, 9.0)
+      );
+      const safeAlt = Math.max(32.0, py + 28.0, floorClear + 28.0, bldgClear + 14.0);
 
       if (!this.heli.spawnedForStars) {
         this.heli.spawnedForStars = true;
-        this.heli.root.position.set(playerPos.x + 36, safeAlt + 12, playerPos.z - 36);
+        // Spawn overhead within 65m (~45m diagonal) so chopper is immediately visible
+        const spawnX = THREE.MathUtils.clamp(px + 28, -1180, 1180);
+        const spawnZ = THREE.MathUtils.clamp(pz - 28, -1180, 1180);
+        const spawnAlt = Math.max(safeAlt, this._getBuildingClearanceY(spawnX, spawnZ, 10.0) + 14.0);
+        this.heli.root.position.set(spawnX, spawnAlt + 6, spawnZ);
       }
 
-      this.heli.orbitAngle += safeDt * (0.42 + this.stars * 0.05);
-      const hx = playerPos.x + Math.cos(this.heli.orbitAngle) * orbitR;
-      const hz = playerPos.z + Math.sin(this.heli.orbitAngle) * orbitR;
       const hy = safeAlt + Math.sin(this.flashPhase * 0.25) * 1.4;
+      this.heli.patrolTarget.set(hx, hy, hz);
+      this.heli.root.position.lerp(this.heli.patrolTarget, Math.min(1, safeDt * 2.5));
+      if (this.heli.root.position.y < safeAlt - 2.0) {
+        this.heli.root.position.y = THREE.MathUtils.lerp(this.heli.root.position.y, safeAlt, Math.min(1, safeDt * 6.0));
+      }
 
-      this.heli.root.position.lerp(new THREE.Vector3(hx, hy, hz), Math.min(1, safeDt * 2.5));
-      const hDx = playerPos.x - this.heli.root.position.x;
-      const hDz = playerPos.z - this.heli.root.position.z;
+      const hDx = px - this.heli.root.position.x;
+      const hDz = pz - this.heli.root.position.z;
+      this.heli.root.rotation.order = 'YXZ';
       this.heli.root.rotation.y = Math.atan2(hDx, hDz);
       this.heli.root.rotation.x = 0.14;
+      this.heli.root.rotation.z = 0;
+      this.heli.root.updateMatrixWorld();
 
       this.heli.mainRotor.rotation.y += safeDt * 28.0;
       this.heli.tailRotor.rotation.x += safeDt * 34.0;
 
-      // Fixed downward volumetric spotlight beam orientation: rotateX(-Math.PI * 0.5)
       const sweepX = Math.sin(this.flashPhase * 0.35) * 2.2;
       const sweepZ = Math.cos(this.flashPhase * 0.28) * 2.2;
-      const aimTarget = new THREE.Vector3(playerPos.x + sweepX, playerPos.y + 0.5, playerPos.z + sweepZ);
-      this.heli.searchPivot.lookAt(aimTarget);
+      this._tmpAimTarget.set(px + sweepX, py + 0.5, pz + sweepZ);
+      this.heli.searchPivot.lookAt(this._tmpAimTarget);
       this.heli.searchPivot.rotateX(-Math.PI * 0.5);
 
-      // Door gunner fires bursts while actively engaging (not evading)
       if (!this.isEvading) {
         this._heliFireTimer += safeDt;
         const interval = this.stars >= 5 ? 0.9 : 1.6;
         if (this._heliFireTimer >= interval) {
           this._heliFireTimer = 0;
-          this._fireHeliGunner(this.heli.root.position, playerPos);
+          this._tmpGoalPos.set(px, py, pz);
+          this._fireHeliGunner(this.heli.root.position, this._tmpGoalPos);
         }
       }
-    } else {
+    } else if (this.heli?.root) {
       this.heli.root.visible = false;
     }
 
@@ -767,13 +890,17 @@ export class WantedSystem {
 
     this._updatePursuitAudio(minDist);
 
-    // Reliable EVADING timer with hysteresis so countdown never freezes
+    const heliDist = this.stars >= 3 && this.heli?.root?.visible
+      ? Math.hypot(px - this.heli.root.position.x, pz - this.heli.root.position.z)
+      : Infinity;
+    const threatDist = Math.min(minDist, heliDist);
+
     const startEvadeDist = this.stars >= 3 ? 85 : 62;
     const cancelEvadeDist = this.stars >= 3 ? 52 : 42;
 
-    if (!this.isEvading && minDist > startEvadeDist) {
+    if (!this.isEvading && threatDist > startEvadeDist) {
       this.isEvading = true;
-    } else if (this.isEvading && minDist < cancelEvadeDist) {
+    } else if (this.isEvading && threatDist < cancelEvadeDist) {
       this.isEvading = false;
     }
 
@@ -798,6 +925,13 @@ export class WantedSystem {
   }
 
   dispose() {
+    if (Array.isArray(this.boxObstacles)) {
+      for (let i = this.boxObstacles.length - 1; i >= 0; i--) {
+        if (this.boxObstacles[i]?.__isRoadblock) {
+          this.boxObstacles.splice(i, 1);
+        }
+      }
+    }
     for (const g of Object.values(this._sharedGeos)) g.dispose();
     for (const m of Object.values(this._sharedMats)) m.dispose();
     for (const c of this.cruisers) c.dispose?.();
@@ -806,7 +940,18 @@ export class WantedSystem {
     this._heliTracers = [];
     this._sirenOsc?.stop?.();
     this._heliOsc?.stop?.();
-    this.scene.remove(this.heli.root);
+    if (this._audioCtx && this._audioCtx.state !== 'closed') {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    if (this.heli?.root) {
+      this.heli.root.traverse((obj) => {
+        if (obj.geometry && !Object.values(this._sharedGeos).includes(obj.geometry)) {
+          obj.geometry.dispose();
+        }
+      });
+      this.scene.remove(this.heli.root);
+    }
     this.scene.remove(this.sirenLight);
     this.scene.remove(this.group);
     this.statusLabel?.remove();

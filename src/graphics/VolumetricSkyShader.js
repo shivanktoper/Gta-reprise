@@ -1,17 +1,18 @@
+
 import * as THREE from 'three';
 
 const STEP_COUNT_BY_QUALITY = {
-  high: 14,
-  medium: 9,
-  low: 5,
+  high: 12,
+  medium: 6,
+  low: 4,
 };
 
 /**
  * Custom GLSL Volumetric Sky & Raymarched Cloud Shader:
+ * - Infinite far-plane projection (clipPos.xyww with LessEqualDepth) so the dome never clips
  * - Physical Rayleigh + Mie atmospheric scattering blended with Vice City horizon gradients
- * - Raymarched volumetric clouds (3-octave fBm + 2D Worley cellular billows)
- * - Beer-Lambert optical transmittance + powder effect
- * - Dual-lobe Henyey-Greenstein silver-lining forward scattering & lightning internal scatter
+ * - Raymarched volumetric clouds (12 primary steps, up to 3 light steps) with blue-noise jittering
+ * - Beer-Lambert optical transmittance + powder effect & Henyey-Greenstein silver-lining scatter
  * - Twinkling 3D starfield & glowing moon disc at night
  * - Clamped HDR radiance so ACES Filmic + UnrealBloomPass never over-blooms
  */
@@ -31,7 +32,7 @@ export function createVolumetricSky(quality = 'high') {
     uNightFactor: { value: 0.0 },
     uLightningFlash: { value: 0.0 },
     uWindSpeed: { value: 0.25 },
-    uCloudSteps: { value: STEP_COUNT_BY_QUALITY[quality] ?? 14 },
+    uCloudSteps: { value: STEP_COUNT_BY_QUALITY[quality] ?? 12 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -39,13 +40,15 @@ export function createVolumetricSky(quality = 'high') {
     uniforms,
     side: THREE.BackSide,
     depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
     fog: false,
     vertexShader: /* glsl */ `
       varying vec3 vWorldPosition;
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldPosition = worldPos.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position = clipPos.xyww;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -69,6 +72,12 @@ export function createVolumetricSky(quality = 'high') {
 
       float vcHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      // Interleaved gradient noise for temporal blue-noise-like ray jittering
+      float vcBlueJitter(vec2 fragCoord, float timeVal) {
+        vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+        return fract(magic.z * fract(dot(fragCoord, magic.xy) + fract(timeVal * 0.618034)));
       }
 
       vec2 vcHash2(vec2 p) {
@@ -97,7 +106,7 @@ export function createVolumetricSky(quality = 'high') {
         float v = 0.0;
         float amp = 0.5;
         mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
           v += amp * vcNoise(p);
           p = rot * p * 2.04;
           amp *= 0.5;
@@ -135,14 +144,13 @@ export function createVolumetricSky(quality = 'high') {
 
         float baseFbm = vcFbm(uv * 1.4);
         float worleyBillow = vcWorley(uv * 3.1 - wind * 0.65);
-        float detail = vcWorley(uv * 6.8 + wind * 1.2);
+        float detail = vcNoise(uv * 6.8 + wind * 1.2);
 
         float shape = mix(baseFbm, worleyBillow, 0.36);
         float thresh = mix(0.68, 0.24, clamp(coverage, 0.0, 1.0));
         float macro = smoothstep(thresh, thresh + 0.28, shape);
         macro = clamp(macro - (1.0 - detail) * 0.16 * (1.0 - storm * 0.55), 0.0, 1.0);
 
-        // Vertical anvil / cumulus profile: flat base, billowing crown
         float anvilTop = mix(0.75, 0.96, storm);
         float heightGrad = smoothstep(0.0, 0.18, hNorm) * smoothstep(1.0, anvilTop * 0.48, hNorm);
         float density = macro * heightGrad * (0.85 + storm * 0.65);
@@ -150,11 +158,13 @@ export function createVolumetricSky(quality = 'high') {
       }
 
       void main() {
-        vec3 d = normalize(vWorldPosition - cameraPosition);
+        vec3 rayVec = vWorldPosition - cameraPosition;
+        float rayLen = length(rayVec);
+        vec3 d = rayLen > 0.0001 ? (rayVec / rayLen) : vec3(0.0, 1.0, 0.0);
         float h = clamp(d.y, 0.0, 1.0);
 
-        vec3 sunDir = normalize(uSunDir);
-        vec3 moonDir = normalize(uMoonDir);
+        vec3 sunDir = length(uSunDir) > 0.0001 ? normalize(uSunDir) : vec3(0.0, 1.0, 0.0);
+        vec3 moonDir = length(uMoonDir) > 0.0001 ? normalize(uMoonDir) : vec3(0.0, -1.0, 0.0);
         float sunCos = max(dot(d, sunDir), 0.0);
         float moonCos = max(dot(d, moonDir), 0.0);
 
@@ -170,10 +180,13 @@ export function createVolumetricSky(quality = 'high') {
         skyCol += uSunGlowColor * (pow(sunCos, 10.0) * 0.28 + mieScatter * 0.16) * sunVisible * (1.0 - zenithFade * 0.35);
         skyCol += vec3(1.0, 0.6, 0.34) * pow(sunCos, 72.0) * 0.36 * sunVisible;
 
-        // Subtle crepuscular sky shafts radiating through upper atmosphere
-        vec3 sunRight = normalize(cross(vec3(0.0, 1.0, 0.0), sunDir + vec3(0.0001)));
+        // Subtle crepuscular sky shafts radiating safely around sun direction (guarded atan)
+        vec3 refUp = abs(sunDir.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        vec3 sunRight = normalize(cross(refUp, sunDir));
         vec3 sunUp = cross(sunDir, sunRight);
-        float shaftAngle = atan(dot(d, sunUp), dot(d, sunRight));
+        float dUp = dot(d, sunUp);
+        float dRight = dot(d, sunRight);
+        float shaftAngle = (abs(dUp) + abs(dRight) > 0.0001) ? atan(dUp, dRight) : 0.0;
         float skyShaft = vcNoise(vec2(shaftAngle * 5.2 + uTime * 0.012, 1.7));
         skyCol += uSunGlowColor * smoothstep(0.42, 0.92, skyShaft) * pow(sunCos, 5.0) * smoothstep(0.0, 0.26, h) * 0.15 * sunVisible;
 
@@ -197,30 +210,25 @@ export function createVolumetricSky(quality = 'high') {
         skyCol += vec3(0.36, 0.54, 0.85) * pow(moonCos, 16.0) * 0.22 * moonVis;
         skyCol += vec3(1.12, 1.22, 1.38) * smoothstep(0.99945, 0.99974, moonCos) * moonVis * uSunDiscStrength;
 
-        // Solar disc (kept tightly bounded to avoid full-sky over-bloom)
+        // Solar disc (tightly bounded to avoid full-sky over-bloom)
         skyCol += vec3(1.65, 1.22, 0.82) * smoothstep(0.99974, 0.99990, sunCos) * uSunDiscStrength * sunVisible;
 
-        // 3. Raymarched Volumetric Cloud Layer
+        // 3. Raymarched Volumetric Cloud Layer (12 primary steps, 3 light steps, blue-noise jitter)
         if (d.y > 0.015 && uCloudCoverage > 0.02) {
           float cloudBottom = 260.0;
           float cloudTop = 560.0 + uStormFactor * 220.0;
           float invDy = 1.0 / max(d.y, 0.045);
 
-          float tStart = cloudBottom * invDy;
-          float tEnd = cloudTop * invDy;
-          float maxRayDist = 5200.0;
-          tStart = min(tStart, maxRayDist);
-          tEnd = min(tEnd, maxRayDist);
+          float tStart = min(cloudBottom * invDy, 5200.0);
+          float tEnd = min(cloudTop * invDy, 5200.0);
 
           if (tEnd > tStart + 5.0) {
-            float steps = max(4.0, uCloudSteps);
+            float steps = clamp(uCloudSteps, 2.0, 12.0);
             float stepSize = (tEnd - tStart) / steps;
 
-            // Blue-noise style spatial jitter reduces volumetric layering
-            float jitter = vcHash(gl_FragCoord.xy + fract(uTime * 17.3));
+            float jitter = vcBlueJitter(gl_FragCoord.xy, uTime);
             float t = tStart + jitter * stepSize;
 
-            // Light direction (sun during day, moon at night)
             vec3 lightDir = sunDir.y > -0.05 ? sunDir : moonDir;
             float cosLight = dot(d, lightDir);
             float phase = mix(hgPhase(cosLight, 0.72), hgPhase(cosLight, -0.22), 0.28);
@@ -231,31 +239,43 @@ export function createVolumetricSky(quality = 'high') {
             litColor = mix(litColor, vec3(0.32, 0.36, 0.44), uStormFactor * 0.78);
             litColor += vec3(0.85, 0.98, 1.35) * uLightningFlash * 0.82;
 
-            vec3 shadowBase = mix(mix(uMidColor * 0.72, vec3(0.45, 0.50, 0.62), 1.0 - uNightFactor), vec3(0.08, 0.10, 0.16), max(uNightFactor * 0.88, uStormFactor * 0.84));
+            vec3 shadowBase = mix(
+              mix(uMidColor * 0.72, vec3(0.45, 0.50, 0.62), 1.0 - uNightFactor),
+              vec3(0.08, 0.10, 0.16),
+              max(uNightFactor * 0.88, uStormFactor * 0.84)
+            );
             shadowBase += vec3(0.35, 0.45, 0.78) * uLightningFlash * 0.45;
 
             vec3 cloudAccum = vec3(0.0);
             float transmittance = 1.0;
             float sigmaE = 0.011 + uStormFactor * 0.008;
+            float cloudThickness = max(1.0, cloudTop - cloudBottom);
 
-            for (int i = 0; i < 16; i++) {
-              if (float(i) >= steps || transmittance < 0.02) break;
+            for (int i = 0; i < 12; i++) {
+              if (float(i) >= steps || transmittance < 0.04) break;
 
               vec3 samplePos = d * t;
-              // Earth-curvature horizon droop so cloud bases curve naturally toward horizon
               float horizDist2 = dot(samplePos.xz, samplePos.xz);
               float curvedY = samplePos.y + horizDist2 * 0.000018;
-              float hNorm = clamp((curvedY - cloudBottom) / max(1.0, cloudTop - cloudBottom), 0.0, 1.0);
+              float hNorm = clamp((curvedY - cloudBottom) / cloudThickness, 0.0, 1.0);
 
               float dens = sampleCloudDensity(samplePos.xz, hNorm, uCloudCoverage, uStormFactor);
-              if (dens > 0.004) {
-                // Quick 1-tap directional shadow probe toward light source
-                vec3 probePos = samplePos + lightDir * 72.0;
-                float probeH = clamp((probePos.y - cloudBottom) / max(1.0, cloudTop - cloudBottom), 0.0, 1.0);
-                float lightDens = sampleCloudDensity(probePos.xz, probeH, uCloudCoverage, uStormFactor);
+              if (dens > 0.015) {
+                // 3-step light extinction march toward light source (1-step on lowest tier)
+                float lightDens = 0.0;
+                if (steps > 4.5) {
+                  for (int ls = 1; ls <= 3; ls++) {
+                    vec3 probePos = samplePos + lightDir * (float(ls) * 32.0);
+                    float probeH = clamp((probePos.y - cloudBottom) / cloudThickness, 0.0, 1.0);
+                    lightDens += sampleCloudDensity(probePos.xz, probeH, uCloudCoverage, uStormFactor) * 0.36;
+                  }
+                } else {
+                  vec3 probePos = samplePos + lightDir * 64.0;
+                  float probeH = clamp((probePos.y - cloudBottom) / cloudThickness, 0.0, 1.0);
+                  lightDens = sampleCloudDensity(probePos.xz, probeH, uCloudCoverage, uStormFactor);
+                }
 
-                // Beer-Lambert + Beer powder multiple-scattering approximation
-                float beer = exp(-lightDens * (1.8 + uStormFactor * 1.4));
+                float beer = exp(-lightDens * (1.85 + uStormFactor * 1.4));
                 float powder = 1.0 - exp(-dens * 2.4);
                 float lightEnergy = clamp(beer * (0.55 + 0.45 * powder) * phase, 0.0, 1.25);
 
@@ -268,7 +288,6 @@ export function createVolumetricSky(quality = 'high') {
               t += stepSize;
             }
 
-            // Aerial perspective fade near the distant horizon so clouds never clip harshly
             float horizonFade = smoothstep(0.015, 0.14, d.y);
             float cloudWeight = (1.0 - transmittance) * horizonFade;
             skyCol = mix(skyCol, cloudAccum / max(0.0001, 1.0 - transmittance), cloudWeight);
@@ -281,7 +300,7 @@ export function createVolumetricSky(quality = 'high') {
           skyCol = mix(skyCol, belowHorizon, smoothstep(0.0, 0.06, -d.y));
         }
 
-        // Clamp soft sky radiance so UnrealBloomPass threshold (1.22) only catches sun/moon core
+        // Clamp soft sky radiance so UnrealBloomPass threshold only catches sun/moon core
         float peak = max(skyCol.r, max(skyCol.g, skyCol.b));
         if (peak > 1.16 && sunCos < 0.9996 && moonCos < 0.9993) {
           skyCol *= 1.16 / peak;
@@ -297,12 +316,13 @@ export function createVolumetricSky(quality = 'high') {
   mesh.name = 'MiamiVolumetricSky';
   mesh.scale.setScalar(1000);
   mesh.frustumCulled = false;
+  mesh.renderOrder = -1000;
 
   return {
     mesh,
     uniforms,
     setQuality(q) {
-      uniforms.uCloudSteps.value = STEP_COUNT_BY_QUALITY[q] ?? 14;
+      uniforms.uCloudSteps.value = STEP_COUNT_BY_QUALITY[q] ?? 12;
     },
     dispose() {
       geometry.dispose();
@@ -310,4 +330,3 @@ export function createVolumetricSky(quality = 'high') {
     },
   };
 }
-

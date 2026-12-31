@@ -2,16 +2,23 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from '../world/WorldLayout.js';
 import { CharacterAnimator, restoreRigPose, isLuciaCharacterRig } from './AutoRigLoader.js';
-import { CombatSystem } from '../systems/CombatSystem.js';
+
+const BEACH_SHORELINE_X = 64.0;
 
 export function sampleGroundHeight(x, z) {
   void z;
+  const shorelineX = Math.max(BEACH_SHORELINE_X, WORLD.beachShoreline ?? BEACH_SHORELINE_X);
   if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) {
     return WORLD.boardwalkY;
   }
-  if (x > WORLD.boardwalkOuterX) {
-    const t = Math.min(1, (x - WORLD.boardwalkOuterX) / 52);
-    return Math.max(-0.35, 0.22 * (1 - t) - 0.55 * t);
+  if (x > WORLD.boardwalkOuterX && x <= shorelineX) {
+    // Dry beach sand slopes gently down to +0.02 at shoreline (never triggers wading)
+    const t = Math.min(1, (x - WORLD.boardwalkOuterX) / Math.max(1, shorelineX - WORLD.boardwalkOuterX));
+    return WORLD.boardwalkY * (1 - t) + 0.02 * t;
+  }
+  if (x > shorelineX) {
+    const t = Math.min(1, (x - shorelineX) / 28);
+    return Math.max(-0.55, -0.55 * t);
   }
   if (Math.abs(x) >= WORLD.roadHalfWidth) {
     return WORLD.curbHeight;
@@ -20,11 +27,11 @@ export function sampleGroundHeight(x, z) {
 }
 
 /**
- * Single-protagonist controller locked exclusively to Marcus:
- * - High-detail Microsoft Rocketbox human avatar with beard/stubble, skin pores, layered streetwear
- * - Fluid WASD movement, Shift sprint (consumes stamina), Space jump, knee-deep water wading
- * - Armed CombatSystem integration (1 Fists/Wall-Punch, 2 Pistol, 3 Shotgun, 4 Carbine, 5 Sniper)
- * - Over-the-shoulder Right-Click aim zoom, Left-Click fire / wall-punch, knuckle recoil & chips
+ * Dual-protagonist controller supporting Marcus + Lucia (lucia.glb) with [Tab] switching:
+ * - Does NOT instantiate CombatSystem internally (uses single CombatSystem instance from main.js)
+ * - Dry sand (x <= 64.0) never triggers water wading
+ * - Fluid WASD movement, Shift sprint, Space jump, knee-deep water wading, right-click OTS aim,
+ *   and melee/wall-punch protection for Story NPCs.
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -40,6 +47,10 @@ export class PlayerController {
     traffic = null,
     knockables = [],
     onHealthChange = null,
+    onCreditsChange = null,
+    oceanSwimming = null,
+    combat = null,
+    companionAI = null,
   } = {}) {
     this.scene = scene;
     this.camera = camera;
@@ -55,6 +66,11 @@ export class PlayerController {
     this.traffic = traffic;
     this.knockables = knockables;
     this.onHealthChange = onHealthChange;
+    this.onCreditsChange = onCreditsChange;
+    this.oceanSwimming = oceanSwimming;
+    this.companionAI = companionAI;
+    this._combat = combat || (typeof window !== 'undefined' ? window.__combatSystem : null);
+    this._elapsed = 0;
 
     this.characters = {};
     this.activeKey = 'male';
@@ -81,7 +97,6 @@ export class PlayerController {
       toLook: new THREE.Vector3(),
     };
 
-    // Melee punch & knuckle pain state
     this.punchState = {
       active: false,
       elapsed: 0,
@@ -96,7 +111,6 @@ export class PlayerController {
     this._pendingMousePunch = false;
     this._audioCtx = null;
 
-    // Pooled particle effects (concrete/rock chips, dust puffs, water splash droplets)
     this._particles = [];
     this._chipGeo = new THREE.DodecahedronGeometry(0.032, 0);
     this._chipMat = new THREE.MeshStandardMaterial({ color: '#8d8b84', roughness: 0.92, metalness: 0.05 });
@@ -123,25 +137,6 @@ export class PlayerController {
     this._qTargetL = new THREE.Quaternion();
     this.onCharacterSwitch = null;
 
-    this.combat = new CombatSystem(scene, camera, {
-      occluders,
-      boxObstacles,
-      obstacles,
-      onSurvivalChange: (stats) => {
-        const active = this.getActive();
-        if (active) {
-          active.health = stats.health;
-          active.armor = stats.armor;
-          active.stamina = stats.stamina;
-          active.energy = stats.energy;
-        }
-        if (this.onHealthChange) this.onHealthChange(stats.health, active);
-      },
-    });
-    if (typeof window !== 'undefined') {
-      window.__combatSystem = this.combat;
-    }
-
     this._onMouseDown = (e) => {
       if (e.button !== 0) return;
       if (this.cameraLocked || this._isMissionModalOpen()) return;
@@ -149,7 +144,8 @@ export class PlayerController {
       if (!document.pointerLockElement && target && target.closest?.('button, a, input, select, #emote-wheel-overlay, [data-mission-modal]')) {
         return;
       }
-      if (this.combat.currentSlot === 1) {
+      const c = this.combat;
+      if (!c || c.currentSlot === 1) {
         this._pendingMousePunch = true;
       }
     };
@@ -158,54 +154,92 @@ export class PlayerController {
     }
   }
 
-  setWorldContext({ crowd, physicsWorld, worldFoley, policeSystem, traffic, knockables } = {}) {
+  get combat() {
+    if (!this._combat && typeof window !== 'undefined' && window.__combatSystem) {
+      this._combat = window.__combatSystem;
+    }
+    return this._combat;
+  }
+
+  set combat(val) {
+    this._combat = val;
+  }
+
+  setWorldContext({
+    crowd,
+    physicsWorld,
+    worldFoley,
+    policeSystem,
+    traffic,
+    knockables,
+    oceanSwimming,
+    districts,
+    missions,
+    combat,
+    companionAI,
+  } = {}) {
     if (crowd !== undefined) this.crowd = crowd;
     if (physicsWorld !== undefined) this.physicsWorld = physicsWorld;
     if (worldFoley !== undefined) this.worldFoley = worldFoley;
     if (policeSystem !== undefined) this.policeSystem = policeSystem;
     if (traffic !== undefined) this.traffic = traffic;
     if (knockables !== undefined) this.knockables = knockables;
-    this.combat.setWorldRefs({
-      crowd: this.crowd,
-      wanted: this.policeSystem,
-      traffic: this.traffic,
-      physicsWorld: this.physicsWorld,
-      occluders: this.occluders,
-      boxObstacles: this.boxObstacles,
-      obstacles: this.obstacles,
-    });
+    if (oceanSwimming !== undefined) this.oceanSwimming = oceanSwimming;
+    if (companionAI !== undefined) this.companionAI = companionAI;
+    if (combat !== undefined) this._combat = combat;
+
+    if (this.combat?.setWorldRefs) {
+      this.combat.setWorldRefs({
+        player: this,
+        crowd: this.crowd,
+        wanted: this.policeSystem,
+        traffic: this.traffic,
+        physicsWorld: this.physicsWorld,
+        districts,
+        missions,
+        occluders: this.occluders,
+        boxObstacles: this.boxObstacles,
+        obstacles: this.obstacles,
+      });
+    }
+    const active = this.getActive();
+    if (active && this.combat?.attachToCharacter) {
+      this.combat.attachToCharacter(active);
+    }
   }
 
-  /**
-   * Locks Marcus as the single playable Main Character.
-   * Any secondary protagonist registration (e.g. Lucia) is ignored as playable MC
-   * because Lucia now lives persistently in the world as a Story NPC.
-   */
-  registerProtagonist(key, rig, { displayName, spawn, accentColor }) {
-    if (key === 'female' || isLuciaCharacterRig(rig) || /lucia/i.test(displayName || '')) {
-      // Single Playable MC is Marcus only; Lucia is spawned by CrowdManager as a Story NPC.
-      return;
-    }
+  registerProtagonist(key, rig, { displayName, spawn, accentColor } = {}) {
+    if (!rig?.pivot) return;
+
+    const isLucia = key === 'female' || isLuciaCharacterRig(rig) || /lucia/i.test(String(displayName || ''));
+    const resolvedKey = key || (isLucia ? 'female' : 'male');
 
     const animator = new CharacterAnimator(rig.pivot, rig.clips);
-    rig.pivot.position.set(spawn.x, spawn.y, spawn.z);
-    rig.pivot.rotation.y = spawn.yaw;
-    rig.pivot.name = 'Protagonist_Marcus';
+    const sx = spawn?.x ?? (isLucia ? -14.0 : -11.5);
+    const sz = spawn?.z ?? (isLucia ? -10.0 : -8.5);
+    const sy = spawn?.y ?? this.groundSampler(sx, sz);
+    const syaw = spawn?.yaw ?? Math.PI;
+
+    rig.pivot.position.set(sx, sy, sz);
+    rig.pivot.rotation.y = syaw;
+    rig.pivot.name = isLucia ? 'Protagonist_Lucia' : 'Protagonist_Marcus';
     this.scene.add(rig.pivot);
 
-    this.activeKey = key;
-    this.characters[key] = {
-      key,
-      displayName: displayName || 'Marcus',
-      accentColor: accentColor || '#ff9a45',
+    this.characters[resolvedKey] = {
+      key: resolvedKey,
+      displayName: displayName || (isLucia ? 'LUCIA' : 'MARCUS'),
+      accentColor: accentColor || (isLucia ? '#e288b4' : '#d4b26a'),
       rig,
       pivot: rig.pivot,
       animator,
-      yaw: spawn.yaw,
+      yaw: syaw,
       vel: new THREE.Vector3(),
       vy: 0,
       grounded: true,
       inWater: false,
+      swimming: false,
+      oxygen: 100,
+      wetness: 0,
       _prevSpace: false,
       _waterStepDist: 0,
       speed: 0,
@@ -216,18 +250,34 @@ export class PlayerController {
       inVehicle: false,
       emoting: false,
       isMoving: false,
+      isSprinting: false,
     };
 
-    this.combat.attachToCharacter(this.characters[key]);
+    if (isLucia) {
+      this.crowd?.hideStoryNpc?.('lucia');
+      if (typeof window !== 'undefined') window.__crowdManager?.hideStoryNpc?.('lucia');
+    }
+
+    if (!this.characters[this.activeKey] || resolvedKey === 'male') {
+      this.activeKey = resolvedKey;
+      this.combat?.attachToCharacter?.(this.characters[resolvedKey]);
+    }
   }
 
   getActive() {
     return this.characters[this.activeKey] || Object.values(this.characters)[0] || null;
   }
 
-  getAll() {
+  getInactive() {
     const active = this.getActive();
-    return active ? [active] : [];
+    for (const ch of Object.values(this.characters)) {
+      if (ch !== active) return ch;
+    }
+    return null;
+  }
+
+  getAll() {
+    return Object.values(this.characters);
   }
 
   _isMissionModalOpen() {
@@ -277,11 +327,28 @@ export class PlayerController {
     ch.pivot.updateMatrixWorld(true);
   }
 
-  /**
-   * Single-MC architecture: Marcus is locked as the sole playable protagonist.
-   */
   switchCharacter() {
-    return this.getActive();
+    const keys = Object.keys(this.characters);
+    if (keys.length < 2) return this.getActive();
+    const prev = this.getActive();
+    const nextIdx = (keys.indexOf(this.activeKey) + 1) % keys.length;
+    this.activeKey = keys[nextIdx];
+    const next = this.getActive();
+    if (next && next !== prev) {
+      this._resetUpperBodyRig(prev);
+      this._resetUpperBodyRig(next);
+      this.combat?.attachToCharacter?.(next);
+      this.camYaw = next.yaw + Math.PI;
+      this.onCharacterSwitch?.(next, prev);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('vice:character-switched', {
+            detail: { active: next.displayName, prev: prev?.displayName },
+          })
+        );
+      }
+    }
+    return next;
   }
 
   _getAudioContext() {
@@ -561,6 +628,8 @@ export class PlayerController {
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
       if (!npc?.pivot || npc.dead) continue;
+      // Protect Story NPCs from player melee
+      if (npc.isStoryNpc || npc.protected || npc.invulnerable) continue;
       const toNpc = new THREE.Vector3().subVectors(npc.pivot.position, ch.pivot.position);
       toNpc.y = 0;
       const dist = toNpc.length();
@@ -634,8 +703,10 @@ export class PlayerController {
       this.painRecoil.elapsed = 0;
       this.cameraShake = 0.22;
 
-      this.combat.applyDamage(5);
-      this.combat.stamina = Math.max(0, this.combat.stamina - 10);
+      if (this.combat) {
+        this.combat.applyDamage(5);
+        this.combat.stamina = Math.max(0, this.combat.stamina - 10);
+      }
       this._emitWallImpactParticles(wallHit.point, wallHit.normal);
     }
   }
@@ -731,16 +802,14 @@ export class PlayerController {
       return;
     }
 
-    // Armed weapon aim / ready stance for slots 2-5
-    if (this.combat.currentSlot > 1) {
-      const aimWeight = this.combat.isAiming ? 0.96 : 0.72;
+    const slot = this.combat?.currentSlot ?? 1;
+    if (slot > 1) {
+      const aimWeight = this.combat?.isAiming ? 0.96 : 0.72;
       const pitchUp = THREE.MathUtils.clamp(-this.camPitch * 0.75, -0.45, 0.55);
-      if (this.combat.currentSlot === 2) {
-        // Pistol aim
+      if (slot === 2) {
         this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.88, 0.12, 0.18 + pitchUp), aimWeight);
         this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.96, -0.05, 0.12 + pitchUp), aimWeight);
       } else {
-        // Two-handed shotgun / carbine / sniper stance
         this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.74, 0.24, -0.25 + pitchUp * 0.6), aimWeight);
         this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.92, -0.28, 0.22 + pitchUp), aimWeight);
         this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.82, -0.28, -0.2 + pitchUp * 0.6), aimWeight);
@@ -763,30 +832,40 @@ export class PlayerController {
 
     this._updateParticles(dt);
 
-    const menuLocked = this.cameraLocked || this._isMissionModalOpen();
+    const menuLocked = this.cameraLocked || this._isMissionModalOpen() || (typeof window !== 'undefined' && Boolean(window.__viceMenuLocked));
+    this._elapsed += dt;
 
     const driving = Boolean(
       vehicle &&
       (vehicle.state === 'driving' || vehicle.state === 'entering') &&
       vehicle.driver === active
-    );
+    ) || Boolean(active.inVehicle);
 
     if (menuLocked || driving) {
       this._pendingMousePunch = false;
     }
 
-    const sprinting = !driving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && this.combat.stamina > 2;
+    const combat = this.combat;
+    const stamina = combat?.stamina ?? active.stamina ?? 100;
+    const sprinting = !driving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && stamina > 2;
+    active.isSprinting = sprinting;
 
-    this.combat.update(dt, {
-      character: active,
-      driving,
-      sprinting,
-      menuLocked,
-    });
+    // Only drive single shared CombatSystem update if main.js hasn't already stepped it this frame
+    if (combat && typeof combat.update === 'function') {
+      combat.update(dt, this._elapsed, {
+        character: active,
+        driving,
+        sprinting,
+        menuLocked,
+      });
+    }
+
+    const isAiming = Boolean(combat?.isAiming);
+    const currentSlot = combat?.currentSlot ?? 1;
 
     if (!menuLocked) {
       const { dx, dy } = input.consumeMouseDelta();
-      const aimSensScale = this.combat.isAiming ? 0.52 : 1.0;
+      const aimSensScale = isAiming ? 0.52 : 1.0;
       const sens = (input.isPointerLocked ? 0.0024 : 0.0046) * aimSensScale;
       if (dx !== 0 || dy !== 0) {
         this.camYaw -= dx * sens;
@@ -801,34 +880,56 @@ export class PlayerController {
           driving ? 13.0 : 9.5
         );
       }
-      const desiredDist = this.combat.isAiming ? 2.45 : this.targetDistance;
+      const desiredDist = isAiming ? 2.45 : this.targetDistance;
       this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, dt * 10));
 
       if (!driving) {
-        const punchPressed =
-          this.combat.currentSlot === 1 &&
-          (this._pendingMousePunch ||
-            Boolean(input.consumePress?.('Mouse0')) ||
-            Boolean(input.consumePress?.('KeyV')));
-        this._pendingMousePunch = false;
+        const isSwimming = this.oceanSwimming?.updatePlayerSwimming
+          ? this.oceanSwimming.updatePlayerSwimming(active, dt, input, {
+              camYaw: this.camYaw,
+              camPitch: this.camPitch,
+              camera: this.camera,
+              combat,
+              bounds: this.bounds,
+              obstacles: this.obstacles,
+              boxObstacles: this.boxObstacles,
+            })
+          : false;
+        if (typeof window !== 'undefined') window.__playerSwimming = Boolean(isSwimming);
 
-        if (punchPressed && !this.punchState.active) {
-          this.punchState.active = true;
-          this.punchState.elapsed = 0;
-          this.punchState.impactChecked = false;
-          this.painRecoil.active = false;
-          active.emoting = false;
+        if (isSwimming) {
+          this._pendingMousePunch = false;
+          active.animator.play(active.isMoving ? 'run' : 'idle', {
+            fadeDuration: 0.25,
+            timeScale: active.isMoving ? 0.65 : 0.45,
+          });
+        } else {
+          const punchPressed =
+            currentSlot === 1 &&
+            (this._pendingMousePunch ||
+              Boolean(input.consumePress?.('Mouse0')) ||
+              Boolean(input.consumePress?.('KeyV')));
+          this._pendingMousePunch = false;
+
+          if (punchPressed && !this.punchState.active) {
+            this.punchState.active = true;
+            this.punchState.elapsed = 0;
+            this.punchState.impactChecked = false;
+            this.painRecoil.active = false;
+            active.emoting = false;
+          }
+
+          this._updateOnFoot(active, dt, input, sprinting);
         }
-
-        this._updateOnFoot(active, dt, input, sprinting);
       } else {
+        if (typeof window !== 'undefined') window.__playerSwimming = false;
         active.vel.set(0, 0, 0);
         active.vy = 0;
         active.grounded = true;
         active.speed = 0;
         active.isMoving = false;
         active.emoting = false;
-        if (Math.abs(dx) < 0.01 && (vehicle.speedKmh > 6 || vehicle.state === 'entering')) {
+        if (Math.abs(dx) < 0.01 && vehicle && (vehicle.speedKmh > 6 || vehicle.state === 'entering')) {
           const carForwardYaw = vehicle.getYaw() + Math.PI;
           const deltaYaw = normalizeAngle(carForwardYaw - this.camYaw);
           this.camYaw += deltaYaw * Math.min(1, dt * (vehicle.state === 'entering' ? 6.0 : 2.2));
@@ -869,18 +970,18 @@ export class PlayerController {
       return;
     }
 
-    const targetPos = driving
+    const targetPos = (driving && vehicle && vehicle.driver === active)
       ? vehicle.getPosition(this._tmpVecA)
       : active.pivot.position;
     const goal = this._computeCameraGoal(targetPos, driving);
     const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, dt);
 
-    const followRate = driving ? 10 : this.combat.isAiming ? 22 : 13;
+    const followRate = driving ? 10 : isAiming ? 22 : 13;
     this.camPos.lerp(obstructedPos, Math.min(1, dt * followRate));
     this.camLook.lerp(goal.lookAt, Math.min(1, dt * 18));
 
     this.camera.position.copy(this.camPos);
-    const totalShake = this.cameraShake + this.combat.recoilAmount * 0.035;
+    const totalShake = this.cameraShake + (combat?.recoilAmount || 0) * 0.035;
     if (totalShake > 0.001) {
       this.camera.position.x += (Math.random() - 0.5) * totalShake;
       this.camera.position.y += (Math.random() - 0.5) * totalShake;
@@ -891,6 +992,7 @@ export class PlayerController {
 
   _updateOnFoot(ch, dt, input, sprinting) {
     const { forward, right } = input.getMoveAxes();
+    const isAiming = Boolean(this.combat?.isAiming);
 
     const camForward = this._tmpVecA.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const camRight = this._tmpVecB.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
@@ -908,7 +1010,7 @@ export class PlayerController {
 
     const walkSpeed = ch.inWater ? 2.4 : 3.2;
     const runSpeed = ch.inWater ? 4.4 : 6.8;
-    const targetSpeed = hasInput ? (sprinting && !this.combat.isAiming ? runSpeed : walkSpeed) : 0;
+    const targetSpeed = hasInput ? (sprinting && !isAiming ? runSpeed : walkSpeed) : 0;
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
@@ -918,8 +1020,7 @@ export class PlayerController {
 
     ch.speed = Math.hypot(ch.vel.x, ch.vel.z);
 
-    if (this.combat.isAiming) {
-      // Face camera forward while over-the-shoulder aiming
+    if (isAiming) {
       const aimYaw = normalizeAngle(this.camYaw + Math.PI);
       const diff = normalizeAngle(aimYaw - ch.yaw);
       ch.yaw += diff * Math.min(1, dt * 16.0);
@@ -976,9 +1077,10 @@ export class PlayerController {
     nx = THREE.MathUtils.clamp(nx, this.bounds.minX, this.bounds.maxX);
     nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
-    const rawGroundY = this.groundSampler(nx, nz);
-    const shorelineX = WORLD.beachShoreline ?? (WORLD.boardwalkOuterX + 14.8);
-    const inShallowWater = nx > shorelineX && rawGroundY < 0.25;
+    const rawGroundY = this.groundSampler(nx, nz, ch.pivot.position.y);
+    // Dry sand up to x = 64.0 never triggers water wading
+    const shorelineX = Math.max(BEACH_SHORELINE_X, WORLD.beachShoreline ?? BEACH_SHORELINE_X);
+    const inShallowWater = nx > shorelineX && nz > -280 && nz < 320 && rawGroundY < -0.02;
     let groundY = rawGroundY;
     if (inShallowWater) {
       const wadeDepth = THREE.MathUtils.clamp((nx - shorelineX) / 2.2, 0, 1) * -0.35;
@@ -990,11 +1092,13 @@ export class PlayerController {
     const jumpPressed = Boolean(input.consumePress?.('Space')) || (spaceDown && !ch._prevSpace);
     ch._prevSpace = spaceDown;
 
-    if (jumpPressed && ch.grounded && this.combat.stamina > 8) {
+    const curStamina = this.combat ? this.combat.stamina : ch.stamina;
+    if (jumpPressed && ch.grounded && curStamina > 8) {
       ch.vy = 6.2;
       ch.grounded = false;
       ch.emoting = false;
-      this.combat.stamina = Math.max(0, this.combat.stamina - 8);
+      if (this.combat) this.combat.stamina = Math.max(0, this.combat.stamina - 8);
+      else ch.stamina = Math.max(0, ch.stamina - 8);
     }
 
     let nextY;
@@ -1043,20 +1147,21 @@ export class PlayerController {
   }
 
   _computeCameraGoal(targetPos, driving) {
+    const isAiming = Boolean(this.combat?.isAiming);
     const dist = driving ? Math.max(this.camDistance, 7.2) : this.camDistance;
-    const height = driving ? 2.35 : (this.combat.isAiming ? 1.54 : 1.62);
-    const shoulder = driving ? 0.0 : (this.combat.isAiming ? 0.62 : this.camShoulder);
+    const height = driving ? 2.35 : (isAiming ? 1.54 : 1.62);
+    const shoulder = driving ? 0.0 : (isAiming ? 0.62 : this.camShoulder);
 
     const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92, targetPos.z);
     const rightVec = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
     lookAt.addScaledVector(rightVec, shoulder);
 
-    const pitch = this.camPitch - (this.combat.recoilPitchOffset || 0);
+    const pitch = this.camPitch - (this.combat?.recoilPitchOffset || 0);
     const horiz = Math.cos(pitch) * dist;
     const vert = Math.sin(pitch) * dist;
     const desiredPos = new THREE.Vector3(
       lookAt.x + Math.sin(this.camYaw) * horiz,
-      Math.max(0.45, lookAt.y + vert + (driving ? 0.6 : this.combat.isAiming ? 0.04 : 0.25)),
+      Math.max(0.45, lookAt.y + vert + (driving ? 0.6 : isAiming ? 0.04 : 0.25)),
       lookAt.z + Math.cos(this.camYaw) * horiz
     );
 
@@ -1095,7 +1200,6 @@ export class PlayerController {
     if (typeof window !== 'undefined') {
       window.removeEventListener('mousedown', this._onMouseDown);
     }
-    this.combat?.dispose();
     for (const p of this._particles) {
       this.scene.remove(p.mesh);
       if (p.disposeMat) p.mesh.material.dispose();
