@@ -1294,7 +1294,15 @@ class OceanDriveGame {
 
     if (this.oceanSwimming) {
       if (!driving && active && typeof this.oceanSwimming.updatePlayerSwimming === 'function') {
-        this.oceanSwimming.updatePlayerSwimming(dt, active, playerInput, this._groundSampler);
+        this.oceanSwimming.updatePlayerSwimming(active, dt, playerInput, {
+          camYaw: this.player.camYaw,
+          camPitch: this.player.camPitch,
+          camera: this.camera,
+          combat: this.combat,
+          bounds: this.player.bounds,
+          obstacles: this._allObstacles,
+          boxObstacles: this._allBoxObstacles,
+        });
       }
       this.oceanSwimming.update?.(dt, this.elapsed);
     }

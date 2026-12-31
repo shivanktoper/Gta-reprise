@@ -514,7 +514,7 @@ export class OceanSwimmingSystem {
    * Drives full 3D swimming & diving physics, oxygen, underwater fog, and smooth shore/pier climb-out.
    */
   updatePlayerSwimming(ch, dt, input, { camYaw, camPitch, camera, combat, bounds, obstacles, boxObstacles } = {}) {
-    if (!ch) return false;
+    if (!ch?.pivot?.position) return false;
 
     const pos = ch.pivot.position;
     const info = this.getWaterInfoAt(pos.x, pos.z, pos.y);
