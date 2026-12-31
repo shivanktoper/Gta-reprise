@@ -1,6 +1,8 @@
-
 import * as THREE from 'three';
 import { WORLD } from './WorldLayout.js';
+
+const BEACH_SHORELINE_X = Number.isFinite(WORLD.beachShoreline) ? WORLD.beachShoreline : 85.0;
+const PIER_Z_LIST = [-168, -195, -222, -249];
 
 /**
  * Upgraded Ocean, Bay & Canyon River Water Shader + Full Swimming & Diving Physics:
@@ -9,7 +11,9 @@ import { WORLD } from './WorldLayout.js';
  * - Safe guarded Fresnel sky/cloud reflection & wind-rippled sun-glint specular paths
  * - Animated seabed caustics in shallow/mid water
  * - White shoreline surf foam & wind-driven wave crests
- * - Full swimming/diving controls with reliable Pier 2 & shoreline climb-out (surfaceY + 0.95)
+ * - Consistent WORLD.beachShoreline = 85.0 alignment, exposed isSwimming state,
+ *   physical Pier 2 climb-out ladders (y = 0.42) + underside ceiling collision,
+ *   and optimized wet-cloth sheen (updates only on wetness delta, never glosses skin/hair)
  */
 export class OceanSwimmingSystem {
   constructor(scene, { weatherTime = null, atmosphere = null, groundSampler = null } = {}) {
@@ -19,12 +23,16 @@ export class OceanSwimmingSystem {
     this.groundSampler = groundSampler;
 
     this.elapsed = 0;
+    this.isSwimming = false;
     this._audioCtx = null;
     this._hudEl = null;
     this._hudFillEl = null;
     this._hudLabelEl = null;
     this._underwaterShafts = null;
+    this._pierLaddersGroup = null;
+    this._pierLadderPoints = [];
     this._attachedMaterials = new Set();
+    this._clonedWetMaterials = new Set();
     this._wetMaterialsCache = new WeakMap();
 
     this.waterUniforms = {
@@ -38,10 +46,11 @@ export class OceanSwimmingSystem {
       uFogDensity: { value: 0.0038 },
       uStormFactor: { value: 0.0 },
       uNightFactor: { value: 0.0 },
-      uWaterlineX: { value: WORLD.waterlineX - 3.0 },
+      uWaterlineX: { value: BEACH_SHORELINE_X },
     };
 
     this._createUnderwaterShafts();
+    this._createPier2ClimbLadders();
     this._createOxygenHud();
 
     if (typeof window !== 'undefined') {
@@ -219,7 +228,6 @@ export class OceanSwimmingSystem {
           float F0 = 0.024;
           float fresnel = F0 + (1.0 - F0) * pow(max(1.0 - NoV, 1e-4), 5.0);
 
-          // Turquoise-to-emerald shallow-to-mid water palette -> deep Atlantic indigo
           vec3 shallowTurquoise = uIsRiver > 0.5 ? vec3(0.16, 0.56, 0.52) : vec3(0.11, 0.82, 0.76);
           vec3 midEmerald = uIsRiver > 0.5 ? vec3(0.08, 0.36, 0.38) : vec3(0.04, 0.48, 0.46);
           vec3 deepColor = uIsRiver > 0.5 ? vec3(0.03, 0.16, 0.24) : vec3(0.02, 0.11, 0.28);
@@ -227,10 +235,11 @@ export class OceanSwimmingSystem {
           vec3 absorption = exp(-vDepth * vec3(0.64, 0.17, 0.085));
           vec3 sandBed = vec3(0.76, 0.69, 0.54);
 
-          float causticAmt = causticsPattern(vWorldPos.xz, uTime) * smoothstep(4.2, 0.35, vDepth) * clamp(uSunIntensity * 0.42, 0.12, 1.15);
+          float shallowMask = 1.0 - smoothstep(0.35, 4.2, vDepth);
+          float causticAmt = causticsPattern(vWorldPos.xz, uTime) * shallowMask * clamp(uSunIntensity * 0.42, 0.12, 1.15);
           vec3 litBed = sandBed * (0.45 + 0.55 * clamp(uSunIntensity * 0.35, 0.15, 1.0)) + vec3(0.32, 0.72, 0.68) * causticAmt;
 
-          vec3 shallowMid = mix(midEmerald, shallowTurquoise, smoothstep(1.9, 0.25, vDepth));
+          vec3 shallowMid = mix(midEmerald, shallowTurquoise, 1.0 - smoothstep(0.25, 1.9, vDepth));
           vec3 waterVolume = mix(deepColor, shallowMid, absorption.g);
           vec3 refracted = mix(waterVolume, litBed * absorption, clamp(absorption.r * 0.76, 0.0, 0.84));
 
@@ -239,7 +248,6 @@ export class OceanSwimmingSystem {
           vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.65, reflElev));
           skyRefl = mix(skyRefl, vec3(0.24, 0.28, 0.38), uStormFactor * 0.65);
 
-          // Wind-rippled sun-glint specular path (tight solar core + broken glitter path)
           vec3 sunDir = length(uSunDir) > 1e-4 ? normalize(uSunDir) : vec3(0.0, 1.0, 0.0);
           vec3 H = normalize(V + sunDir);
           float NoH = max(dot(N, H), 1e-4);
@@ -253,7 +261,7 @@ export class OceanSwimmingSystem {
 
           float foamNoise = wFbm(vWorldPos.xz * 0.45 + vec2(-uTime * 0.35, uTime * 0.12));
           float shoreWave = sin(vDepth * 9.0 - uTime * 2.8 + foamNoise * 3.0) * 0.5 + 0.5;
-          float shoreFoam = smoothstep(0.62, 0.05, vDepth) * smoothstep(0.32, 0.78, foamNoise + shoreWave * 0.32);
+          float shoreFoam = (1.0 - smoothstep(0.05, 0.62, vDepth)) * smoothstep(0.32, 0.78, foamNoise + shoreWave * 0.32);
           float crestFoam = vFoamCrest * smoothstep(0.45, 0.85, foamNoise) * (0.28 + uStormFactor * 0.72);
           float totalFoam = clamp(shoreFoam + crestFoam, 0.0, 0.92) * (1.0 - uIsRiver * 0.55);
 
@@ -307,6 +315,52 @@ export class OceanSwimmingSystem {
     this.scene.add(group);
   }
 
+  /**
+   * Builds physical yellow-steel climb ladders along Pier 2 (-195) and harbor piers
+   * so swimmers have clear visual & physical climb-out exits up onto y = 0.42.
+   */
+  _createPier2ClimbLadders() {
+    const group = new THREE.Group();
+    group.name = 'Pier2ClimbLadders';
+
+    const railMat = new THREE.MeshStandardMaterial({ color: '#e6b82e', roughness: 0.35, metalness: 0.72 });
+    const railGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.85, 8);
+    const rungGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.56, 8);
+    rungGeo.rotateZ(Math.PI * 0.5);
+
+    const buildLadder = (x, z, rotY, deckX, deckZ, deckY = 0.44) => {
+      const lg = new THREE.Group();
+      lg.position.set(x, -0.32, z);
+      lg.rotation.y = rotY;
+      for (const rx of [-0.28, 0.28]) {
+        const rail = new THREE.Mesh(railGeo, railMat);
+        rail.position.set(rx, 0, 0);
+        lg.add(rail);
+      }
+      for (let r = 0; r < 6; r++) {
+        const rung = new THREE.Mesh(rungGeo, railMat);
+        rung.position.set(0, -0.68 + r * 0.28, 0);
+        lg.add(rung);
+      }
+      group.add(lg);
+      this._pierLadderPoints.push({ x, z, deckX, deckZ, deckY });
+    };
+
+    // Pier 2 (z = -195) side & end ladders + Marina Dock ladders
+    buildLadder(104, -198.15, Math.PI, 104, -195.8, 0.44);
+    buildLadder(104, -191.85, 0, 104, -194.2, 0.44);
+    buildLadder(142.1, -195, Math.PI * 0.5, 139.8, -195, 0.44);
+    buildLadder(82, -198.15, Math.PI, 82, -195.8, 0.44);
+    for (const pz of [-168, -222, -249]) {
+      buildLadder(142.1, pz, Math.PI * 0.5, 139.8, pz, 0.44);
+    }
+    buildLadder(56.15, -182, Math.PI * 0.5, 53.6, -182, 0.42);
+    buildLadder(56.15, -208, Math.PI * 0.5, 53.6, -208, 0.42);
+
+    this._pierLaddersGroup = group;
+    this.scene.add(group);
+  }
+
   _createOxygenHud() {
     if (typeof document === 'undefined') return;
     let el = document.getElementById('swim-oxygen-hud');
@@ -357,6 +411,33 @@ export class OceanSwimmingSystem {
     }
   }
 
+  _isUnderPierOrDock(x, z) {
+    if (x >= 12 && x <= 55.2 && z >= -264 && z <= -132) {
+      return true;
+    }
+    for (const pz of PIER_Z_LIST) {
+      if (x >= 54 && x <= 141.2 && Math.abs(z - pz) <= 2.65) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _findNearestPierLadder(x, z, maxDist = 2.9) {
+    let best = null;
+    let bestD2 = maxDist * maxDist;
+    for (const lp of this._pierLadderPoints) {
+      const dx = x - lp.x;
+      const dz = z - lp.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = lp;
+      }
+    }
+    return best;
+  }
+
   getWaterInfoAt(x, z, currentY = 0) {
     // 1. Mount Leonida Canyon River
     if (z >= -1150 && z <= -530) {
@@ -377,7 +458,7 @@ export class OceanSwimmingSystem {
       if (x >= 12 && x <= 56 && z >= -264 && z <= -132) {
         return { inWater: false, surfaceY: -0.22, bedY: -3.5, depth: 0, zone: 'none' };
       }
-      for (const pz of [-168, -195, -222, -249]) {
+      for (const pz of PIER_Z_LIST) {
         if (x >= 54 && x <= 142 && Math.abs(z - pz) <= 3.1) {
           return { inWater: false, surfaceY: -0.22, bedY: -3.5, depth: 0, zone: 'none' };
         }
@@ -392,10 +473,9 @@ export class OceanSwimmingSystem {
       return { inWater: false, surfaceY: -0.24, bedY: -3.8, depth: 0, zone: 'none' };
     }
 
-    // 4. Atlantic Ocean along Ocean Drive & South Beach (z in [-280..280])
-    if (z >= -280 && z <= 280 && x >= WORLD.waterlineX - 3.0) {
-      const shoreX = WORLD.waterlineX - 3.0;
-      const bedY = Math.max(-4.2, -0.22 - (x - shoreX) * 0.21);
+    // 4. Atlantic Ocean along Ocean Drive & South Beach (z in [-280..280], consistent WORLD.beachShoreline = 85.0)
+    if (z >= -280 && z <= 280 && x >= BEACH_SHORELINE_X) {
+      const bedY = Math.max(-4.2, -0.22 - (x - BEACH_SHORELINE_X) * 0.21);
       const wave = Math.sin(x * 0.15 + this.elapsed * 1.4) * 0.08;
       const surfaceY = -0.22 + wave;
       const depth = Math.max(0, surfaceY - bedY);
@@ -415,9 +495,10 @@ export class OceanSwimmingSystem {
 
   _isNearDockOrShore(x, z, info) {
     if (info.depth < 1.65) return true;
+    if (this._findNearestPierLadder(x, z, 3.2)) return true;
     if (x >= 10 && x <= 146 && z >= -266 && z <= -128) {
       if (x <= 60) return true;
-      for (const pz of [-168, -195, -222, -249]) {
+      for (const pz of PIER_Z_LIST) {
         if (Math.abs(z - pz) <= 6.2) return true;
       }
     }
@@ -429,32 +510,54 @@ export class OceanSwimmingSystem {
     return false;
   }
 
+  /**
+   * Applies damp fabric sheen only when wetness delta exceeds 0.015,
+   * never glossing skin, hair, eyes, or weapons, and tracks cloned materials for disposal.
+   */
   applyWetClothesSheen(ch, wetness) {
     if (!ch?.pivot) return;
     const w = THREE.MathUtils.clamp(wetness, 0, 1);
+    const prevW = ch.pivot.userData.__lastAppliedWetness;
+    if (typeof prevW === 'number' && Math.abs(prevW - w) < 0.015) {
+      return;
+    }
+    ch.pivot.userData.__lastAppliedWetness = w;
 
     if (!ch.pivot.userData.__wetMatCloned) {
       ch.pivot.userData.__wetMatCloned = true;
       ch.pivot.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
         const label = `${obj.name || ''}`.toLowerCase();
-        if (/eye|cornea|glass|lens|teeth|weapon|gun/.test(label)) return;
+        if (/eye|cornea|glass|lens|teeth|weapon|gun|hair|brow|lash|beard|skin|face|head|hand|flesh/.test(label)) return;
+
+        const cloneIfCloth = (m) => {
+          if (!m || typeof m.roughness !== 'number') return m;
+          const mLabel = `${m.name || ''}`.toLowerCase();
+          if (m.transparent || (m.userData?.viceSurfaceType ?? 0) > 0.5) return m;
+          if (/eye|cornea|glass|lens|teeth|weapon|gun|hair|brow|lash|beard|skin|face|head|hand|flesh/.test(mLabel)) return m;
+          if ((m.metalness ?? 0) > 0.72) return m;
+          const cloned = m.clone ? m.clone() : m;
+          if (cloned !== m) this._clonedWetMaterials.add(cloned);
+          return cloned;
+        };
+
         obj.material = Array.isArray(obj.material)
-          ? obj.material.map((m) => (m && m.clone ? m.clone() : m))
-          : (obj.material.clone ? obj.material.clone() : obj.material);
+          ? obj.material.map(cloneIfCloth)
+          : cloneIfCloth(obj.material);
       });
     }
 
     ch.pivot.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
       const objLabel = `${obj.name || ''}`.toLowerCase();
-      if (/eye|cornea|glass|lens|teeth|weapon|gun/.test(objLabel)) return;
+      if (/eye|cornea|glass|lens|teeth|weapon|gun|hair|brow|lash|beard|skin|face|head|hand|flesh/.test(objLabel)) return;
 
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of mats) {
         if (!mat || typeof mat.roughness !== 'number') continue;
         const matLabel = `${mat.name || ''}`.toLowerCase();
-        if (mat.transparent || /eye|cornea|glass|lens|teeth|weapon|gun/.test(matLabel)) {
+        if (mat.transparent || (mat.userData?.viceSurfaceType ?? 0) > 0.5) continue;
+        if (/eye|cornea|glass|lens|teeth|weapon|gun|hair|brow|lash|beard|skin|face|head|hand|flesh/.test(matLabel)) {
           continue;
         }
         if ((mat.metalness ?? 0) > 0.72) continue;
@@ -466,9 +569,9 @@ export class OceanSwimmingSystem {
           });
         }
         const base = this._wetMaterialsCache.get(mat);
-        mat.roughness = THREE.MathUtils.lerp(base.baseRoughness, Math.max(0.16, base.baseRoughness * 0.42), w);
+        mat.roughness = THREE.MathUtils.lerp(base.baseRoughness, Math.max(0.18, base.baseRoughness * 0.45), w);
         if ('clearcoat' in mat) {
-          mat.clearcoat = THREE.MathUtils.lerp(base.baseClearcoat, Math.max(base.baseClearcoat, 0.55), w);
+          mat.clearcoat = THREE.MathUtils.lerp(base.baseClearcoat, Math.max(base.baseClearcoat, 0.48), w);
         }
       }
     });
@@ -505,9 +608,27 @@ export class OceanSwimmingSystem {
     src.start(now);
   }
 
-  updatePlayerSwimming(ch, dt, input, { camYaw, camPitch, camera, combat, bounds, obstacles, boxObstacles } = {}) {
-    if (!ch?.pivot?.position) return false;
+  updatePlayerSwimming(ch, dt, input, optsOrGroundSampler = {}) {
+    if (!ch?.pivot?.position) {
+      this.isSwimming = false;
+      return false;
+    }
 
+    if (typeof optsOrGroundSampler === 'function') {
+      this.groundSampler = optsOrGroundSampler;
+    }
+    const opts = (optsOrGroundSampler && typeof optsOrGroundSampler === 'object') ? optsOrGroundSampler : {};
+    const {
+      camYaw = ch.yaw || 0,
+      camPitch = 0,
+      camera = null,
+      combat = null,
+      bounds = null,
+      obstacles = null,
+      boxObstacles = null,
+    } = opts;
+
+    const menuLocked = typeof window !== 'undefined' && Boolean(window.__viceMenuLocked || window.__viceModalOpen);
     const pos = ch.pivot.position;
     const info = this.getWaterInfoAt(pos.x, pos.z, pos.y);
     const wasSwimming = Boolean(ch.swimming);
@@ -515,6 +636,7 @@ export class OceanSwimmingSystem {
     const shouldSwim = info.inWater && (wasSwimming ? info.depth > 0.62 : info.depth > 0.85);
     ch.swimming = shouldSwim;
     ch.inWater = info.inWater;
+    this.isSwimming = shouldSwim;
 
     if (typeof ch.oxygen !== 'number') ch.oxygen = 100;
     if (typeof ch.wetness !== 'number') ch.wetness = 0;
@@ -532,6 +654,10 @@ export class OceanSwimmingSystem {
       this._updateUnderwaterVisuals(camera, info.surfaceY, false);
       if (this._hudEl) this._hudEl.style.display = 'none';
       return false;
+    }
+
+    if (menuLocked || !input) {
+      return true;
     }
 
     if (!wasSwimming) {
@@ -577,14 +703,15 @@ export class OceanSwimmingSystem {
     }
 
     const treadY = info.surfaceY - 1.24;
+    const nearLadder = this._findNearestPierLadder(pos.x, pos.z, 3.0);
     const nearEdge = this._isNearDockOrShore(pos.x, pos.z, info);
     let targetVy = 0;
 
     if (diveDown) {
       targetVy = -2.9;
     } else if (swimUp) {
-      if (nearEdge && pos.y >= treadY - 0.55) {
-        targetVy = 4.2;
+      if ((nearLadder || nearEdge) && pos.y >= treadY - 0.65) {
+        targetVy = 4.4;
       } else if (pos.y < treadY) {
         targetVy = 3.5;
       } else {
@@ -642,12 +769,33 @@ export class OceanSwimmingSystem {
 
     const nextInfo = this.getWaterInfoAt(nx, nz, ny);
     const minBedY = (nextInfo.inWater ? nextInfo.bedY : info.bedY) + 0.12;
-    const allowClimb = swimUp && (nearEdge || pos.y >= treadY - 0.55);
+    const allowClimb = swimUp && (Boolean(nearLadder) || nearEdge || pos.y >= treadY - 0.55);
     const surfaceRef = nextInfo.inWater ? nextInfo.surfaceY : info.surfaceY;
-    // Raised climbCap (surfaceY + 0.95) ensures smooth step-up onto y = 0.42 Pier 2 even at wave troughs
-    const climbCap = nearEdge ? 0.95 : 0.45;
-    const maxSurfaceY = surfaceRef + (allowClimb ? climbCap : -0.62);
-    ny = THREE.MathUtils.clamp(ny, minBedY, Math.max(minBedY + 0.2, maxSurfaceY));
+    const climbCap = (nearLadder || nearEdge) ? 0.95 : 0.45;
+    let maxSurfaceY = surfaceRef + (allowClimb ? climbCap : -0.62);
+
+    // Underside ceiling collision: keep swimmers underneath docks/piers below plank underside (0.16)
+    const underPier = this._isUnderPierOrDock(nx, nz);
+    if (underPier && pos.y < 0.14) {
+      const underCeilingFootY = Math.max(minBedY + 0.15, -1.36);
+      maxSurfaceY = Math.min(maxSurfaceY, underCeilingFootY);
+      if (ny >= underCeilingFootY) {
+        ch.vy = Math.min(0, ch.vy);
+      }
+    }
+
+    ny = THREE.MathUtils.clamp(ny, minBedY, Math.max(minBedY + 0.15, maxSurfaceY));
+
+    // Physical Pier 2 / Dock ladder climb-out onto deck at y = 0.42
+    if (swimUp && nearLadder && ny >= 0.08 && !underPier) {
+      nx = nearLadder.deckX;
+      nz = nearLadder.deckZ;
+      ny = nearLadder.deckY;
+      ch.vy = 0;
+      ch.vel.set(0, 0, 0);
+      ch.swimming = false;
+      this.isSwimming = false;
+    }
 
     ch.grounded = ny <= minBedY + 0.06;
     pos.set(nx, ny, nz);
@@ -671,14 +819,16 @@ export class OceanSwimmingSystem {
         ch.oxygen < 25
           ? 'linear-gradient(90deg,#ff3b58,#ff7d47)'
           : 'linear-gradient(90deg,#2ad4ff,#7efce8)';
-      this._hudLabelEl.textContent = headSubmerged
-        ? `DIVING · O2 ${Math.round(ch.oxygen)}% · [SPACE] UP [C] DIVE`
-        : `SWIMMING · [SPACE] UP/CLIMB [C] DIVE [SHIFT] SPRINT`;
+      this._hudLabelEl.textContent = nearLadder
+        ? 'PIER LADDER · PRESS [SPACE] TO CLIMB OUT'
+        : headSubmerged
+          ? `DIVING · O2 ${Math.round(ch.oxygen)}% · [SPACE] UP [C] DIVE`
+          : 'SWIMMING · [SPACE] UP/CLIMB [C] DIVE [SHIFT] SPRINT';
     }
 
     this._updateUnderwaterVisuals(camera, info.surfaceY, true);
 
-    return true;
+    return ch.swimming;
   }
 
   _updateUnderwaterVisuals(camera, surfaceY, inWaterContext) {
@@ -744,6 +894,7 @@ export class OceanSwimmingSystem {
   }
 
   dispose() {
+    this.isSwimming = false;
     if (this._underwaterShafts) {
       this._underwaterShafts.traverse((o) => {
         if (o.geometry) o.geometry.dispose();
@@ -751,16 +902,39 @@ export class OceanSwimmingSystem {
       });
       this.scene.remove(this._underwaterShafts);
     }
+    if (this._pierLaddersGroup) {
+      const disposedGeos = new Set();
+      const disposedMats = new Set();
+      this._pierLaddersGroup.traverse((o) => {
+        if (o.geometry && !disposedGeos.has(o.geometry)) {
+          disposedGeos.add(o.geometry);
+          o.geometry.dispose();
+        }
+        if (o.material && !disposedMats.has(o.material)) {
+          disposedMats.add(o.material);
+          o.material.dispose();
+        }
+      });
+      this.scene.remove(this._pierLaddersGroup);
+    }
     for (const m of this._attachedMaterials) {
       m.dispose();
     }
     this._attachedMaterials.clear();
+    for (const wm of this._clonedWetMaterials) {
+      wm?.dispose?.();
+    }
+    this._clonedWetMaterials.clear();
+
     if (this._hudEl && this._hudEl.parentNode) {
       this._hudEl.parentNode.removeChild(this._hudEl);
     }
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
+    }
+    if (typeof window !== 'undefined' && window.__oceanSystem === this) {
+      window.__oceanSystem = null;
     }
   }
 }

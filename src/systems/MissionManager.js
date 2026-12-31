@@ -1,6 +1,8 @@
-
 import * as THREE from 'three';
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
+
+const MEDALS_STORAGE_KEY = 'ocean_drive_mission_medals_v1';
+const MEDAL_RANK = { BRONZE: 1, SILVER: 2, GOLD: 3 };
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -13,11 +15,11 @@ function escapeHtml(str) {
 
 /**
  * 50-Mission "Neon Tide" Story Campaign Manager:
- * - 5 Acts x 10 Missions across all 5 regions (Ocean Drive, Downtown, Harbor, Mount Leonida, Starlight Hills)
- * - Displays live waypoint distance (m) in the HUD objective bar
- * - Fails active mission immediately on player death (combat.health <= 0 or onPlayerWasted)
- * - Integrates CinematicCutsceneSystem (2.39:1 letterbox) & 3 Interconnected Endings
- * - Retry failed mission on [BACKSPACE] or [F5] (leaving [R] free for weapon reload)
+ * - 5 Acts x 10 Missions across all 5 regions
+ * - Bronze / Silver / Gold Replay Medals persisted per mission
+ * - Live waypoint distance (m) in HUD objective bar
+ * - Fails active mission immediately on player death
+ * - Integrates Spline CinematicCutsceneSystem & branching choice consequences
  */
 export class MissionManager {
   constructor(scene, options = {}) {
@@ -33,6 +35,12 @@ export class MissionManager {
     this.onWeaponUnlocked = options.onWeaponUnlocked || null;
 
     this.completed = new Set();
+    this.medals = this._loadMedals();
+    for (const idStr of Object.keys(this.medals)) {
+      const idNum = Number(idStr);
+      if (Number.isFinite(idNum) && idNum > 0) this.completed.add(idNum);
+    }
+
     this.activeMission = null;
     this.failedMissionId = null;
     this.menuOpen = false;
@@ -51,6 +59,52 @@ export class MissionManager {
     this._buildUI();
 
     this.startMission(1, { silentIntro: false });
+  }
+
+  _loadMedals() {
+    try {
+      const raw = localStorage.getItem(MEDALS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _saveMedals() {
+    try {
+      localStorage.setItem(MEDALS_STORAGE_KEY, JSON.stringify(this.medals));
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  getMedal(id) {
+    return this.medals[String(id)] || null;
+  }
+
+  exportProgress() {
+    return {
+      completed: Array.from(this.completed),
+      medals: { ...this.medals },
+      activeMissionId: this.activeMission?.id || null,
+    };
+  }
+
+  importProgress(data) {
+    if (!data || typeof data !== 'object') return;
+    if (Array.isArray(data.completed)) {
+      this.completed = new Set(data.completed.map(Number).filter(Boolean));
+    }
+    if (data.medals && typeof data.medals === 'object') {
+      this.medals = { ...data.medals };
+      this._saveMedals();
+    }
+    if (data.activeMissionId) {
+      this.startMission(data.activeMissionId, { silentIntro: true });
+    }
+    this._refreshUI();
   }
 
   _resolveWorldPos(x, z) {
@@ -305,6 +359,10 @@ export class MissionManager {
     const list = MISSIONS_50.filter((m) => m.act === this.selectedAct);
     for (const m of list) {
       const isDone = this.completed.has(m.id);
+      const medal = this.getMedal(m.id);
+      const medalTag = medal
+        ? ` · ${medal === 'GOLD' ? '🥇 GOLD' : medal === 'SILVER' ? '🥈 SILVER' : '🥉 BRONZE'}`
+        : isDone ? ' · COMPLETED' : '';
       const isActive = this.activeMission?.id === m.id;
       const row = document.createElement('div');
       Object.assign(row.style, {
@@ -321,7 +379,7 @@ export class MissionManager {
         <div>
           <div style="font-size:12.5px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:${isActive ? '#d4b26a' : '#eef0f4'};">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
           <div style="font-size:10px;letter-spacing:0.12em;color:rgba(238,240,244,0.55);margin-top:2px;">
-            ${escapeHtml(m.region)} · ${escapeHtml(m.type.toUpperCase())} · +$${m.reward.toLocaleString('en-US')}${m.weaponUnlock ? ` · UNLOCKS ${escapeHtml(m.weaponUnlock.toUpperCase())}` : ''}${isDone ? ' · COMPLETED' : ''}
+            ${escapeHtml(m.region)} · ${escapeHtml(m.type.toUpperCase())} · +$${m.reward.toLocaleString('en-US')}${m.weaponUnlock ? ` · UNLOCKS ${escapeHtml(m.weaponUnlock.toUpperCase())}` : ''}${medalTag}
           </div>
           <div style="font-size:11.5px;color:rgba(238,240,244,0.78);margin-top:4px;">${escapeHtml(m.summary)}</div>
         </div>
@@ -459,8 +517,12 @@ export class MissionManager {
     this.banner.style.display = 'none';
     this._clearDynamicEntities();
 
+    const conseq = this.cutscene?.getConsequences?.() || { wantedHeatMult: 1 };
+    const startStars = def.wantedLevel
+      ? Math.max(1, Math.min(5, Math.round(def.wantedLevel * (conseq.wantedHeatMult || 1))))
+      : 0;
     if (this.wanted) {
-      this.wanted.setWantedLevel(def.wantedLevel || 0);
+      this.wanted.setWantedLevel(startStars);
     }
 
     this.activeMission = {
@@ -477,8 +539,11 @@ export class MissionManager {
       moralChoice: def.moralChoice || null,
       cutscene: def.cutscene || null,
       isEndingFinale: Boolean(def.isEndingFinale),
+      medalThresholds: def.medalThresholds || { gold: 60, silver: 90, bronze: 140 },
       stepIndex: 0,
       timer: def.timeLimit ?? null,
+      missionElapsed: 0,
+      startHealth: this.combat?.health ?? 100,
       waypoint: null,
       radius: 6.5,
       tag: def.code,
@@ -562,9 +627,13 @@ export class MissionManager {
     if (m.moralChoice && this.cutscene) {
       this.cutscene.presentChoice({
         ...m.moralChoice,
-        onChoose: (_pick, opt) => {
+        onChoose: (pick, opt) => {
           if (opt?.bonusCredits) {
             this.onCreditsAwarded?.(opt.bonusCredits, id);
+          }
+          if (pick === 'A' && typeof window !== 'undefined') {
+            window.__viceRespect = (window.__viceRespect || 0) + 15;
+            window.dispatchEvent(new CustomEvent('vice:respect-changed', { detail: { delta: 15, total: window.__viceRespect } }));
           }
           finalize();
         },
@@ -641,14 +710,30 @@ export class MissionManager {
     return null;
   }
 
+  _evaluateMedal(m) {
+    const elapsed = m?.missionElapsed ?? 999;
+    const th = m?.medalThresholds || { gold: 60, silver: 90, bronze: 140 };
+    if (elapsed <= th.gold) return 'GOLD';
+    if (elapsed <= th.silver) return 'SILVER';
+    return 'BRONZE';
+  }
+
   _completeMission(id) {
     const m = this.activeMission;
     const firstClear = !this.completed.has(id);
     this.completed.add(id);
 
+    const earnedMedal = this._evaluateMedal(m);
+    const prevMedal = this.medals[String(id)];
+    if (!prevMedal || MEDAL_RANK[earnedMedal] > (MEDAL_RANK[prevMedal] || 0)) {
+      this.medals[String(id)] = earnedMedal;
+      this._saveMedals();
+    }
+
     const def = MISSIONS_50.find((x) => x.id === id);
     const baseReward = def?.reward || m?.reward || 500;
-    const payout = firstClear ? baseReward : Math.round(baseReward * 0.45);
+    const medalBonus = earnedMedal === 'GOLD' ? 250 : earnedMedal === 'SILVER' ? 100 : 0;
+    const payout = (firstClear ? baseReward : Math.round(baseReward * 0.45)) + medalBonus;
     this.onCreditsAwarded?.(payout, id);
 
     if (def?.weaponUnlock) {
@@ -670,10 +755,11 @@ export class MissionManager {
       this.dialogue.startSequence(outro, { autoAdvanceMs: 3600 });
     }
 
+    const medalIcon = earnedMedal === 'GOLD' ? '🥇 GOLD' : earnedMedal === 'SILVER' ? '🥈 SILVER' : '🥉 BRONZE';
     const unlockText = def?.weaponUnlock ? ` · Unlocked ${def.weaponUnlock}` : '';
     const nextId = id < 50 ? id + 1 : null;
     this._showBanner(
-      id === 50 ? 'NEON TIDE CONQUERED' : `${def?.code || 'MISSION'} PASSED`,
+      id === 50 ? 'NEON TIDE CONQUERED' : `${def?.code || 'MISSION'} PASSED · ${medalIcon}`,
       `+$${payout.toLocaleString('en-US')}${unlockText}${nextId ? ` · Next: M${String(nextId).padStart(2, '0')} ready` : ' · All 50 Missions Complete!'}`,
       '#d4b26a'
     );
@@ -794,11 +880,14 @@ export class MissionManager {
     }
 
     const menuLocked = Boolean(this.menuOpen || (typeof window !== 'undefined' && window.__viceMenuLocked));
-    if (m.timer !== null && !menuLocked && !this.dialogue?.isCutsceneLocked?.() && !this.cutscene?.isActive?.()) {
-      m.timer -= dt;
-      if (m.timer <= 0) {
-        this._failMission('Time expired before completing the objective');
-        return;
+    if (!menuLocked && !this.dialogue?.isCutsceneLocked?.() && !this.cutscene?.isActive?.()) {
+      m.missionElapsed += dt;
+      if (m.timer !== null) {
+        m.timer -= dt;
+        if (m.timer <= 0) {
+          this._failMission('Time expired before completing the objective');
+          return;
+        }
       }
     }
 

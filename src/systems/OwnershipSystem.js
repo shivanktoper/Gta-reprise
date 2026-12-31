@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 
 const STORAGE_KEY = 'ocean_drive_ownership_v1';
@@ -9,6 +8,7 @@ export const PROPERTIES = [
     name: 'Ocean Drive Art Deco Condo',
     district: 'OCEAN DRIVE',
     price: 15000,
+    passiveIncome: 350,
     garageSlots: 2,
     hasHelipad: false,
     x: -16,
@@ -19,13 +19,14 @@ export const PROPERTIES = [
       { id: 'gold_deco', label: 'Art Deco Gold', wall: '#28221b', accent: '#d4b26a', light: '#ffd480' },
       { id: 'minimal_zen', label: 'Coastal Zen', wall: '#e5dfd5', accent: '#58b4a6', light: '#fff2de' },
     ],
-    description: 'Oceanfront studio suite with neon balcony, save bed, wardrobe & 2-car garage.',
+    description: 'Oceanfront studio suite with neon balcony, save bed, wardrobe, 2-car garage & $350/min rental income.',
   },
   {
     id: 'downtown_penthouse',
     name: 'Downtown Glass Penthouse',
     district: 'DOWNTOWN VICE',
     price: 45000,
+    passiveIncome: 950,
     garageSlots: 4,
     hasHelipad: false,
     x: -176,
@@ -36,25 +37,26 @@ export const PROPERTIES = [
       { id: 'gold_deco', label: 'Executive Gold', wall: '#1b1916', accent: '#d4b26a', light: '#ffe1a8' },
       { id: 'minimal_zen', label: 'Monolith White', wall: '#cfd6df', accent: '#2b3240', light: '#e8f1ff' },
     ],
-    description: 'Panoramic high-rise loft overlooking National Bank Plaza with 4-car vault garage.',
+    description: 'Panoramic high-rise loft overlooking National Bank Plaza with 4-car vault garage & $950/min passive returns.',
   },
   {
     id: 'starlight_villa',
     name: 'Starlight Cliffside Villa',
     district: 'STARLIGHT HILLS',
     price: 120000,
+    passiveIncome: 2200,
     garageSlots: 6,
     hasHelipad: true,
     x: -680,
     y: 38,
-    z: -520,
-    interiorSpawn: { x: -676, z: -516 },
+    z: -120,
+    interiorSpawn: { x: -676, z: -116 },
     themeOptions: [
       { id: 'gold_deco', label: 'Mogul Estate', wall: '#241e18', accent: '#d4b26a', light: '#ffd685' },
       { id: 'neon_miami', label: 'Afterhours Villa', wall: '#161426', accent: '#e288b4', light: '#5ad1e8' },
       { id: 'minimal_zen', label: 'Mediterranean Limestone', wall: '#ece4d8', accent: '#7c6244', light: '#fff4df' },
     ],
-    description: 'Hilltop mansion with infinity overlook, save suite, 6-car gallery & private helipad.',
+    description: 'Hilltop mansion in Starlight Hills with infinity overlook, 6-car gallery, private helipad & $2,200/min dividends.',
   },
 ];
 
@@ -139,6 +141,9 @@ export class OwnershipSystem {
     this.scene.add(this._markersGroup);
     this._markers = [];
     this._underglowLight = null;
+    this._plateMesh = null;
+    this._plateTexture = null;
+    this._passiveTimer = 0;
 
     this.dealershipPos = { x: -122, z: -22 };
     this.wardrobePos = { x: -14, z: 42 };
@@ -181,24 +186,29 @@ export class OwnershipSystem {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return this._defaultState();
       const parsed = JSON.parse(raw);
-      const def = this._defaultState();
-      return {
-        ...def,
-        ...parsed,
-        propertyThemes: { ...def.propertyThemes, ...(parsed.propertyThemes || {}) },
-        customs: { ...def.customs, ...(parsed.customs || {}) },
-        ownedProperties: Array.isArray(parsed.ownedProperties) ? parsed.ownedProperties : def.ownedProperties,
-        ownedVehicles: Array.isArray(parsed.ownedVehicles) && parsed.ownedVehicles.length ? parsed.ownedVehicles : def.ownedVehicles,
-        ownedOutfits: Array.isArray(parsed.ownedOutfits) && parsed.ownedOutfits.length ? parsed.ownedOutfits : def.ownedOutfits,
-        unlockedPaints: Array.isArray(parsed.unlockedPaints) && parsed.unlockedPaints.length ? parsed.unlockedPaints : def.unlockedPaints,
-        unlockedRims: Array.isArray(parsed.unlockedRims) && parsed.unlockedRims.length ? parsed.unlockedRims : def.unlockedRims,
-        unlockedTurbos: Array.isArray(parsed.unlockedTurbos) && parsed.unlockedTurbos.length ? parsed.unlockedTurbos : def.unlockedTurbos,
-        unlockedNeons: Array.isArray(parsed.unlockedNeons) && parsed.unlockedNeons.length ? parsed.unlockedNeons : def.unlockedNeons,
-        unlockedPlates: Array.isArray(parsed.unlockedPlates) && parsed.unlockedPlates.length ? parsed.unlockedPlates : def.unlockedPlates,
-      };
+      return this._normalizeState(parsed);
     } catch {
       return this._defaultState();
     }
+  }
+
+  _normalizeState(parsed) {
+    const def = this._defaultState();
+    if (!parsed || typeof parsed !== 'object') return def;
+    return {
+      ...def,
+      ...parsed,
+      propertyThemes: { ...def.propertyThemes, ...(parsed.propertyThemes || {}) },
+      customs: { ...def.customs, ...(parsed.customs || {}) },
+      ownedProperties: Array.isArray(parsed.ownedProperties) ? parsed.ownedProperties : def.ownedProperties,
+      ownedVehicles: Array.isArray(parsed.ownedVehicles) && parsed.ownedVehicles.length ? parsed.ownedVehicles : def.ownedVehicles,
+      ownedOutfits: Array.isArray(parsed.ownedOutfits) && parsed.ownedOutfits.length ? parsed.ownedOutfits : def.ownedOutfits,
+      unlockedPaints: Array.isArray(parsed.unlockedPaints) && parsed.unlockedPaints.length ? parsed.unlockedPaints : def.unlockedPaints,
+      unlockedRims: Array.isArray(parsed.unlockedRims) && parsed.unlockedRims.length ? parsed.unlockedRims : def.unlockedRims,
+      unlockedTurbos: Array.isArray(parsed.unlockedTurbos) && parsed.unlockedTurbos.length ? parsed.unlockedTurbos : def.unlockedTurbos,
+      unlockedNeons: Array.isArray(parsed.unlockedNeons) && parsed.unlockedNeons.length ? parsed.unlockedNeons : def.unlockedNeons,
+      unlockedPlates: Array.isArray(parsed.unlockedPlates) && parsed.unlockedPlates.length ? parsed.unlockedPlates : def.unlockedPlates,
+    };
   }
 
   _saveState() {
@@ -207,6 +217,28 @@ export class OwnershipSystem {
     } catch {
       // Storage disabled gracefully
     }
+  }
+
+  exportState() {
+    return JSON.parse(JSON.stringify(this.state));
+  }
+
+  importState(saved) {
+    if (!saved) return;
+    this.state = this._normalizeState(saved);
+    this._saveState();
+    this._refreshMarkerColors();
+    this._applySavedOutfit();
+    this._applySavedVehicleCustoms();
+  }
+
+  getTotalPassiveIncomePerCycle() {
+    let total = 0;
+    for (const pid of this.state.ownedProperties) {
+      const prop = PROPERTIES.find((p) => p.id === pid);
+      if (prop?.passiveIncome) total += prop.passiveIncome;
+    }
+    return total;
   }
 
   _sampleGround(x, z) {
@@ -527,7 +559,7 @@ export class OwnershipSystem {
     info.style.cssText = 'padding:14px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);';
     info.innerHTML = `
       <div style="font-size:13px;line-height:1.5;color:rgba(238,240,244,0.88);">${escapeHtml(prop.description)}</div>
-      <div style="font-size:11px;color:#d4b26a;margin-top:8px;">Garage Capacity: ${prop.garageSlots} Vehicles${prop.hasHelipad ? ' · Private Helipad Included' : ''}</div>
+      <div style="font-size:11px;color:#d4b26a;margin-top:8px;">Garage Capacity: ${prop.garageSlots} Vehicles · Passive Yield: +$${prop.passiveIncome}/45s${prop.hasHelipad ? ' · Private Helipad Included' : ''}</div>
     `;
     this.bodyEl.appendChild(info);
 
@@ -556,7 +588,7 @@ export class OwnershipSystem {
         this._saveState();
         this._refreshMarkerColors();
         this.dialogue?.startSequence?.(
-          [{ speaker: 'RAFAEL', text: `Deed recorded for ${prop.name}. Your private garage, save suite, and interior lighting are now live.` }],
+          [{ speaker: 'RAFAEL', text: `Deed recorded for ${prop.name}. Passive income (+$${prop.passiveIncome}) & private garage are now live.` }],
           { autoAdvanceMs: 3600 }
         );
         this._renderModal();
@@ -864,7 +896,7 @@ export class OwnershipSystem {
     const plateRow = document.createElement('div');
     plateRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:6px;';
     plateRow.innerHTML = `
-      <span style="font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;">CUSTOM PLATE ($250 once per plate):</span>
+      <span style="font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;">3D LICENSE PLATE ($250 once per plate):</span>
       <input id="custom-plate-input" type="text" maxlength="8" value="${escapeHtml(c.plate)}" style="padding:6px 10px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.45);color:#eef0f4;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;width:120px;" />
       <button id="save-plate-btn" type="button" style="padding:6px 12px;border-radius:5px;border:1px solid rgba(212,178,106,0.55);background:rgba(212,178,106,0.18);color:#eef0f4;font-size:10.5px;font-weight:600;cursor:pointer;">APPLY PLATE</button>
     `;
@@ -893,6 +925,72 @@ export class OwnershipSystem {
     this.bodyEl.appendChild(plateRow);
   }
 
+  _update3DLicensePlate(root, plateText) {
+    if (!root) return;
+    if (this._plateMesh) {
+      this._plateMesh.parent?.remove(this._plateMesh);
+      this._plateMesh.geometry?.dispose?.();
+      this._plateMesh.material?.dispose?.();
+      this._plateMesh = null;
+    }
+    if (this._plateTexture) {
+      this._plateTexture.dispose();
+      this._plateTexture = null;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, '#f3f6fa');
+    grad.addColorStop(0.7, '#e2e9f2');
+    grad.addColorStop(1, '#58c9d8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 128);
+    ctx.strokeStyle = '#d4b26a';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(4, 4, 248, 120);
+
+    ctx.fillStyle = '#c9386b';
+    ctx.font = 'bold 20px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('VICE CITY', 128, 30);
+
+    ctx.fillStyle = '#142033';
+    ctx.font = '900 48px "Segoe UI", monospace';
+    ctx.fillText(String(plateText || 'VICE06').toUpperCase(), 128, 92);
+
+    this._plateTexture = new THREE.CanvasTexture(canvas);
+    this._plateTexture.colorSpace = THREE.SRGBColorSpace;
+    this._plateTexture.needsUpdate = true;
+
+    const plateMat = new THREE.MeshStandardMaterial({
+      map: this._plateTexture,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
+    const plateMesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.025), plateMat);
+    plateMesh.name = 'CustomLicensePlate3D';
+
+    let zRear = -2.18;
+    let yBumper = 0.44;
+    try {
+      const box = new THREE.Box3().setFromObject(root);
+      if (!box.isEmpty()) {
+        const localMin = root.worldToLocal(box.min.clone());
+        zRear = Math.min(-1.5, localMin.z - 0.02);
+        yBumper = Math.max(0.32, localMin.y + 0.34);
+      }
+    } catch {
+      // Safe fallback dimensions
+    }
+    plateMesh.position.set(0, yBumper, zRear);
+    plateMesh.rotation.y = Math.PI;
+    root.add(plateMesh);
+    this._plateMesh = plateMesh;
+  }
+
   _applySavedVehicleCustoms() {
     if (!this.vehicle) return;
     const c = this.state.customs;
@@ -910,6 +1008,7 @@ export class OwnershipSystem {
       root.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
         const name = obj.name || '';
+        if (name === 'CustomLicensePlate3D') return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (!m.color) continue;
@@ -926,6 +1025,8 @@ export class OwnershipSystem {
           }
         }
       });
+
+      this._update3DLicensePlate(root, c.plate);
 
       if (!this._underglowLight) {
         this._underglowLight = new THREE.PointLight('#2ae8ff', 0, 7.5, 1.8);
@@ -1040,6 +1141,24 @@ export class OwnershipSystem {
       const pulse = 1 + Math.sin(elapsed * 3 + i) * 0.08;
       m.ring.scale.set(pulse, pulse, 1);
     }
+
+    const totalPassive = this.getTotalPassiveIncomePerCycle();
+    if (totalPassive > 0) {
+      this._passiveTimer += Math.min(dt || 0.016, 0.1);
+      if (this._passiveTimer >= 45) {
+        this._passiveTimer = 0;
+        this.onCreditsChange(totalPassive);
+        window.dispatchEvent(
+          new CustomEvent('vice:passive-income', {
+            detail: { amount: totalPassive, properties: this.state.ownedProperties.length },
+          })
+        );
+        this.dialogue?.startSequence?.(
+          [{ speaker: 'RAFAEL', text: `Portfolio dividend deposited: +$${totalPassive.toLocaleString('en-US')} from your owned properties.` }],
+          { autoAdvanceMs: 3000 }
+        );
+      }
+    }
   }
 
   dispose() {
@@ -1047,6 +1166,16 @@ export class OwnershipSystem {
       this._underglowLight.parent?.remove(this._underglowLight);
       this._underglowLight.dispose?.();
       this._underglowLight = null;
+    }
+    if (this._plateMesh) {
+      this._plateMesh.parent?.remove(this._plateMesh);
+      this._plateMesh.geometry?.dispose?.();
+      this._plateMesh.material?.dispose?.();
+      this._plateMesh = null;
+    }
+    if (this._plateTexture) {
+      this._plateTexture.dispose();
+      this._plateTexture = null;
     }
     this.scene.remove(this._markersGroup);
     this.overlay?.remove();

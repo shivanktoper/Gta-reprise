@@ -1,9 +1,8 @@
-
 import * as THREE from 'three';
 
 const STEP_COUNT_BY_QUALITY = {
   high: 10,
-  medium: 6,
+  medium: 5,
   low: 0,
 };
 
@@ -16,13 +15,12 @@ function normalizeSkyQuality(quality) {
 
 /**
  * Custom GLSL Volumetric Sky & Raymarched Cloud Shader (50-60 FPS AMD Radeon Optimized):
- * - Infinite far-plane projection (clipPos.xyww with LessEqualDepth) so the dome never clips
+ * - Infinite far-plane projection (clipPos.xyww with LessEqualDepth)
+ * - Spherical planet-curvature cloud shell ray-intersection (fixes the ~486m horizon cutoff seam)
  * - Physical Rayleigh + Mie atmospheric scattering blended with Vice City horizon gradients
- * - 10-step (HIGH) / 6-step (MED) / pure sky-gradient (LOW) blue-noise-jittered volumetric clouds
- * - Zero-seam 360-degree sun-shaft sampling (eliminates atan2 branch-cut diagonal sky seam)
- * - Strict pow(max(x, 1e-4), p) guards preventing NaN artifacts on integrated GPUs
- * - Golden-hour horizon aerial perspective band blending smoothly into scene distance fog
- * - Twinkling 3D starfield & glowing moon disc at night
+ * - 10-step (HIGH) / 5-step (MED) / gradient-only (LOW) blue-noise-jittered cloud marching
+ * - Anti-aliased multi-magnitude twinkling starfield (zero blocky pixel popping)
+ * - Seamless 360-degree sun-shaft sampling + golden-hour aerial horizon veil
  */
 export function createVolumetricSky(quality = 'high') {
   const normQ = normalizeSkyQuality(quality);
@@ -82,6 +80,8 @@ export function createVolumetricSky(quality = 'high') {
 
       varying vec3 vWorldPosition;
 
+      const float PLANET_RADIUS = 27778.0; // Sagitta at 5200m horizon = ~486.7m curvature correction
+
       float vcHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
       }
@@ -98,8 +98,10 @@ export function createVolumetricSky(quality = 'high') {
         )) * 43758.5453);
       }
 
-      float vcHash3(vec3 p) {
-        return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453123);
+      vec3 vcHash33(vec3 p) {
+        p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yxz + 33.33);
+        return fract((p.xxy + p.yxx) * p.zyx);
       }
 
       float vcNoise(vec2 p) {
@@ -146,13 +148,40 @@ export function createVolumetricSky(quality = 'high') {
         return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
       }
 
+      // Spherical planet-shell forward intersection from radius r0 along ray cosZenith = mu
+      float hitCloudShell(float r0, float mu, float altitude) {
+        float targetR = PLANET_RADIUS + altitude;
+        float disc = r0 * r0 * (mu * mu - 1.0) + targetR * targetR;
+        return -r0 * mu + sqrt(max(disc, 0.0));
+      }
+
+      // Anti-aliased multi-magnitude starfield layer
+      vec3 evalStarLayer(vec3 dir, float scale, float densityThresh, float brightness, float timeVal) {
+        vec3 p = dir * scale;
+        vec3 cell = floor(p);
+        vec3 f = fract(p);
+        vec3 rnd = vcHash33(cell);
+        if (rnd.x < densityThresh) return vec3(0.0);
+
+        vec3 starCenter = 0.22 + 0.56 * rnd;
+        float dist = length(f - starCenter);
+        float aa = max(fwidth(dist) * 1.35, 0.035);
+        float radius = mix(0.07, 0.16, smoothstep(densityThresh, 1.0, rnd.x));
+        float disc = 1.0 - smoothstep(radius - aa, radius + aa, dist);
+        if (disc <= 0.001) return vec3(0.0);
+
+        float twinkle = 0.68 + 0.32 * sin(timeVal * (1.8 + rnd.y * 4.5) + rnd.z * 62.8);
+        vec3 starTint = mix(vec3(1.0, 0.86, 0.72), vec3(0.76, 0.88, 1.12), rnd.z);
+        return starTint * disc * brightness * twinkle;
+      }
+
       float sampleCloudDensity(vec2 worldXZ, float hNorm, float coverage, float storm) {
         vec2 wind = vec2(uTime * (0.015 + uWindSpeed * 0.038), -uTime * (0.007 + storm * 0.014));
         vec2 uv = worldXZ * 0.00135 + wind;
 
         float baseFbm = vcFbm(uv * 1.4);
-        float worleyBillow = vcWorley(uv * 3.1 - wind * 0.65);
-        float detail = vcNoise(uv * 6.8 + wind * 1.2);
+        float worleyBillow = vcWorley(uv * 2.9 - wind * 0.6);
+        float detail = vcNoise(uv * 6.4 + wind * 1.15);
 
         float shape = mix(baseFbm, worleyBillow, 0.36);
         float thresh = mix(0.68, 0.24, clamp(coverage, 0.0, 1.0));
@@ -161,8 +190,7 @@ export function createVolumetricSky(quality = 'high') {
 
         float anvilTop = mix(0.75, 0.96, storm);
         float heightGrad = smoothstep(0.0, 0.18, hNorm) * smoothstep(1.0, anvilTop * 0.48, hNorm);
-        float density = macro * heightGrad * (0.85 + storm * 0.65);
-        return clamp(density, 0.0, 1.0);
+        return clamp(macro * heightGrad * (0.85 + storm * 0.65), 0.0, 1.0);
       }
 
       void main() {
@@ -188,7 +216,7 @@ export function createVolumetricSky(quality = 'high') {
         skyCol += uSunGlowColor * (pow(max(sunCos, 1e-4), 10.0) * 0.28 + mieScatter * 0.16) * sunVisible * (1.0 - zenithFade * 0.35);
         skyCol += vec3(1.0, 0.6, 0.34) * pow(max(sunCos, 1e-4), 72.0) * 0.36 * sunVisible;
 
-        // Seamless 360-degree sun-shaft pattern (unit-circle lookup avoids atan2 +/-PI branch seam)
+        // Seamless 360-degree sun-shaft pattern (unit-circle lookup avoids atan2 seam)
         vec3 refUp = abs(sunDir.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
         vec3 sunRight = normalize(cross(refUp, sunDir));
         vec3 sunUp = cross(sunDir, sunRight);
@@ -203,35 +231,32 @@ export function createVolumetricSky(quality = 'high') {
         float eastGlow = max(dot(d, normalize(vec3(0.9, 0.08, 0.1))), 0.0);
         skyCol += vec3(0.09, 0.32, 0.48) * pow(max(eastGlow, 1e-4), 3.0) * (1.0 - smoothstep(0.0, 0.45, h)) * 0.38 * (1.0 - uNightFactor * 0.72);
 
-        // 2. Twinkling 3D Starfield & Moon Disc
-        if (uNightFactor > 0.02 && d.y > 0.02) {
-          float starClear = (1.0 - uStormFactor * 0.92) * smoothstep(0.04, 0.36, d.y);
-          vec3 starCell = floor(d * 290.0);
-          float starRnd = vcHash3(starCell);
-          if (starRnd > 0.9922) {
-            float twinkle = 0.62 + 0.38 * sin(uTime * (2.4 + starRnd * 5.2) + starRnd * 60.0);
-            float starBright = smoothstep(0.9922, 0.9998, starRnd) * twinkle;
-            skyCol += vec3(0.86, 0.93, 1.08) * starBright * 1.25 * uNightFactor * starClear;
-          }
+        // 2. Anti-aliased multi-magnitude starfield & moon disc
+        if (uNightFactor > 0.02 && d.y > 0.015) {
+          float starClear = (1.0 - uStormFactor * 0.92) * smoothstep(0.02, 0.34, d.y);
+          vec3 mag1 = evalStarLayer(d, 72.0, 0.976, 1.35, uTime);
+          vec3 mag2 = evalStarLayer(d + vec3(0.37, 0.19, 0.51), 135.0, 0.962, 0.62, uTime * 1.2);
+          skyCol += (mag1 + mag2) * uNightFactor * starClear;
         }
 
         float moonVis = smoothstep(-0.08, 0.14, moonDir.y) * uNightFactor * (1.0 - uStormFactor * 0.85);
         skyCol += vec3(0.36, 0.54, 0.85) * pow(max(moonCos, 1e-4), 16.0) * 0.22 * moonVis;
         skyCol += vec3(1.12, 1.22, 1.38) * smoothstep(0.99945, 0.99974, moonCos) * moonVis * uSunDiscStrength;
 
-        // Solar disc (tightly bounded to avoid full-sky over-bloom)
+        // Solar disc
         skyCol += vec3(1.65, 1.22, 0.82) * smoothstep(0.99974, 0.99990, sunCos) * uSunDiscStrength * sunVisible;
 
-        // 3. Raymarched Volumetric Cloud Layer (10 primary steps HIGH / 6 MED / skipped on LOW)
-        if (uCloudSteps >= 1.0 && d.y > 0.015 && uCloudCoverage > 0.02) {
+        // 3. Planet-curved Raymarched Volumetric Cloud Layer (10 HIGH / 5 MED / 0 LOW)
+        if (uCloudSteps >= 1.0 && d.y > -0.02 && uCloudCoverage > 0.02) {
           float cloudBottom = 260.0;
           float cloudTop = 560.0 + uStormFactor * 220.0;
-          float invDy = 1.0 / max(d.y, 0.045);
+          float camAlt = clamp(cameraPosition.y, 0.0, 220.0);
+          float r0 = PLANET_RADIUS + camAlt;
 
-          float tStart = min(cloudBottom * invDy, 5200.0);
-          float tEnd = min(cloudTop * invDy, 5200.0);
+          float tStart = hitCloudShell(r0, d.y, cloudBottom);
+          float tEnd = min(hitCloudShell(r0, d.y, cloudTop), 6400.0);
 
-          if (tEnd > tStart + 5.0) {
+          if (tEnd > tStart + 6.0 && tStart < 6200.0) {
             float steps = clamp(uCloudSteps, 1.0, 10.0);
             float stepSize = (tEnd - tStart) / steps;
 
@@ -263,24 +288,27 @@ export function createVolumetricSky(quality = 'high') {
             for (int i = 0; i < 10; i++) {
               if (float(i) >= steps || transmittance < 0.04) break;
 
-              vec3 samplePos = d * t;
-              float horizDist2 = dot(samplePos.xz, samplePos.xz);
-              float curvedY = samplePos.y + horizDist2 * 0.000018;
-              float hNorm = clamp((curvedY - cloudBottom) / cloudThickness, 0.0, 1.0);
+              vec3 sampleRel = d * t;
+              float radialDist = length(vec3(sampleRel.x, r0 + sampleRel.y, sampleRel.z));
+              float alt = radialDist - PLANET_RADIUS;
+              float hNorm = clamp((alt - cloudBottom) / cloudThickness, 0.0, 1.0);
+              vec2 worldXZ = cameraPosition.xz + sampleRel.xz;
 
-              float dens = sampleCloudDensity(samplePos.xz, hNorm, uCloudCoverage, uStormFactor);
+              float dens = sampleCloudDensity(worldXZ, hNorm, uCloudCoverage, uStormFactor);
               if (dens > 0.015) {
                 float lightDens = 0.0;
                 if (steps > 6.5) {
                   for (int ls = 1; ls <= 2; ls++) {
-                    vec3 probePos = samplePos + lightDir * (float(ls) * 42.0);
-                    float probeH = clamp((probePos.y - cloudBottom) / cloudThickness, 0.0, 1.0);
-                    lightDens += sampleCloudDensity(probePos.xz, probeH, uCloudCoverage, uStormFactor) * 0.52;
+                    vec3 probeRel = sampleRel + lightDir * (float(ls) * 42.0);
+                    float probeAlt = length(vec3(probeRel.x, r0 + probeRel.y, probeRel.z)) - PLANET_RADIUS;
+                    float probeH = clamp((probeAlt - cloudBottom) / cloudThickness, 0.0, 1.0);
+                    lightDens += sampleCloudDensity(cameraPosition.xz + probeRel.xz, probeH, uCloudCoverage, uStormFactor) * 0.52;
                   }
                 } else {
-                  vec3 probePos = samplePos + lightDir * 58.0;
-                  float probeH = clamp((probePos.y - cloudBottom) / cloudThickness, 0.0, 1.0);
-                  lightDens = sampleCloudDensity(probePos.xz, probeH, uCloudCoverage, uStormFactor);
+                  vec3 probeRel = sampleRel + lightDir * 58.0;
+                  float probeAlt = length(vec3(probeRel.x, r0 + probeRel.y, probeRel.z)) - PLANET_RADIUS;
+                  float probeH = clamp((probeAlt - cloudBottom) / cloudThickness, 0.0, 1.0);
+                  lightDens = sampleCloudDensity(cameraPosition.xz + probeRel.xz, probeH, uCloudCoverage, uStormFactor);
                 }
 
                 float beer = exp(-lightDens * (1.85 + uStormFactor * 1.4));
@@ -296,7 +324,7 @@ export function createVolumetricSky(quality = 'high') {
               t += stepSize;
             }
 
-            float horizonFade = smoothstep(0.015, 0.14, d.y);
+            float horizonFade = smoothstep(-0.01, 0.09, d.y) * smoothstep(6300.0, 3200.0, tStart);
             float cloudWeight = (1.0 - transmittance) * horizonFade;
             skyCol = mix(skyCol, cloudAccum / max(1e-4, 1.0 - transmittance), cloudWeight);
           }

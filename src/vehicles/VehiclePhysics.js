@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -152,8 +151,9 @@ function createBrushedAlloyMaterial(name, mesh) {
 /**
  * Drivable multi-model .glb vehicle backed by Cannon-es RaycastVehicle.
  * - Exits at actual car world position & ground height across all 5 regions
- * - Disposes swapped meshes/materials cleanly on hijackVehicleModel()
- * - Fixes hijack wheel pivots via root.worldToLocal(wCenter) & !/steering/i, updates seat/lamps
+ * - Cleanly disposes swapped meshes/materials on hijackVehicleModel()
+ * - Fixes hijack wheel pivots via root.worldToLocal(wCenter) & !/steering/i,
+ *   separates front/rear wheel pivots for visual front steering, updates seat/lamps
  * - Enforces a 0.35s enter/exit debounce so [F] never races
  * - Runs unified fixed-timestep (60Hz) drive integration so acceleration is identical at any FPS
  */
@@ -221,6 +221,8 @@ export class VehiclePhysics {
     this._zeroOffsetVec = new CANNON.Vec3(0, 0, 0);
 
     this._onKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen)) return;
       if (e.code === 'KeyR' && !e.repeat && this.state === 'driving') {
         this.selfRight();
       }
@@ -320,6 +322,23 @@ export class VehiclePhysics {
     this._modelMaterials.length = 0;
   }
 
+  _disposeSwappedCarModel() {
+    if (this.carModel) {
+      this.root.remove(this.carModel);
+      this.carModel.traverse((o) => {
+        if (o.isMesh && o.geometry && o.geometry.userData?._procedural) {
+          o.geometry.dispose();
+        }
+      });
+      this.carModel = null;
+    }
+    for (const p of this._proceduralWheelPivots) {
+      this.root.remove(p);
+    }
+    this._proceduralWheelPivots.length = 0;
+    this._disposeCurrentVisualMaterials();
+  }
+
   _setupVisualModel(model) {
     this._disposeCurrentVisualMaterials();
     this.carModel = model;
@@ -402,12 +421,18 @@ export class VehiclePhysics {
         }
 
         if (/metal_chrome/i.test(mName)) {
-          m.metalness = 1.0;
-          m.roughness = 0.08;
-          m.envMapIntensity = 2.0;
+          const chrome = m.clone();
+          chrome.metalness = 1.0;
+          chrome.roughness = 0.08;
+          chrome.envMapIntensity = 2.0;
+          this._modelMaterials.push(chrome);
+          return chrome;
         } else if (/Carbon_Fiber/i.test(mName)) {
-          m.roughness = 0.28;
-          m.metalness = 0.35;
+          const cf = m.clone();
+          cf.roughness = 0.28;
+          cf.metalness = 0.35;
+          this._modelMaterials.push(cf);
+          return cf;
         }
 
         return m;
@@ -452,9 +477,17 @@ export class VehiclePhysics {
 
     const gy = this.groundSampler ? this.groundSampler(worldPos.x, worldPos.z, worldPos.y) : worldPos.y;
     const safeGy = Number.isFinite(gy) ? gy : 0;
-    this.chassisBody.position.set(worldPos.x, Math.max(safeGy + 0.58, 0.58), worldPos.z);
     const isSupercar = /supercar|ferrari/i.test(url);
     const bodyYaw = isSupercar ? worldYaw : worldYaw + Math.PI;
+
+    let gltf;
+    try {
+      gltf = await loadVehicleGLB(url);
+    } catch {
+      return false;
+    }
+
+    this.chassisBody.position.set(worldPos.x, Math.max(safeGy + 0.58, 0.58), worldPos.z);
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
     this.chassisBody.velocity.set(0, 0, 0);
     this.chassisBody.angularVelocity.set(0, 0, 0);
@@ -462,25 +495,12 @@ export class VehiclePhysics {
 
     if (this.currentModelUrl !== url) {
       this.currentModelUrl = url;
-      const gltf = await loadVehicleGLB(url);
       const nextModel = gltf.scene.clone(true);
 
-      if (this.carModel) {
-        this.root.remove(this.carModel);
-        this.carModel.traverse((o) => {
-          if (o.isMesh && o.geometry && o.geometry.userData?._procedural) {
-            o.geometry.dispose();
-          }
-        });
-        this.carModel = null;
-      }
+      this._disposeSwappedCarModel();
       for (const wp of this.wheelVisualMeshes) {
         wp.visible = false;
       }
-      for (const p of this._proceduralWheelPivots) {
-        this.root.remove(p);
-      }
-      this._proceduralWheelPivots = [];
       this.steeringWheelNode = null;
 
       nextModel.updateMatrixWorld(true);
@@ -503,7 +523,6 @@ export class VehiclePhysics {
       this.root.add(nextModel);
       this.root.updateMatrixWorld(true);
 
-      // Update steering wheel, seat & lamp positions for the hijacked vehicle
       this.steeringWheelNode = nextModel.getObjectByName('steering_wheel') || null;
       if (this.steeringWheelNode) {
         const swBox = new THREE.Box3().setFromObject(this.steeringWheelNode);
@@ -534,7 +553,6 @@ export class VehiclePhysics {
         this.rearGlow.intensity = this.headlightsOn ? 4.5 : 0.5;
       }
 
-      // Attach wheel pivots properly in root-local space (ignoring steering_wheel)
       const wheelCandidates = [];
       nextModel.traverse((o) => {
         if (
@@ -555,15 +573,20 @@ export class VehiclePhysics {
         wBox.getCenter(wCenter);
         const localCenter = this.root.worldToLocal(wCenter.clone());
 
-        const pivot = new THREE.Group();
-        pivot.name = `HijackWheelPivot_${w.name}`;
-        pivot.position.copy(localCenter);
-        this.root.add(pivot);
-        pivot.updateMatrixWorld(true);
-        pivot.attach(w);
-        this._proceduralWheelPivots.push(pivot);
+        const steerGroup = new THREE.Group();
+        steerGroup.name = `HijackWheelSteer_${w.name}`;
+        steerGroup.position.copy(localCenter);
+        steerGroup.userData.isFront = localCenter.z < 0;
+        this.root.add(steerGroup);
+
+        const spinPivot = new THREE.Group();
+        spinPivot.name = `HijackWheelSpin_${w.name}`;
+        steerGroup.add(spinPivot);
+        spinPivot.updateMatrixWorld(true);
+        spinPivot.attach(w);
+        this._proceduralWheelPivots.push(steerGroup);
       }
-    } else {
+    } else if (this.wheelVisualMeshes.length > 0 && !this._proceduralWheelPivots.length) {
       for (const wp of this.wheelVisualMeshes) {
         wp.visible = true;
       }
@@ -897,6 +920,21 @@ export class VehiclePhysics {
     this.driver.yaw = this.getYaw();
   }
 
+  _updateProceduralWheelVisuals(forwardSpeed, dt) {
+    if (this._proceduralWheelPivots.length === 0) return;
+    const spin = (forwardSpeed * dt) / 0.35;
+    for (let i = 0; i < this._proceduralWheelPivots.length; i++) {
+      const steerGroup = this._proceduralWheelPivots[i];
+      if (steerGroup.userData.isFront) {
+        steerGroup.rotation.y = this.currentSteer;
+      }
+      const spinPivot = steerGroup.children[0];
+      if (spinPivot) {
+        spinPivot.rotation.x += spin;
+      }
+    }
+  }
+
   _stepDrivePhysics(fixedDt, forward, right, handbrake) {
     const forwardVec = this.getForward(this._tmpVec);
     const vel = this.chassisBody.velocity;
@@ -1000,12 +1038,7 @@ export class VehiclePhysics {
     this.vehicle.setBrake(handbrake ? 110 : brakeForce, 2);
     this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
 
-    if (this._proceduralWheelPivots.length > 0) {
-      const spin = (forwardSpeed * fixedDt) / 0.35;
-      for (const w of this._proceduralWheelPivots) {
-        w.rotation.x += spin;
-      }
-    }
+    this._updateProceduralWheelVisuals(forwardSpeed, fixedDt);
 
     if (Math.abs(forwardSpeed) > 12) {
       this._downforceVec.set(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0);
@@ -1073,13 +1106,10 @@ export class VehiclePhysics {
     }
     if (!stepped && safeDt > 0) {
       const fracDt = Math.min(this._controlAccum, safeDt);
-      if (this._proceduralWheelPivots.length > 0) {
-        const vel = this.chassisBody.velocity;
-        const fwd = this.getForward(this._tmpVec);
-        const fs = vel.x * fwd.x + vel.z * fwd.z;
-        const spin = (fs * fracDt) / 0.35;
-        for (const w of this._proceduralWheelPivots) w.rotation.x += spin;
-      }
+      const vel = this.chassisBody.velocity;
+      const fwd = this.getForward(this._tmpVec);
+      const fs = vel.x * fwd.x + vel.z * fwd.z;
+      this._updateProceduralWheelVisuals(fs, fracDt);
     }
 
     const vel = this.chassisBody.velocity;
@@ -1163,9 +1193,12 @@ export class VehiclePhysics {
     if (typeof window !== 'undefined' && this._onKeyDown) {
       window.removeEventListener('keydown', this._onKeyDown);
     }
-    this._disposeCurrentVisualMaterials();
+    this._disposeSwappedCarModel();
     this.scene.remove(this.root);
-    for (const wp of this.wheelVisualMeshes) this.scene.remove(wp);
+    for (const wp of this.wheelVisualMeshes) {
+      this.scene.remove(wp);
+    }
+    this.wheelVisualMeshes.length = 0;
     if (this.vehicle) this.vehicle.removeFromWorld(this.physicsWorld);
   }
 }

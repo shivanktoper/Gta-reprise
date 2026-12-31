@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 
 const CHOICES_STORAGE_KEY = 'ocean_drive_choices_v1';
@@ -12,22 +11,22 @@ const CUTSCENES = {
       {
         speaker: 'MARCUS',
         text: 'From hustling ledgers on Pier 2 to owning the whole neon skyline. Here is to the crew.',
-        offset: [4.2, 2.2, 5.2],
-        lookOffset: [0, 1.4, 0],
+        path: [[4.5, 2.3, 5.6], [2.4, 2.0, 5.0], [0.4, 1.85, 4.4]],
+        lookPath: [[0, 1.4, 0], [0, 1.45, 0]],
         duration: 4.5,
       },
       {
         speaker: 'LUCIA',
         text: 'To Elena’s engines, Dex’s ghost wires, and Rafael’s vision. Nobody touches Vice City without us.',
-        offset: [-3.8, 1.85, 4.4],
-        lookOffset: [0, 1.45, 0],
+        path: [[-4.2, 1.9, 4.8], [-3.2, 2.0, 2.2], [-2.2, 1.85, -0.4]],
+        lookPath: [[0, 1.45, 0], [0.3, 1.4, 0]],
         duration: 4.5,
       },
       {
         speaker: 'RAFAEL',
         text: 'Drink it in, partners. Tonight, every beacon on Ocean Drive burns for you.',
-        offset: [0.6, 3.2, -6.2],
-        lookOffset: [0, 1.3, 0],
+        path: [[0.8, 3.0, -5.8], [2.2, 3.6, -4.4], [4.2, 4.4, -2.5]],
+        lookPath: [[0, 1.3, 0], [0, 1.2, 0]],
         duration: 4.2,
       },
     ],
@@ -40,15 +39,15 @@ const CUTSCENES = {
       {
         speaker: 'ELENA',
         text: 'Half the city’s elites are lined up on the crimson carpet tonight—and your car just stole every flashbulb.',
-        offset: [5.5, 2.1, 6.0],
-        lookOffset: [0, 1.3, 0],
+        path: [[5.8, 2.2, 6.4], [3.6, 1.9, 5.2], [1.4, 1.7, 4.0]],
+        lookPath: [[0, 1.3, 0], [0, 1.35, 0]],
         duration: 4.4,
       },
       {
         speaker: 'LUCIA',
         text: 'Smile for the lenses, Marcus. Tomorrow they write headlines about the Grand Union.',
-        offset: [-4.0, 1.75, 4.0],
-        lookOffset: [0, 1.4, 0],
+        path: [[-4.2, 1.8, 4.2], [-2.6, 1.65, 3.4], [-0.8, 1.6, 2.8]],
+        lookPath: [[0, 1.4, 0], [0, 1.45, 0]],
         duration: 4.4,
       },
     ],
@@ -61,15 +60,15 @@ const CUTSCENES = {
       {
         speaker: 'RAFAEL',
         text: 'My flight out of Redrock leaves before dawn. Once you breach the National Bank, there is no going back.',
-        offset: [3.6, 2.0, 4.8],
-        lookOffset: [0, 1.45, 0],
+        path: [[3.8, 2.1, 5.0], [2.5, 2.3, 3.6], [1.2, 2.5, 2.2]],
+        lookPath: [[0, 1.45, 0], [0, 1.5, 0]],
         duration: 4.8,
       },
       {
         speaker: 'MARCUS',
         text: 'You built the ladder that got us out of the gutter, Raf. Safe skies—we will finish what we started.',
-        offset: [-3.4, 1.8, 3.8],
-        lookOffset: [0, 1.4, 0],
+        path: [[-3.5, 1.8, 4.0], [-2.4, 2.0, 2.6], [-1.2, 2.2, 1.5]],
+        lookPath: [[0, 1.4, 0], [0, 1.35, 0]],
         duration: 4.6,
       },
     ],
@@ -82,15 +81,15 @@ const CUTSCENES = {
       {
         speaker: 'MARCUS',
         text: 'We kept our word to the crew and spared the innocent. Every district from Mount Leonida to Starlight answers to us.',
-        offset: [5.0, 2.6, 6.2],
-        lookOffset: [0, 1.4, 0],
+        path: [[5.4, 2.7, 6.4], [2.8, 2.9, 5.4], [0, 3.2, 4.8]],
+        lookPath: [[0, 1.4, 0], [0, 1.5, 0]],
         duration: 5.0,
       },
       {
         speaker: 'LUCIA',
         text: 'Fifty contracts, zero betrayal. Welcome to the throne of Leonida, partner.',
-        offset: [-4.2, 2.1, 4.5],
-        lookOffset: [0, 1.45, 0],
+        path: [[-4.4, 2.1, 4.6], [-2.4, 2.4, 3.2], [0, 2.8, -3.5]],
+        lookPath: [[0, 1.45, 0], [0, 1.4, 0]],
         duration: 4.8,
       },
     ],
@@ -103,15 +102,15 @@ const CUTSCENES = {
       {
         speaker: 'MARCUS',
         text: 'We burned every rival bridge and took the vault by force. Nobody left standing dares whisper our names.',
-        offset: [3.4, 1.6, 4.2],
-        lookOffset: [0, 1.4, 0],
+        path: [[3.6, 1.6, 4.4], [2.2, 1.8, 3.0], [0.8, 2.1, 2.0]],
+        lookPath: [[0, 1.4, 0], [0, 1.35, 0]],
         duration: 5.0,
       },
       {
         speaker: 'DEX',
         text: 'VCPD scanners are dark, the cash is stacked sky-high—and the crown sits heavy in the neon rain.',
-        offset: [-4.6, 2.8, -5.0],
-        lookOffset: [0, 1.3, 0],
+        path: [[-4.8, 2.8, -5.0], [-2.6, 3.2, -3.6], [0, 3.8, -2.8]],
+        lookPath: [[0, 1.3, 0], [0, 1.25, 0]],
         duration: 4.8,
       },
     ],
@@ -124,15 +123,15 @@ const CUTSCENES = {
       {
         speaker: 'LUCIA',
         text: 'Fifty million in gold bullion in the trunk and two clean passports on the dash. Let Vice City fight over the ashes.',
-        offset: [4.8, 1.9, 5.4],
-        lookOffset: [0, 1.35, 0],
+        path: [[5.0, 1.9, 5.6], [3.0, 2.1, 4.2], [1.0, 2.3, 3.0]],
+        lookPath: [[0, 1.35, 0], [0, 1.4, 0]],
         duration: 5.0,
       },
       {
         speaker: 'MARCUS',
         text: 'Drop the top and hit the causeway. Sunset is ours forever.',
-        offset: [-5.4, 2.4, 5.8],
-        lookOffset: [0, 1.35, 0],
+        path: [[-5.6, 2.4, 6.0], [-3.2, 3.0, 4.6], [-1.0, 3.6, 3.4]],
+        lookPath: [[0, 1.35, 0], [0, 1.3, 0]],
         duration: 4.8,
       },
     ],
@@ -160,8 +159,14 @@ export class CinematicCutsceneSystem {
     this.camCurrentLook = new THREE.Vector3();
     this.onComplete = null;
 
+    this._posCurve = null;
+    this._lookCurve = null;
+    this._tmpCurvePos = new THREE.Vector3();
+    this._tmpCurveLook = new THREE.Vector3();
+
     this.activeChoice = null;
     this.choices = this._loadChoices();
+    this._syncGlobalConsequences();
 
     this._audioCtx = null;
     this._scoreNodes = [];
@@ -198,9 +203,50 @@ export class CinematicCutsceneSystem {
     } catch {
       // Safe no-op
     }
+    this._syncGlobalConsequences();
+  }
+
+  exportChoices() {
+    return { ...this.choices };
+  }
+
+  importChoices(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    this.choices = { ...obj };
+    this._saveChoices();
+  }
+
+  getConsequences() {
+    const c1 = this.choices.m20_datacore || 'A';
+    const c2 = this.choices.m40_reckoning || 'A';
+    const c3 = this.choices.m48_vault_escape || 'A';
+    const sparedAnalyst = c1 === 'A';
+    const truceHonored = c2 === 'A';
+    const departAtSunset = c3 === 'B';
+    const ruthlessCount = (c1 === 'B' ? 1 : 0) + (c2 === 'B' ? 1 : 0);
+
+    return {
+      sparedAnalyst,
+      truceHonored,
+      departAtSunset,
+      ruthlessReputation: ruthlessCount > 0,
+      wantedHeatMult: ruthlessCount === 2 ? 1.25 : sparedAnalyst ? 0.85 : 1.0,
+      respectBonus: (sparedAnalyst ? 15 : 0) + (truceHonored ? 20 : 0),
+    };
+  }
+
+  _syncGlobalConsequences() {
+    if (typeof window !== 'undefined') {
+      const c = this.getConsequences();
+      window.__viceConsequences = c;
+      window.dispatchEvent(new CustomEvent('vice:choice-consequence', { detail: c }));
+    }
   }
 
   _buildUI() {
+    const anchor = document.getElementById('dialogue-hud-anchor');
+    if (anchor) anchor.style.zIndex = '75';
+
     this.topBar = document.createElement('div');
     this.bottomBar = document.createElement('div');
     const barStyle = {
@@ -384,6 +430,24 @@ export class CinematicCutsceneSystem {
     this._renderShot();
   }
 
+  _buildShotSplines(shot) {
+    const pts = (shot.path || [shot.offset || [4, 2, 5]]).map(
+      (p) => new THREE.Vector3(this.anchorPos.x + p[0], this.anchorPos.y + p[1], this.anchorPos.z + p[2])
+    );
+    if (pts.length === 1) {
+      pts.push(pts[0].clone().add(new THREE.Vector3(0.8, 0.2, -0.4)));
+    }
+    this._posCurve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+
+    const lookPts = (shot.lookPath || [shot.lookOffset || [0, 1.4, 0]]).map(
+      (p) => new THREE.Vector3(this.anchorPos.x + p[0], this.anchorPos.y + p[1], this.anchorPos.z + p[2])
+    );
+    if (lookPts.length === 1) {
+      lookPts.push(lookPts[0].clone());
+    }
+    this._lookCurve = new THREE.CatmullRomCurve3(lookPts, false, 'catmullrom', 0.5);
+  }
+
   _renderShot() {
     if (!this.activeScene) return;
     const shot = this.activeScene.shots[this.shotIndex];
@@ -392,6 +456,7 @@ export class CinematicCutsceneSystem {
       return;
     }
     this.shotTimer = 0;
+    this._buildShotSplines(shot);
     this.captionBox.innerHTML = `
       <div style="font-size:10px;font-weight:700;letter-spacing:0.18em;color:#d4b26a;margin-bottom:4px;">${escapeHtml(shot.speaker)}</div>
       <div style="font-size:14.5px;line-height:1.45;color:#eef0f4;text-shadow:0 2px 10px rgba(0,0,0,0.9);">${escapeHtml(shot.text)}</div>
@@ -411,6 +476,8 @@ export class CinematicCutsceneSystem {
   skip() {
     if (!this.activeScene) return;
     this.activeScene = null;
+    this._posCurve = null;
+    this._lookCurve = null;
     this.topBar.style.height = '0px';
     this.bottomBar.style.height = '0px';
     this.titleCard.style.display = 'none';
@@ -511,21 +578,17 @@ export class CinematicCutsceneSystem {
       return;
     }
 
-    const drift = this.shotTimer * 0.18;
-    const goalPos = new THREE.Vector3(
-      this.anchorPos.x + shot.offset[0] + drift,
-      this.anchorPos.y + shot.offset[1],
-      this.anchorPos.z + shot.offset[2]
-    );
-    const goalLook = new THREE.Vector3(
-      this.anchorPos.x + shot.lookOffset[0],
-      this.anchorPos.y + shot.lookOffset[1],
-      this.anchorPos.z + shot.lookOffset[2]
-    );
+    const rawT = Math.max(0, Math.min(1, this.shotTimer / Math.max(0.1, shot.duration)));
+    // Smooth ease-in-out cubic spline parameter
+    const u = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
 
-    this.camera.position.lerp(goalPos, Math.min(1, dt * 3.2));
-    this.camCurrentLook.lerp(goalLook, Math.min(1, dt * 4.0));
-    this.camera.lookAt(this.camCurrentLook);
+    if (this._posCurve && this._lookCurve) {
+      this._posCurve.getPoint(u, this._tmpCurvePos);
+      this._lookCurve.getPoint(u, this._tmpCurveLook);
+      this.camera.position.lerp(this._tmpCurvePos, Math.min(1, dt * 6.0));
+      this.camCurrentLook.lerp(this._tmpCurveLook, Math.min(1, dt * 6.5));
+      this.camera.lookAt(this.camCurrentLook);
+    }
   }
 
   dispose() {

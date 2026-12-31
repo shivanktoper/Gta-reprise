@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from '../world/WorldLayout.js';
@@ -18,7 +17,6 @@ export function sampleGroundHeight(x, z) {
     return WORLD.boardwalkY;
   }
   if (x > WORLD.boardwalkOuterX && x < shorelineX) {
-    // Dry beach sand slopes gently down to +0.02 at x = 84.5 (never triggers wading)
     const t = Math.min(1, (x - WORLD.boardwalkOuterX) / Math.max(1, shorelineX - WORLD.boardwalkOuterX));
     return WORLD.boardwalkY * (1 - t) + 0.02 * t;
   }
@@ -32,12 +30,28 @@ export function sampleGroundHeight(x, z) {
   return 0.0;
 }
 
+const MAX_BLOOD_DECALS = 56;
+const MAX_BULLET_DECALS = 64;
+const MAX_BLOOD_PARTICLES = 72;
+
+const RADIAL_WHEEL_ITEMS = [
+  { id: 'slot_1', slot: 1, label: 'Fists / Melee', icon: '✊', kind: 'weapon', angleIdx: 0 },
+  { id: 'slot_2', slot: 2, label: '9mm Pistol', icon: '🔫', kind: 'weapon', angleIdx: 1 },
+  { id: 'slot_3', slot: 3, label: 'Pump Shotgun', icon: '💥', kind: 'weapon', angleIdx: 2 },
+  { id: 'medkit', slot: null, label: 'Medkit (+50 HP)', icon: '➕', kind: 'medkit', angleIdx: 3 },
+  { id: 'slot_4', slot: 4, label: 'Carbine Rifle', icon: '🎯', kind: 'weapon', angleIdx: 4 },
+  { id: 'slot_5', slot: 5, label: 'Sniper Rifle', icon: '🔭', kind: 'weapon', angleIdx: 5 },
+  { id: 'armor', slot: null, label: 'Armor Plate (+50)', icon: '🛡️', kind: 'armor', angleIdx: 6 },
+];
+
 /**
- * Dual-protagonist controller supporting Marcus + Lucia (lucia.glb) with [Tab] switching:
- * - Does NOT instantiate CombatSystem internally (uses single CombatSystem instance from main.js)
- * - Dry sand (x < 84.5) never triggers water wading/splashes
- * - Crisp Space jump impulse + landing dust/impact foley, tight Shift sprint acceleration,
- *   right-click OTS aim, and melee/wall-punch protection for Story NPCs.
+ * Dual-protagonist controller supporting Marcus + Lucia with [Tab] switching:
+ * - Zero post-Tab A-pose snap & zero protruding hip rifle on active hero
+ * - Snappy sprint acceleration, coyote-time/buffered jump + momentum-based landing dust & audio
+ * - Crouch / Stealth ([C]) and Cover / Peek ([C] or [Ctrl] near walls/cars + [RMB] peek)
+ * - [Q] Slow-Motion Weapon, Medkit & Armor Radial Wheel (0.28x time dilation)
+ * - 100% Physics Hit/Blood/Impact effects: directional ragdoll/stagger bone impulses,
+ *   pooled blood splatter & bullet-hole decals, hit-markers ('X'), and kill-confirm audio
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -76,12 +90,30 @@ export class PlayerController {
     this.oceanSwimming = oceanSwimming;
     this.companionAI = companionAI;
     this._combat = combat || (typeof window !== 'undefined' ? window.__combatSystem : null);
+    this._hookedCombat = null;
     this._elapsed = 0;
 
     this.characters = {};
     this.activeKey = 'male';
     this.cameraLocked = false;
     this._speedBoost = { multiplier: 1.0, timer: 0 };
+
+    // Slow-motion time dilation & [Q] radial wheel state
+    this.timeScale = 1.0;
+    this.wheelOpen = false;
+    this._wheelOpenedAt = 0;
+    this._wheelHoveredItem = null;
+    this._wheelPointerX = 0;
+    this._wheelPointerY = 0;
+    this.medkits = 2;
+    this.armorPlates = 2;
+
+    // Crouch / Stealth & Cover / Peek state
+    this._coverCandidate = null;
+    this._coyoteTimer = 0;
+    this._jumpBufferTimer = 0;
+    this._landSquashTimer = 0;
+    this._landSquashAmp = 0;
 
     this.camYaw = Math.PI;
     this.camPitch = 0.18;
@@ -107,17 +139,24 @@ export class PlayerController {
     this.punchState = {
       active: false,
       elapsed: 0,
-      duration: 0.38,
+      duration: 0.36,
       impactChecked: false,
     };
     this.painRecoil = {
       active: false,
       elapsed: 0,
-      duration: 0.65,
+      duration: 0.62,
     };
     this._pendingMousePunch = false;
     this._audioCtx = null;
 
+    // Hit-marker & Kill-confirm tracking
+    this._hitMarkerTimer = 0;
+    this._hitMarkerLethal = false;
+    this._knownAliveSet = new WeakSet();
+    this._ragdollStates = new WeakMap();
+
+    // Pooled general particles (dust, chips, splashes)
     this._particles = [];
     this._chipGeo = new THREE.DodecahedronGeometry(0.032, 0);
     this._chipMat = new THREE.MeshStandardMaterial({ color: '#8d8b84', roughness: 0.92, metalness: 0.05 });
@@ -126,10 +165,50 @@ export class PlayerController {
     this._splashGeo = new THREE.SphereGeometry(0.045, 6, 5);
     this._splashMat = new THREE.MeshBasicMaterial({ color: '#d8f4ff', transparent: true, opacity: 0.78, depthWrite: false });
 
+    // Pooled Blood Splatter Particles & Decals + Bullet-hole Decals
+    this._bloodParticleGeo = new THREE.SphereGeometry(0.038, 5, 4);
+    this._bloodParticlePool = [];
+    this._activeBloodParticles = [];
+    this._bloodDecalGeo = new THREE.CircleGeometry(0.24, 10);
+    this._bloodDecalMat = new THREE.MeshBasicMaterial({
+      color: '#5a070c',
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this._bloodDecalPool = [];
+    this._bloodDecalCursor = 0;
+
+    this._bulletDecalGeo = new THREE.CircleGeometry(0.058, 8);
+    this._bulletDecalMatConcrete = new THREE.MeshBasicMaterial({
+      color: '#111216',
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this._bulletDecalMatMetal = new THREE.MeshBasicMaterial({
+      color: '#242a34',
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this._bulletDecalPool = [];
+    this._bulletDecalCursor = 0;
+
+    this._initBloodAndDecalPools();
+    this._buildCombatAndWheelUI();
+
     this.raycaster = new THREE.Raycaster();
     this._tmpVecA = new THREE.Vector3();
     this._tmpVecB = new THREE.Vector3();
     this._tmpVecC = new THREE.Vector3();
+    this._tmpVecD = new THREE.Vector3();
     this._vF = new THREE.Vector3();
     this._vR = new THREE.Vector3();
     this._vU = new THREE.Vector3();
@@ -145,10 +224,17 @@ export class PlayerController {
     this.onCharacterSwitch = null;
 
     this._onMouseDown = (e) => {
+      if (this.wheelOpen) {
+        if (e.button === 0 && this._wheelHoveredItem) {
+          this._activateWheelItem(this._wheelHoveredItem);
+          this.setWeaponWheelOpen(false);
+        }
+        return;
+      }
       if (e.button !== 0) return;
       if (this.cameraLocked || this._isMissionModalOpen()) return;
       const target = e.target;
-      if (!document.pointerLockElement && target && target.closest?.('button, a, input, select, #emote-wheel-overlay, [data-mission-modal]')) {
+      if (!document.pointerLockElement && target && target.closest?.('button, a, input, select, #emote-wheel-overlay, #weapon-radial-overlay, #companion-cmd-overlay, [data-mission-modal]')) {
         return;
       }
       const c = this.combat;
@@ -156,9 +242,89 @@ export class PlayerController {
         this._pendingMousePunch = true;
       }
     };
+
+    this._onMouseMove = (e) => {
+      if (!this.wheelOpen) return;
+      this._wheelPointerX = e.clientX;
+      this._wheelPointerY = e.clientY;
+      this._updateWheelHoverFromPointer();
+    };
+
+    this._onKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (this.cameraLocked || this._isMissionModalOpen()) return;
+
+      if (e.code === 'KeyQ' && !e.repeat) {
+        if (!this.wheelOpen) {
+          this._wheelOpenedAt = performance.now();
+          this.setWeaponWheelOpen(true);
+        } else {
+          this.setWeaponWheelOpen(false);
+        }
+        return;
+      }
+
+      if (this.wheelOpen) {
+        if (e.code === 'Escape') {
+          this.setWeaponWheelOpen(false);
+          return;
+        }
+        const digitMatch = /^Digit([1-7])$/.exec(e.code);
+        if (digitMatch) {
+          const idx = Number(digitMatch[1]) - 1;
+          const item = RADIAL_WHEEL_ITEMS[idx];
+          if (item) {
+            this._activateWheelItem(item);
+            this.setWeaponWheelOpen(false);
+          }
+          return;
+        }
+      }
+
+      if (e.repeat) return;
+      const active = this.getActive();
+      if (!active || active.inVehicle || active.swimming) return;
+
+      if (e.code === 'KeyC') {
+        if (active.inCover) {
+          this._exitCover(active);
+          active.isCrouching = false;
+        } else if (this._coverCandidate && this._coverCandidate.dist <= 1.45) {
+          this._enterCover(active, this._coverCandidate);
+        } else {
+          active.isCrouching = !active.isCrouching;
+          active.emoting = false;
+        }
+      } else if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        if (active.inCover) {
+          this._exitCover(active);
+        } else if (this._coverCandidate && this._coverCandidate.dist <= 1.65) {
+          this._enterCover(active, this._coverCandidate);
+        } else {
+          active.isCrouching = !active.isCrouching;
+        }
+      }
+    };
+
+    this._onKeyUp = (e) => {
+      if (e.code === 'KeyQ' && this.wheelOpen) {
+        const heldMs = performance.now() - this._wheelOpenedAt;
+        if (heldMs > 220) {
+          if (this._wheelHoveredItem) {
+            this._activateWheelItem(this._wheelHoveredItem);
+          }
+          this.setWeaponWheelOpen(false);
+        }
+      }
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('mousedown', this._onMouseDown);
+      window.addEventListener('mousemove', this._onMouseMove);
+      window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
       window.__playerController = this;
+      window.__viceTimeScale = 1.0;
     }
   }
 
@@ -166,11 +332,381 @@ export class PlayerController {
     if (!this._combat && typeof window !== 'undefined' && window.__combatSystem) {
       this._combat = window.__combatSystem;
     }
+    if (this._combat && this._hookedCombat !== this._combat) {
+      this._hookCombatSystem(this._combat);
+    }
     return this._combat;
   }
 
   set combat(val) {
     this._combat = val;
+    if (val && this._hookedCombat !== val) {
+      this._hookCombatSystem(val);
+    }
+  }
+
+  _hookCombatSystem(combat) {
+    if (!combat || this._hookedCombat === combat) return;
+    this._hookedCombat = combat;
+    const self = this;
+    const origEmit = combat.emitSurfaceImpact?.bind(combat);
+    if (typeof origEmit === 'function' && !combat.__stage12ImpactHooked) {
+      combat.__stage12ImpactHooked = true;
+      combat.emitSurfaceImpact = function (hitPos, hitNormal, surfaceType = 'concrete') {
+        origEmit(hitPos, hitNormal, surfaceType);
+        self._handleSurfaceImpactExtras(hitPos, hitNormal, surfaceType);
+        if (surfaceType === 'flesh') {
+          self._triggerHitMarker(false);
+        }
+      };
+    }
+  }
+
+  _initBloodAndDecalPools() {
+    for (let i = 0; i < MAX_BLOOD_PARTICLES; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? '#8c0a12' : '#5e0509',
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this._bloodParticleGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._bloodParticlePool.push({
+        mesh,
+        mat,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.45,
+        inUse: false,
+      });
+    }
+
+    for (let i = 0; i < MAX_BLOOD_DECALS; i++) {
+      const mesh = new THREE.Mesh(this._bloodDecalGeo, this._bloodDecalMat);
+      mesh.visible = false;
+      mesh.rotation.x = -Math.PI * 0.5;
+      this.scene.add(mesh);
+      this._bloodDecalPool.push(mesh);
+    }
+
+    for (let i = 0; i < MAX_BULLET_DECALS; i++) {
+      const mesh = new THREE.Mesh(this._bulletDecalGeo, this._bulletDecalMatConcrete);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._bulletDecalPool.push(mesh);
+    }
+  }
+
+  _buildCombatAndWheelUI() {
+    if (typeof document === 'undefined') return;
+
+    // 1. Crisp X Hit-Marker Overlay
+    this._hitMarkerEl = document.createElement('div');
+    this._hitMarkerEl.id = 'vice-hit-marker';
+    Object.assign(this._hitMarkerEl.style, {
+      position: 'fixed',
+      left: '50%',
+      top: '50%',
+      width: '26px',
+      height: '26px',
+      transform: 'translate(-50%, -50%) scale(0.9)',
+      pointerEvents: 'none',
+      zIndex: '48',
+      opacity: '0',
+      transition: 'opacity 0.06s linear, transform 0.08s ease-out',
+    });
+    for (const ang of [45, -45]) {
+      for (const offset of [-7, 7]) {
+        const tick = document.createElement('div');
+        Object.assign(tick.style, {
+          position: 'absolute',
+          left: '50%',
+          top: '50%',
+          width: '2px',
+          height: '8px',
+          borderRadius: '1px',
+          background: '#ffffff',
+          boxShadow: '0 0 6px rgba(0,0,0,0.85)',
+          transform: `translate(-50%, -50%) rotate(${ang}deg) translateY(${offset}px)`,
+        });
+        this._hitMarkerEl.appendChild(tick);
+      }
+    }
+    document.body.appendChild(this._hitMarkerEl);
+
+    // 2. Cover / Stealth Status Pill
+    this._stealthHintEl = document.createElement('div');
+    Object.assign(this._stealthHintEl.style, {
+      position: 'fixed',
+      left: '50%',
+      bottom: '152px',
+      transform: 'translateX(-50%)',
+      padding: '5px 12px',
+      borderRadius: '999px',
+      background: 'rgba(10, 14, 22, 0.78)',
+      border: '1px solid rgba(212, 178, 106, 0.45)',
+      color: '#f2e8cf',
+      font: '600 10px/1.2 "Inter","Segoe UI",system-ui,sans-serif',
+      letterSpacing: '0.1em',
+      textTransform: 'uppercase',
+      pointerEvents: 'none',
+      opacity: '0',
+      transition: 'opacity 0.14s ease',
+      zIndex: '36',
+    });
+    document.body.appendChild(this._stealthHintEl);
+
+    // 3. [Q] Slow-Motion Weapon, Medkit & Armor Radial Wheel
+    this._wheelOverlay = document.createElement('div');
+    this._wheelOverlay.id = 'weapon-radial-overlay';
+    Object.assign(this._wheelOverlay.style, {
+      position: 'fixed',
+      inset: '0',
+      display: 'none',
+      alignItems: 'center',
+      justifyContent: 'center',
+      background: 'radial-gradient(circle, rgba(6,10,18,0.38) 0%, rgba(4,7,14,0.68) 100%)',
+      backdropFilter: 'blur(3px)',
+      zIndex: '74',
+      pointerEvents: 'none',
+    });
+
+    this._wheelRing = document.createElement('div');
+    Object.assign(this._wheelRing.style, {
+      position: 'relative',
+      width: '340px',
+      height: '340px',
+      borderRadius: '50%',
+      background: 'rgba(10, 13, 20, 0.86)',
+      border: '1px solid rgba(212, 178, 106, 0.35)',
+      boxShadow: '0 22px 60px rgba(0,0,0,0.65)',
+      pointerEvents: 'auto',
+    });
+
+    this._wheelCenterEl = document.createElement('div');
+    Object.assign(this._wheelCenterEl.style, {
+      position: 'absolute',
+      left: '50%',
+      top: '50%',
+      transform: 'translate(-50%, -50%)',
+      textAlign: 'center',
+      width: '132px',
+      pointerEvents: 'none',
+      fontFamily: '"Inter","Segoe UI",system-ui,sans-serif',
+    });
+    this._wheelRing.appendChild(this._wheelCenterEl);
+
+    this._wheelButtons = [];
+    const r = 120;
+    RADIAL_WHEEL_ITEMS.forEach((item, idx) => {
+      const ang = (idx / RADIAL_WHEEL_ITEMS.length) * Math.PI * 2 - Math.PI * 0.5;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      Object.assign(btn.style, {
+        position: 'absolute',
+        left: `${170 + Math.cos(ang) * r}px`,
+        top: `${170 + Math.sin(ang) * r}px`,
+        transform: 'translate(-50%, -50%)',
+        width: '88px',
+        height: '62px',
+        borderRadius: '10px',
+        border: '1px solid rgba(255,255,255,0.12)',
+        background: 'rgba(18, 22, 32, 0.94)',
+        color: '#eef0f4',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        outline: 'none',
+        fontFamily: '"Inter","Segoe UI",system-ui,sans-serif',
+        transition: 'transform 0.08s ease, border-color 0.08s ease, background 0.08s ease',
+      });
+      btn.addEventListener('mouseenter', () => {
+        this._setHoveredWheelItem(item);
+      });
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this._activateWheelItem(item);
+        this.setWeaponWheelOpen(false);
+      });
+      this._wheelRing.appendChild(btn);
+      this._wheelButtons.push({ item, btn, ang });
+    });
+
+    this._wheelOverlay.appendChild(this._wheelRing);
+    document.body.appendChild(this._wheelOverlay);
+  }
+
+  _refreshWeaponWheel() {
+    if (!this._wheelOverlay) return;
+    const combat = this.combat;
+    for (const entry of this._wheelButtons) {
+      const { item, btn } = entry;
+      const isHovered = this._wheelHoveredItem === item;
+      let available = true;
+      let subLabel = '';
+      if (item.kind === 'weapon') {
+        available = Boolean(combat?.unlocked?.[item.slot] ?? (item.slot === 1));
+        if (item.slot === 1) {
+          subLabel = combat?.knucklesOwned ? 'BRASS' : 'MELEE';
+        } else if (available && combat?.ammo?.[item.slot]) {
+          const a = combat.ammo[item.slot];
+          subLabel = `${a.mag}/${a.reserve}`;
+        } else {
+          subLabel = 'LOCKED';
+        }
+      } else if (item.kind === 'medkit') {
+        subLabel = this.medkits > 0 ? `${this.medkits} LEFT` : '$50 STIM';
+      } else if (item.kind === 'armor') {
+        subLabel = this.armorPlates > 0 ? `${this.armorPlates} LEFT` : '$75 PLATE';
+      }
+
+      const activeSlot = item.kind === 'weapon' && combat?.currentSlot === item.slot;
+      btn.style.opacity = available ? '1' : '0.38';
+      btn.style.borderColor = isHovered
+        ? 'rgba(212, 178, 106, 0.95)'
+        : activeSlot
+          ? 'rgba(116, 255, 186, 0.65)'
+          : 'rgba(255,255,255,0.12)';
+      btn.style.background = isHovered
+        ? 'rgba(38, 46, 64, 0.98)'
+        : activeSlot
+          ? 'rgba(22, 36, 38, 0.95)'
+          : 'rgba(18, 22, 32, 0.94)';
+      btn.style.transform = isHovered
+        ? 'translate(-50%, -50%) scale(1.08)'
+        : 'translate(-50%, -50%) scale(1)';
+
+      btn.innerHTML = `
+        <span style="font-size:17px;line-height:1;">${item.icon}</span>
+        <span style="font-size:8.5px;font-weight:700;letter-spacing:0.06em;margin-top:3px;text-transform:uppercase;">${item.label}</span>
+        <span style="font-size:8px;color:rgba(212,178,106,0.9);margin-top:2px;">${subLabel}</span>
+      `;
+    }
+
+    const focus = this._wheelHoveredItem;
+    const hp = Math.round(combat?.health ?? 100);
+    const ap = Math.round(combat?.armor ?? 0);
+    this._wheelCenterEl.innerHTML = `
+      <div style="font-size:10px;font-weight:700;letter-spacing:0.16em;color:#d4b26a;">SLOW-MO WHEEL</div>
+      <div style="font-size:11px;font-weight:700;color:#ffffff;margin-top:4px;">${focus ? focus.label.toUpperCase() : 'SELECT SLOT [1-7]'}</div>
+      <div style="font-size:9px;color:rgba(238,240,244,0.72);margin-top:4px;">HP ${hp}% · ARMOR ${ap}%</div>
+    `;
+  }
+
+  _setHoveredWheelItem(item) {
+    this._wheelHoveredItem = item;
+    this._refreshWeaponWheel();
+  }
+
+  _updateWheelHoverFromPointer() {
+    if (!this.wheelOpen || !this._wheelRing) return;
+    const cx = window.innerWidth * 0.5;
+    const cy = window.innerHeight * 0.5;
+    const dx = this._wheelPointerX - cx;
+    const dy = this._wheelPointerY - cy;
+    if (Math.hypot(dx, dy) < 28) return;
+
+    let ang = Math.atan2(dy, dx);
+    let best = null;
+    let bestDiff = Infinity;
+    for (const entry of this._wheelButtons) {
+      let diff = Math.abs(normalizeAngle(ang - entry.ang));
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = entry.item;
+      }
+    }
+    if (best && best !== this._wheelHoveredItem) {
+      this._setHoveredWheelItem(best);
+    }
+  }
+
+  setWeaponWheelOpen(open) {
+    const next = Boolean(open);
+    if (this.wheelOpen === next) return;
+    this.wheelOpen = next;
+    if (this._wheelOverlay) {
+      this._wheelOverlay.style.display = next ? 'flex' : 'none';
+    }
+    if (next) {
+      this._wheelHoveredItem = null;
+      this._refreshWeaponWheel();
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }
+
+  _activateWheelItem(item) {
+    if (!item) return;
+    const combat = this.combat;
+    if (item.kind === 'weapon') {
+      if (combat?.unlocked?.[item.slot]) {
+        combat.equipSlot(item.slot);
+      }
+      return;
+    }
+
+    if (item.kind === 'medkit') {
+      if (combat && combat.health >= combat.maxHealth) return;
+      if (this.medkits > 0) {
+        this.medkits -= 1;
+      } else {
+        this.onCreditsChange?.(-50);
+      }
+      if (combat) {
+        combat.health = Math.min(combat.maxHealth, combat.health + 50);
+        combat.stamina = Math.min(combat.maxStamina, combat.stamina + 30);
+        combat._emitSurvival?.();
+        combat._refreshHUD?.();
+      }
+      this._playWheelUseSound(true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: 'MEDKIT APPLIED (+50 HP)' } }));
+      }
+      return;
+    }
+
+    if (item.kind === 'armor') {
+      if (combat && combat.armor >= combat.maxArmor) return;
+      if (this.armorPlates > 0) {
+        this.armorPlates -= 1;
+      } else {
+        this.onCreditsChange?.(-75);
+      }
+      if (combat) {
+        combat.armor = Math.min(combat.maxArmor, combat.armor + 50);
+        combat._emitSurvival?.();
+        combat._refreshHUD?.();
+      }
+      this._playWheelUseSound(false);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: 'KEVLAR PLATE EQUIPPED (+50 ARMOR)' } }));
+      }
+    }
+  }
+
+  _playWheelUseSound(isHeal) {
+    const ctx = this._getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isHeal ? 520 : 310, now);
+    osc.frequency.exponentialRampToValueAtTime(isHeal ? 860 : 480, now + 0.16);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
   }
 
   applySpeedBoost(multiplier = 1.25, duration = 60) {
@@ -199,7 +735,10 @@ export class PlayerController {
     if (knockables !== undefined) this.knockables = knockables;
     if (oceanSwimming !== undefined) this.oceanSwimming = oceanSwimming;
     if (companionAI !== undefined) this.companionAI = companionAI;
-    if (combat !== undefined) this._combat = combat;
+    if (combat !== undefined) {
+      this._combat = combat;
+      this._hookCombatSystem(combat);
+    }
 
     if (this.combat?.setWorldRefs) {
       this.combat.setWorldRefs({
@@ -218,6 +757,7 @@ export class PlayerController {
     const active = this.getActive();
     if (active && this.combat?.attachToCharacter) {
       this.combat.attachToCharacter(active);
+      this._syncEquippedWeaponVisibility(active);
     }
   }
 
@@ -237,6 +777,11 @@ export class PlayerController {
     rig.pivot.rotation.y = syaw;
     rig.pivot.name = isLucia ? 'Protagonist_Lucia' : 'Protagonist_Marcus';
     this.scene.add(rig.pivot);
+
+    // Ensure idle animation evaluates immediately so character never starts in A-pose
+    animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+    animator.mixer.update(0.016);
+    rig.pivot.updateMatrixWorld(true);
 
     this.characters[resolvedKey] = {
       key: resolvedKey,
@@ -265,6 +810,14 @@ export class PlayerController {
       emoting: false,
       isMoving: false,
       isSprinting: false,
+      isCrouching: false,
+      inCover: false,
+      coverNormal: new THREE.Vector3(0, 0, 1),
+      coverPos: new THREE.Vector3(),
+      coverIsLow: false,
+      coverBoundLen: 2.0,
+      coverPeeking: false,
+      crouchBlend: 0,
     };
 
     if (isLucia) {
@@ -275,6 +828,7 @@ export class PlayerController {
     if (!this.characters[this.activeKey] || resolvedKey === 'male') {
       this.activeKey = resolvedKey;
       this.combat?.attachToCharacter?.(this.characters[resolvedKey]);
+      this._syncEquippedWeaponVisibility(this.characters[resolvedKey]);
     }
   }
 
@@ -317,27 +871,59 @@ export class PlayerController {
     if (!active) return;
     this.camYaw = active.yaw + Math.PI;
     this.camPitch = 0.2;
-    const { desiredPos, lookAt } = this._computeCameraGoal(active.pivot.position, false);
+    const { desiredPos, lookAt } = this._computeCameraGoal(active.pivot.position, false, active);
     this.camPos.copy(desiredPos);
     this.camLook.copy(lookAt);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
 
+  _hideCompanionPropsOnPivot(pivot) {
+    if (!pivot) return;
+    pivot.traverse((obj) => {
+      if (obj.name === 'CompanionCarbine') {
+        obj.visible = false;
+      }
+    });
+  }
+
+  _syncEquippedWeaponVisibility(ch) {
+    if (!ch?.pivot) return;
+    this._hideCompanionPropsOnPivot(ch.pivot);
+    const combat = this.combat;
+    if (combat?._weaponGroup) {
+      combat._weaponGroup.visible = !ch.inVehicle && (combat.currentSlot ?? 1) > 1;
+    }
+  }
+
   _resetUpperBodyRig(ch) {
     if (!ch?.pivot) return;
     ch.emoting = false;
+    ch.inCover = false;
+    ch.coverPeeking = false;
     const bm = ch.rig?.boneMap;
     if (bm && ch.pivot.userData?._restPose) {
       const upper = new Set([
-        bm.spine, bm.spine1, bm.spine2, bm.neck, bm.head,
+        bm.hips, bm.spine, bm.spine1, bm.spine2, bm.neck, bm.head,
         bm.leftShoulder, bm.leftUpperArm, bm.leftLowerArm, bm.leftHand,
         bm.rightShoulder, bm.rightUpperArm, bm.rightLowerArm, bm.rightHand,
       ].filter(Boolean));
       restoreRigPose(ch.pivot, (bone) => upper.has(bone));
     }
-    ch.animator?.play('idle', { fadeDuration: 0.08, timeScale: 1 });
-    ch.animator?.mixer?.update(0);
+    if (ch.animator) {
+      ch.animator.mixer.timeScale = 1;
+      const idleAction = ch.animator.actions.idle || Object.values(ch.animator.actions)[0];
+      if (idleAction) {
+        idleAction.enabled = true;
+        idleAction.setEffectiveTimeScale(1);
+        idleAction.setEffectiveWeight(1);
+        idleAction.reset().play();
+        ch.animator.activeAction = idleAction;
+        ch.animator.activeState = 'idle';
+      }
+      // Advance by non-zero delta so skeleton immediately poses out of bind/A-pose
+      ch.animator.mixer.update(0.025);
+    }
     ch.pivot.updateMatrixWorld(true);
   }
 
@@ -352,6 +938,7 @@ export class PlayerController {
       this._resetUpperBodyRig(prev);
       this._resetUpperBodyRig(next);
       this.combat?.attachToCharacter?.(next);
+      this._syncEquippedWeaponVisibility(next);
       this.camYaw = next.yaw + Math.PI;
       this.onCharacterSwitch?.(next, prev);
       if (typeof window !== 'undefined') {
@@ -445,6 +1032,22 @@ export class PlayerController {
     osc.stop(now + 0.12);
   }
 
+  _playKillConfirmSound() {
+    const ctx = this._getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(760, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.11);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
   _playJumpTakeoffSound() {
     const ctx = this._getAudioContext();
     if (!ctx || ctx.state !== 'running') return;
@@ -507,15 +1110,78 @@ export class PlayerController {
     src.start(now);
   }
 
+  _triggerHitMarker(lethal = false) {
+    this._hitMarkerTimer = lethal ? 0.24 : 0.14;
+    this._hitMarkerLethal = lethal;
+    if (lethal) {
+      this._playKillConfirmSound();
+    }
+  }
+
+  _spawnBloodBurstAndDecal(hitPos, hitNormal) {
+    const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 0.4, 1);
+    for (let i = 0; i < 12; i++) {
+      const slot = this._bloodParticlePool.find((b) => !b.inUse) || this._bloodParticlePool[0];
+      if (!slot) break;
+      if (!slot.inUse) {
+        slot.inUse = true;
+        this._activeBloodParticles.push(slot);
+      }
+      slot.mesh.position.copy(hitPos);
+      slot.mesh.scale.setScalar(0.65 + Math.random() * 0.85);
+      slot.mat.opacity = 0.92;
+      slot.mesh.visible = true;
+      slot.vx = n.x * (1.8 + Math.random() * 2.8) + (Math.random() - 0.5) * 2.8;
+      slot.vy = 0.8 + Math.random() * 2.5;
+      slot.vz = n.z * (1.8 + Math.random() * 2.8) + (Math.random() - 0.5) * 2.8;
+      slot.age = 0;
+      slot.life = 0.36 + Math.random() * 0.22;
+    }
+
+    // Ground blood splatter decal
+    const decal = this._bloodDecalPool[this._bloodDecalCursor];
+    this._bloodDecalCursor = (this._bloodDecalCursor + 1) % this._bloodDecalPool.length;
+    if (decal) {
+      const gx = hitPos.x + (Math.random() - 0.5) * 0.45;
+      const gz = hitPos.z + (Math.random() - 0.5) * 0.45;
+      const gy = this.groundSampler(gx, gz, hitPos.y);
+      decal.position.set(gx, (Number.isFinite(gy) ? gy : 0) + 0.024, gz);
+      decal.rotation.set(-Math.PI * 0.5, Math.random() * Math.PI * 2, 0);
+      decal.scale.set(0.75 + Math.random() * 0.85, 0.75 + Math.random() * 0.85, 1);
+      decal.visible = true;
+    }
+  }
+
+  _spawnBulletHoleDecal(hitPos, hitNormal, surfaceType) {
+    if (surfaceType !== 'concrete' && surfaceType !== 'metal') return;
+    const decal = this._bulletDecalPool[this._bulletDecalCursor];
+    this._bulletDecalCursor = (this._bulletDecalCursor + 1) % this._bulletDecalPool.length;
+    if (!decal) return;
+    const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    decal.material = surfaceType === 'metal' ? this._bulletDecalMatMetal : this._bulletDecalMatConcrete;
+    decal.position.copy(hitPos).addScaledVector(n, 0.022);
+    decal.lookAt(this._tmpVecA.copy(decal.position).add(n));
+    decal.scale.setScalar(0.85 + Math.random() * 0.5);
+    decal.visible = true;
+  }
+
+  _handleSurfaceImpactExtras(hitPos, hitNormal, surfaceType) {
+    if (surfaceType === 'flesh') {
+      this._spawnBloodBurstAndDecal(hitPos, hitNormal);
+    } else if (surfaceType === 'concrete' || surfaceType === 'metal') {
+      this._spawnBulletHoleDecal(hitPos, hitNormal, surfaceType);
+    }
+  }
+
   _emitLandingDust(pos, intensity = 1.0) {
-    const count = intensity > 0.7 ? 8 : 5;
+    const count = intensity > 0.7 ? 10 : 6;
     for (let i = 0; i < count; i++) {
       const mat = this._dustMat.clone();
       const puff = new THREE.Mesh(this._dustGeo, mat);
       const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
-      const spd = (0.8 + Math.random() * 1.1) * intensity;
-      puff.position.set(pos.x + Math.cos(ang) * 0.16, pos.y + 0.08, pos.z + Math.sin(ang) * 0.16);
-      puff.scale.setScalar(0.5);
+      const spd = (0.9 + Math.random() * 1.25) * intensity;
+      puff.position.set(pos.x + Math.cos(ang) * 0.18, pos.y + 0.08, pos.z + Math.sin(ang) * 0.18);
+      puff.scale.setScalar(0.55);
       this.scene.add(puff);
       this._particles.push({
         mesh: puff,
@@ -639,6 +1305,103 @@ export class PlayerController {
         p.vz *= 0.65;
       }
     }
+
+    for (let i = this._activeBloodParticles.length - 1; i >= 0; i--) {
+      const b = this._activeBloodParticles[i];
+      b.age += dt;
+      if (b.age >= b.life) {
+        b.mesh.visible = false;
+        b.inUse = false;
+        this._activeBloodParticles.splice(i, 1);
+        continue;
+      }
+      b.vy -= 14.5 * dt;
+      b.mesh.position.x += b.vx * dt;
+      b.mesh.position.y += b.vy * dt;
+      b.mesh.position.z += b.vz * dt;
+      b.mat.opacity = 0.92 * (1 - b.age / b.life);
+    }
+  }
+
+  _updatePedestrianRagdollsAndKillConfirms(dt) {
+    const crowdNpcs = (this.crowd || window.__crowdManager)?.npcs || [];
+    const hostiles = this.combat?._hostiles || [];
+    const allPeds = crowdNpcs.concat(hostiles);
+
+    for (let i = 0; i < allPeds.length; i++) {
+      const ped = allPeds[i];
+      if (!ped?.pivot) continue;
+
+      if (!ped.dead) {
+        this._knownAliveSet.add(ped);
+        const st = this._ragdollStates.get(ped);
+        if (st && st.wasDead) {
+          ped.pivot.rotation.x = 0;
+          ped.pivot.rotation.z = 0;
+          this._ragdollStates.delete(ped);
+        }
+        // Procedural directional stagger while alive
+        if ((ped.staggerTimer || 0) > 0 && ped.knockbackVel) {
+          const bm = ped.clone?.boneMap;
+          if (bm?.spine) {
+            const lean = Math.sin(Math.min(1, ped.staggerTimer) * Math.PI) * 0.36;
+            bm.spine.rotation.x += lean * dt * 10;
+          }
+        }
+        continue;
+      }
+
+      // Transition alive -> dead: trigger kill confirm + initialize ragdoll impulse
+      if (this._knownAliveSet.has(ped)) {
+        this._knownAliveSet.delete(ped);
+        this._triggerHitMarker(true);
+        const kDir = ped.knockbackVel && ped.knockbackVel.lengthSq() > 0.01
+          ? ped.knockbackVel.clone().normalize()
+          : new THREE.Vector3(0, 0, -1);
+        const hitOrigin = ped.pivot.position.clone().setY(ped.pivot.position.y + 1.0);
+        this._spawnBloodBurstAndDecal(hitOrigin, kDir.clone().negate());
+
+        const fallPitch = -Math.PI * 0.48;
+        const fallRoll = (Math.random() - 0.5) * 0.55;
+        this._ragdollStates.set(ped, {
+          wasDead: true,
+          vel: kDir.multiplyScalar(3.6).setY(1.8),
+          pitch: ped.pivot.rotation.x || 0,
+          targetPitch: fallPitch,
+          roll: ped.pivot.rotation.z || 0,
+          targetRoll: fallRoll,
+          bounceDone: false,
+        });
+      }
+
+      const rs = this._ragdollStates.get(ped);
+      if (rs) {
+        rs.vel.y -= 16.0 * dt;
+        ped.pivot.position.addScaledVector(rs.vel, dt);
+        const gy = this.groundSampler(ped.pivot.position.x, ped.pivot.position.z, ped.pivot.position.y);
+        const floorY = (Number.isFinite(gy) ? gy : 0) + 0.14;
+        if (ped.pivot.position.y <= floorY) {
+          ped.pivot.position.y = floorY;
+          if (!rs.bounceDone && rs.vel.y < -1.5) {
+            rs.vel.y = Math.abs(rs.vel.y) * 0.24;
+            rs.vel.x *= 0.4;
+            rs.vel.z *= 0.4;
+            rs.bounceDone = true;
+          } else {
+            rs.vel.set(0, 0, 0);
+          }
+        }
+        rs.pitch = THREE.MathUtils.lerp(rs.pitch, rs.targetPitch, Math.min(1, dt * 11));
+        rs.roll = THREE.MathUtils.lerp(rs.roll, rs.targetRoll, Math.min(1, dt * 9));
+        ped.pivot.rotation.x = rs.pitch;
+        ped.pivot.rotation.z = rs.roll;
+
+        const bm = ped.clone?.boneMap;
+        if (bm?.leftUpperArm) bm.leftUpperArm.rotation.z = -0.65;
+        if (bm?.rightUpperArm) bm.rightUpperArm.rotation.z = 0.65;
+        if (bm?.leftLowerLeg) bm.leftLowerLeg.rotation.x = 0.35;
+      }
+    }
   }
 
   _raycastBoxObstacles(origin, dir, maxDist) {
@@ -694,32 +1457,40 @@ export class PlayerController {
     const forward = new THREE.Vector3(Math.sin(ch.yaw), 0, Math.cos(ch.yaw)).normalize();
     const fistOrigin = new THREE.Vector3(
       ch.pivot.position.x,
-      ch.pivot.position.y + 1.32,
+      ch.pivot.position.y + (ch.isCrouching ? 0.92 : 1.32),
       ch.pivot.position.z
     );
 
     const crowd = this.crowd || (typeof window !== 'undefined' ? window.__crowdManager : null);
     const npcs = crowd?.npcs || [];
-    for (let i = 0; i < npcs.length; i++) {
-      const npc = npcs[i];
+    const hostiles = this.combat?._hostiles || [];
+    const targets = npcs.concat(hostiles);
+
+    for (let i = 0; i < targets.length; i++) {
+      const npc = targets[i];
       if (!npc?.pivot || npc.dead) continue;
       if (npc.isStoryNpc || npc.protected || npc.invulnerable) continue;
       const toNpc = new THREE.Vector3().subVectors(npc.pivot.position, ch.pivot.position);
       toNpc.y = 0;
       const dist = toNpc.length();
-      if (dist <= 1.28 && dist > 0.01) {
+      if (dist <= 1.35 && dist > 0.01) {
         const dirToNpc = toNpc.clone().divideScalar(dist);
-        if (dirToNpc.dot(forward) > 0.32) {
+        if (dirToNpc.dot(forward) > 0.28) {
           this._playFleshHitSound();
-          npc.pivot.position.addScaledVector(forward, 0.55);
-          if (npc.vel) npc.vel.addScaledVector(forward, 4.8);
-          npc.knockbackVel = forward.clone().multiplyScalar(5.2);
+          const hitPt = npc.pivot.position.clone().setY(npc.pivot.position.y + 1.15);
+          this._spawnBloodBurstAndDecal(hitPt, forward.clone().negate());
+
+          npc.pivot.position.addScaledVector(forward, 0.58);
+          if (npc.vel) npc.vel.addScaledVector(forward, 5.2);
+          npc.knockbackVel = forward.clone().multiplyScalar(5.8);
           npc.staggerTimer = 1.15;
-          npc.hp = (npc.hp ?? 100) - 24;
-          if (npc.hp <= 0) {
+          const dmg = this.combat?.knucklesOwned ? 36 : 26;
+          npc.hp = (npc.hp ?? 100) - dmg;
+          const lethal = npc.hp <= 0;
+          this._triggerHitMarker(lethal);
+          if (lethal) {
             npc.dead = true;
             npc.pausedTimer = 15.0;
-            npc.pivot.rotation.x = -Math.PI * 0.48;
           }
           const police = this.policeSystem || (typeof window !== 'undefined' ? window.__policeSystem : null);
           police?.reportCrime?.('assault', ch.pivot.position);
@@ -785,6 +1556,83 @@ export class PlayerController {
     }
   }
 
+  _findNearestCover(ch) {
+    if (!ch?.pivot) return null;
+    const p = ch.pivot.position;
+    let best = null;
+    let bestDist = 1.65;
+
+    for (let i = 0; i < this.boxObstacles.length; i++) {
+      const b = this.boxObstacles[i];
+      if (!b || (b.maxY ?? 10) < 0.75) continue;
+      const cx = THREE.MathUtils.clamp(p.x, b.minX, b.maxX);
+      const cz = THREE.MathUtils.clamp(p.z, b.minZ, b.maxZ);
+      const dx = p.x - cx;
+      const dz = p.z - cz;
+      const d = Math.hypot(dx, dz);
+      if (d < bestDist && d > 0.05) {
+        bestDist = d;
+        const n = new THREE.Vector3(dx / d, 0, dz / d);
+        best = {
+          dist: d,
+          normal: n,
+          snapPos: new THREE.Vector3(cx + n.x * 0.48, p.y, cz + n.z * 0.48),
+          isLow: (b.maxY ?? 10) <= 1.65,
+        };
+      }
+    }
+
+    // Also allow taking cover behind parked/player cars
+    const cars = [];
+    const vp = typeof window !== 'undefined' ? window.__vehiclePhysics : null;
+    if (vp?.root && vp.state === 'on_foot') cars.push(vp.root.position);
+    const tm = this.traffic || (typeof window !== 'undefined' ? window.__trafficManager : null);
+    if (tm?.parkedVehicles) {
+      for (const pk of tm.parkedVehicles) {
+        if (pk?.root) cars.push(pk.root.position);
+      }
+    }
+    for (let i = 0; i < cars.length; i++) {
+      const cp = cars[i];
+      const dx = p.x - cp.x;
+      const dz = p.z - cp.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 2.35 && d > 0.4) {
+        const edgeDist = Math.max(0.05, d - 1.15);
+        if (edgeDist < bestDist) {
+          bestDist = edgeDist;
+          const n = new THREE.Vector3(dx / d, 0, dz / d);
+          best = {
+            dist: edgeDist,
+            normal: n,
+            snapPos: new THREE.Vector3(cp.x + n.x * 1.48, p.y, cp.z + n.z * 1.48),
+            isLow: true,
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  _enterCover(ch, cov) {
+    ch.inCover = true;
+    ch.isCrouching = true;
+    ch.emoting = false;
+    ch.coverNormal.copy(cov.normal);
+    ch.coverPos.copy(cov.snapPos);
+    ch.coverIsLow = cov.isLow;
+    ch.coverPeeking = false;
+    ch.pivot.position.x = cov.snapPos.x;
+    ch.pivot.position.z = cov.snapPos.z;
+    ch.yaw = Math.atan2(cov.normal.x, cov.normal.z);
+    ch.pivot.rotation.y = ch.yaw;
+  }
+
+  _exitCover(ch) {
+    ch.inCover = false;
+    ch.coverPeeking = false;
+  }
+
   _getCharacterBasis(pivot) {
     const q = pivot.quaternion;
     this._vF.set(0, 0, 1).applyQuaternion(q).normalize();
@@ -840,6 +1688,37 @@ export class PlayerController {
     ch.pivot.updateMatrixWorld(true);
     this._getCharacterBasis(ch.pivot);
 
+    // Crouch / Cover lower-body tuck + Spine compression
+    const crouchWeight = ch.crouchBlend || 0;
+    if (crouchWeight > 0.02 && ch.grounded) {
+      const peekLift = ch.coverPeeking ? 0.55 : 1.0;
+      const cw = crouchWeight * peekLift;
+      if (bm.hips && ch.pivot.userData?._restPose?.has(bm.hips)) {
+        const restHipY = ch.pivot.userData._restPose.get(bm.hips).position.y;
+        const scaleInv = 1 / Math.max(0.01, ch.rig?.scale || 1);
+        bm.hips.position.y = restHipY - 0.24 * scaleInv * cw;
+        bm.hips.updateMatrixWorld(true);
+      }
+      this._aimBoneToward(bm.leftUpperLeg, bm.leftLowerLeg, this._composeDir(0.55, -0.14, -0.82), 0.72 * cw);
+      this._aimBoneToward(bm.rightUpperLeg, bm.rightLowerLeg, this._composeDir(0.45, 0.14, -0.88), 0.68 * cw);
+      this._aimBoneToward(bm.leftLowerLeg, bm.leftFoot, this._composeDir(-0.35, -0.1, -0.92), 0.65 * cw);
+      this._aimBoneToward(bm.rightLowerLeg, bm.rightFoot, this._composeDir(-0.35, 0.1, -0.92), 0.65 * cw);
+      if (bm.spine && bm.spine1 && !this.combat?.isAiming) {
+        this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.28, 0.0, 0.96), 0.62 * cw);
+      }
+    }
+
+    // Landing knee compression squash
+    if (this._landSquashTimer > 0 && ch.grounded) {
+      const env = Math.sin((this._landSquashTimer / 0.18) * Math.PI) * this._landSquashAmp;
+      if (bm.hips && ch.pivot.userData?._restPose?.has(bm.hips)) {
+        const scaleInv = 1 / Math.max(0.01, ch.rig?.scale || 1);
+        bm.hips.position.y -= 0.14 * env * scaleInv;
+        bm.hips.updateMatrixWorld(true);
+      }
+      this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(0.22 * env, 0, 0.97), 0.65 * env);
+    }
+
     if (this.punchState.active) {
       const p = this.punchState.elapsed / this.punchState.duration;
       if (p < 0.36) {
@@ -878,16 +1757,31 @@ export class PlayerController {
 
     const slot = this.combat?.currentSlot ?? 1;
     if (slot > 1) {
-      const aimWeight = this.combat?.isAiming ? 0.96 : 0.72;
-      const pitchUp = THREE.MathUtils.clamp(-this.camPitch * 0.75, -0.45, 0.55);
+      const aiming = Boolean(this.combat?.isAiming) || (this.combat?.fireCooldown ?? 0) > 0;
+      const aimWeight = aiming ? 0.96 : 0.78;
+      const pitchUp = aiming ? THREE.MathUtils.clamp(-this.camPitch * 0.75, -0.45, 0.55) : -0.18;
       if (slot === 2) {
-        this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.88, 0.12, 0.18 + pitchUp), aimWeight);
-        this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.96, -0.05, 0.12 + pitchUp), aimWeight);
+        if (aiming) {
+          this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.88, 0.12, 0.18 + pitchUp), aimWeight);
+          this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.96, -0.05, 0.12 + pitchUp), aimWeight);
+        } else {
+          // Natural low-ready pistol hold away from hip
+          this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.45, 0.24, -0.82), 0.72);
+          this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.84, -0.18, 0.42), 0.78);
+        }
       } else {
-        this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.74, 0.24, -0.25 + pitchUp * 0.6), aimWeight);
-        this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.92, -0.28, 0.22 + pitchUp), aimWeight);
-        this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.82, -0.28, -0.2 + pitchUp * 0.6), aimWeight);
-        this._aimBoneToward(bm.leftLowerArm, bm.leftHand, this._composeDir(0.88, 0.36, 0.22 + pitchUp), aimWeight);
+        if (aiming) {
+          this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.74, 0.24, -0.25 + pitchUp * 0.6), aimWeight);
+          this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.92, -0.28, 0.22 + pitchUp), aimWeight);
+          this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.82, -0.28, -0.2 + pitchUp * 0.6), aimWeight);
+          this._aimBoneToward(bm.leftLowerArm, bm.leftHand, this._composeDir(0.88, 0.36, 0.22 + pitchUp), aimWeight);
+        } else {
+          // Tactical two-hand low-ready chest carry (prevents hip rifle protrusion)
+          this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.48, 0.26, -0.78), 0.8);
+          this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.68, -0.64, 0.28), 0.84);
+          this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.56, -0.24, -0.74), 0.78);
+          this._aimBoneToward(bm.leftLowerArm, bm.leftHand, this._composeDir(0.74, 0.56, 0.32), 0.82);
+        }
       }
       return;
     }
@@ -904,17 +1798,47 @@ export class PlayerController {
     const active = this.getActive();
     if (!active) return;
 
-    this._updateParticles(dt);
+    if (typeof window !== 'undefined' && vehicle) {
+      window.__vehiclePhysics = vehicle;
+    }
+
+    const rawDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    const targetTimeScale = this.wheelOpen ? 0.28 : 1.0;
+    this.timeScale = THREE.MathUtils.lerp(this.timeScale, targetTimeScale, Math.min(1, rawDt * 14));
+    if (typeof window !== 'undefined') window.__viceTimeScale = this.timeScale;
+    const simDt = rawDt * this.timeScale;
+
+    this._updateParticles(simDt);
+    this._updatePedestrianRagdollsAndKillConfirms(simDt);
+
+    if (this._landSquashTimer > 0) {
+      this._landSquashTimer = Math.max(0, this._landSquashTimer - rawDt);
+    }
+
+    if (this._hitMarkerTimer > 0) {
+      this._hitMarkerTimer = Math.max(0, this._hitMarkerTimer - rawDt);
+    }
+    if (this._hitMarkerEl) {
+      const showHm = this._hitMarkerTimer > 0 || (this.combat?.hitMarkerTimer ?? 0) > 0;
+      this._hitMarkerEl.style.opacity = showHm ? '1' : '0';
+      this._hitMarkerEl.style.transform = showHm
+        ? `translate(-50%, -50%) scale(${this._hitMarkerLethal ? 1.25 : 1.02})`
+        : 'translate(-50%, -50%) scale(0.85)';
+      const col = this._hitMarkerLethal ? '#ff384c' : '#ffffff';
+      for (const child of this._hitMarkerEl.children) {
+        child.style.background = col;
+      }
+    }
 
     if (this._speedBoost.timer > 0) {
-      this._speedBoost.timer -= dt;
+      this._speedBoost.timer -= simDt;
       if (this._speedBoost.timer <= 0) {
         this._speedBoost.multiplier = 1.0;
       }
     }
 
     const menuLocked = this.cameraLocked || this._isMissionModalOpen() || (typeof window !== 'undefined' && Boolean(window.__viceMenuLocked));
-    this._elapsed += dt;
+    this._elapsed += simDt;
 
     const driving = Boolean(
       vehicle &&
@@ -922,50 +1846,53 @@ export class PlayerController {
       vehicle.driver === active
     ) || Boolean(active.inVehicle);
 
-    if (menuLocked || driving) {
+    if (menuLocked || driving || this.wheelOpen) {
       this._pendingMousePunch = false;
     }
 
     const combat = this.combat;
     const stamina = combat?.stamina ?? active.stamina ?? 100;
-    const sprinting = !driving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && stamina > 2;
+    const sprinting = !driving && !active.isCrouching && !active.inCover && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && stamina > 2;
     active.isSprinting = sprinting;
 
     if (combat && typeof combat.update === 'function') {
-      combat.update(dt, this._elapsed, {
+      combat.update(simDt, this._elapsed, {
         character: active,
         driving,
         sprinting,
-        menuLocked,
+        menuLocked: menuLocked || this.wheelOpen,
       });
     }
+    this._syncEquippedWeaponVisibility(active);
 
     const isAiming = Boolean(combat?.isAiming);
     const currentSlot = combat?.currentSlot ?? 1;
 
     if (!menuLocked) {
       const { dx, dy } = input.consumeMouseDelta();
-      const aimSensScale = isAiming ? 0.52 : 1.0;
-      const sens = (input.isPointerLocked ? 0.0024 : 0.0046) * aimSensScale;
-      if (dx !== 0 || dy !== 0) {
-        this.camYaw -= dx * sens;
-        this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.25, 1.05);
+      if (!this.wheelOpen) {
+        const aimSensScale = isAiming ? 0.52 : 1.0;
+        const sens = (input.isPointerLocked ? 0.0024 : 0.0046) * aimSensScale;
+        if (dx !== 0 || dy !== 0) {
+          this.camYaw -= dx * sens;
+          this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.25, 1.05);
+        }
       }
 
       const wheel = input.consumeWheelDelta();
-      if (wheel !== 0) {
+      if (wheel !== 0 && !this.wheelOpen) {
         this.targetDistance = THREE.MathUtils.clamp(
           this.targetDistance + wheel * 0.65,
           driving ? 4.8 : 2.6,
           driving ? 13.0 : 9.5
         );
       }
-      const desiredDist = isAiming ? 2.45 : this.targetDistance;
-      this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, dt * 10));
+      const desiredDist = isAiming ? 2.35 : this.targetDistance;
+      this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, rawDt * 10));
 
       if (!driving) {
         const isSwimming = this.oceanSwimming?.updatePlayerSwimming
-          ? this.oceanSwimming.updatePlayerSwimming(active, dt, input, {
+          ? this.oceanSwimming.updatePlayerSwimming(active, simDt, input, {
               camYaw: this.camYaw,
               camPitch: this.camPitch,
               camera: this.camera,
@@ -978,6 +1905,8 @@ export class PlayerController {
         if (typeof window !== 'undefined') window.__playerSwimming = Boolean(isSwimming);
 
         if (isSwimming) {
+          active.isCrouching = false;
+          active.inCover = false;
           this._pendingMousePunch = false;
           active.animator.play(active.isMoving ? 'run' : 'idle', {
             fadeDuration: 0.25,
@@ -985,6 +1914,7 @@ export class PlayerController {
           });
         } else {
           const punchPressed =
+            !this.wheelOpen &&
             currentSlot === 1 &&
             (this._pendingMousePunch ||
               Boolean(input.consumePress?.('Mouse0')) ||
@@ -999,10 +1929,12 @@ export class PlayerController {
             active.emoting = false;
           }
 
-          this._updateOnFoot(active, dt, input, sprinting);
+          this._updateOnFoot(active, simDt, input, sprinting);
         }
       } else {
         if (typeof window !== 'undefined') window.__playerSwimming = false;
+        active.isCrouching = false;
+        active.inCover = false;
         active.vel.set(0, 0, 0);
         active.vy = 0;
         active.grounded = true;
@@ -1012,7 +1944,7 @@ export class PlayerController {
         if (Math.abs(dx) < 0.01 && vehicle && (vehicle.speedKmh > 6 || vehicle.state === 'entering')) {
           const carForwardYaw = vehicle.getYaw() + Math.PI;
           const deltaYaw = normalizeAngle(carForwardYaw - this.camYaw);
-          this.camYaw += deltaYaw * Math.min(1, dt * (vehicle.state === 'entering' ? 6.0 : 2.2));
+          this.camYaw += deltaYaw * Math.min(1, rawDt * (vehicle.state === 'entering' ? 6.0 : 2.2));
         }
       }
     } else {
@@ -1024,12 +1956,35 @@ export class PlayerController {
       active.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
     }
 
-    active.animator.update(dt);
+    if (this._stealthHintEl) {
+      if (!driving && !active.swimming && !menuLocked && !this.wheelOpen) {
+        if (active.inCover) {
+          this._stealthHintEl.textContent = active.coverPeeking
+            ? 'COVER · PEEKING [RELEASE RMB TO DUCK]'
+            : 'IN COVER · [A/D] SLIDE · [RMB] PEEK · [C] EXIT';
+          this._stealthHintEl.style.opacity = '1';
+        } else if (active.isCrouching) {
+          this._stealthHintEl.textContent = this._coverCandidate
+            ? 'STEALTH CROUCH · [C] COVER / STAND'
+            : 'STEALTH CROUCH [C] · REDUCED DETECTION';
+          this._stealthHintEl.style.opacity = '1';
+        } else if (this._coverCandidate && this._coverCandidate.dist <= 1.45) {
+          this._stealthHintEl.textContent = '[C / CTRL] TAKE COVER';
+          this._stealthHintEl.style.opacity = '0.9';
+        } else {
+          this._stealthHintEl.style.opacity = '0';
+        }
+      } else {
+        this._stealthHintEl.style.opacity = '0';
+      }
+    }
+
+    active.animator.update(simDt);
 
     if (!driving) {
       if (this.punchState.active) {
-        this.punchState.elapsed += dt;
-        if (!this.punchState.impactChecked && this.punchState.elapsed >= 0.14) {
+        this.punchState.elapsed += simDt;
+        if (!this.punchState.impactChecked && this.punchState.elapsed >= 0.13) {
           this.punchState.impactChecked = true;
           this._executePunchImpact(active);
         }
@@ -1038,7 +1993,7 @@ export class PlayerController {
         }
       }
       if (this.painRecoil.active) {
-        this.painRecoil.elapsed += dt;
+        this.painRecoil.elapsed += simDt;
         if (this.painRecoil.elapsed >= this.painRecoil.duration) {
           this.painRecoil.active = false;
         }
@@ -1053,19 +2008,19 @@ export class PlayerController {
     const targetPos = (driving && vehicle && vehicle.driver === active)
       ? vehicle.getPosition(this._tmpVecA)
       : active.pivot.position;
-    const goal = this._computeCameraGoal(targetPos, driving);
-    const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, dt);
+    const goal = this._computeCameraGoal(targetPos, driving, active);
+    const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, rawDt);
 
-    const followRate = driving ? 10 : isAiming ? 22 : 13;
-    this.camPos.lerp(obstructedPos, Math.min(1, dt * followRate));
-    this.camLook.lerp(goal.lookAt, Math.min(1, dt * 18));
+    const followRate = driving ? 10 : isAiming ? 24 : 14;
+    this.camPos.lerp(obstructedPos, Math.min(1, rawDt * followRate));
+    this.camLook.lerp(goal.lookAt, Math.min(1, rawDt * 19));
 
     this.camera.position.copy(this.camPos);
     const totalShake = this.cameraShake + (combat?.recoilAmount || 0) * 0.035;
     if (totalShake > 0.001) {
       this.camera.position.x += (Math.random() - 0.5) * totalShake;
       this.camera.position.y += (Math.random() - 0.5) * totalShake;
-      this.cameraShake = Math.max(0, this.cameraShake - dt * 0.82);
+      this.cameraShake = Math.max(0, this.cameraShake - rawDt * 0.82);
     }
     this.camera.lookAt(this.camLook);
   }
@@ -1073,6 +2028,50 @@ export class PlayerController {
   _updateOnFoot(ch, dt, input, sprinting) {
     const { forward, right } = input.getMoveAxes();
     const isAiming = Boolean(this.combat?.isAiming);
+
+    this._coverCandidate = this._findNearestCover(ch);
+
+    ch.crouchBlend = THREE.MathUtils.lerp(ch.crouchBlend || 0, ch.isCrouching ? 1 : 0, Math.min(1, dt * 12));
+
+    if (ch.inCover) {
+      ch.coverPeeking = isAiming;
+      const tangent = this._tmpVecA.set(-ch.coverNormal.z, 0, ch.coverNormal.x).normalize();
+
+      // Detach from cover if pulling sharply away or jumping
+      const camFwd = this._tmpVecB.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+      if (forward < -0.5 && camFwd.dot(ch.coverNormal) < -0.25) {
+        this._exitCover(ch);
+      } else {
+        const slideSpeed = 2.4;
+        const nextX = ch.pivot.position.x + tangent.x * right * slideSpeed * dt;
+        const nextZ = ch.pivot.position.z + tangent.z * right * slideSpeed * dt;
+        const stillNear = this._findNearestCover({ pivot: { position: new THREE.Vector3(nextX, ch.pivot.position.y, nextZ) } });
+        if (stillNear && stillNear.dist <= 1.55) {
+          ch.pivot.position.x = nextX;
+          ch.pivot.position.z = nextZ;
+          ch.coverNormal.lerp(stillNear.normal, Math.min(1, dt * 10)).normalize();
+          ch.coverIsLow = stillNear.isLow;
+          ch.speed = Math.abs(right) * slideSpeed;
+          ch.isMoving = Math.abs(right) > 0.05;
+        } else {
+          ch.speed = 0;
+          ch.isMoving = false;
+        }
+
+        if (ch.coverPeeking) {
+          const aimYaw = normalizeAngle(this.camYaw + Math.PI);
+          ch.yaw += normalizeAngle(aimYaw - ch.yaw) * Math.min(1, dt * 16);
+        } else {
+          const wallYaw = Math.atan2(ch.coverNormal.x, ch.coverNormal.z);
+          ch.yaw += normalizeAngle(wallYaw - ch.yaw) * Math.min(1, dt * 14);
+        }
+        ch.pivot.rotation.y = ch.yaw;
+        const gy = this.groundSampler(ch.pivot.position.x, ch.pivot.position.z, ch.pivot.position.y);
+        ch.pivot.position.y = THREE.MathUtils.lerp(ch.pivot.position.y, gy, Math.min(1, dt * 14));
+        ch.animator.play(ch.isMoving ? 'walk' : 'idle', { fadeDuration: 0.2, timeScale: ch.isMoving ? 0.75 : 0.85 });
+        return;
+      }
+    }
 
     const camForward = this._tmpVecA.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
     const camRight = this._tmpVecB.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
@@ -1089,14 +2088,17 @@ export class PlayerController {
     }
 
     const boost = this._speedBoost.timer > 0 ? this._speedBoost.multiplier : 1.0;
-    const walkSpeed = (ch.inWater ? 2.5 : 3.4) * boost;
-    const runSpeed = (ch.inWater ? 4.6 : 7.6) * boost;
-    const targetSpeed = hasInput ? (sprinting && !isAiming ? runSpeed : walkSpeed) : 0;
+    const crouchScale = ch.isCrouching ? 0.62 : 1.0;
+    const walkSpeed = (ch.inWater ? 2.5 : 3.55) * boost * crouchScale;
+    const runSpeed = (ch.inWater ? 4.6 : 8.1) * boost;
+    const targetSpeed = hasInput ? (sprinting && !isAiming && !ch.isCrouching ? runSpeed : walkSpeed) : 0;
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
-    // Tight, responsive Shift sprint acceleration
-    const accel = hasInput ? (sprinting ? 18.0 : 14.5) : 11.0;
+    // Snappy sprint acceleration on ground, momentum preservation in air
+    const accel = ch.grounded
+      ? (hasInput ? (sprinting ? 22.0 : 16.0) : 13.5)
+      : (hasInput ? 4.5 : 1.2);
     ch.vel.x = THREE.MathUtils.lerp(ch.vel.x, targetVx, Math.min(1, dt * accel));
     ch.vel.z = THREE.MathUtils.lerp(ch.vel.z, targetVz, Math.min(1, dt * accel));
 
@@ -1109,7 +2111,7 @@ export class PlayerController {
     } else if (hasInput) {
       const targetYaw = Math.atan2(moveDir.x, moveDir.z);
       const diff = normalizeAngle(targetYaw - ch.yaw);
-      ch.yaw += diff * Math.min(1, dt * 12.5);
+      ch.yaw += diff * Math.min(1, dt * 13.5);
     }
 
     let nx = ch.pivot.position.x + ch.vel.x * dt;
@@ -1160,7 +2162,6 @@ export class PlayerController {
     nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
     const rawGroundY = this.groundSampler(nx, nz, ch.pivot.position.y);
-    // Dry beach sand (x < 84.5) never triggers water wading or splashes
     const shorelineX = Math.max(BEACH_SHORELINE_X, WORLD.beachShoreline ?? BEACH_SHORELINE_X);
     const inShallowWater = nx >= shorelineX && nz > -280 && nz < 320 && rawGroundY < -0.02;
     let groundY = rawGroundY;
@@ -1170,29 +2171,51 @@ export class PlayerController {
     }
     ch.inWater = inShallowWater;
 
+    // Coyote time & buffered jump input for AAA platforming feel
+    if (ch.grounded) {
+      this._coyoteTimer = 0.12;
+    } else {
+      this._coyoteTimer = Math.max(0, this._coyoteTimer - dt);
+    }
+
     const spaceDown = Boolean(input.isDown?.('Space'));
-    const jumpPressed = Boolean(input.consumePress?.('Space')) || (spaceDown && !ch._prevSpace);
+    const spaceJustPressed = Boolean(input.consumePress?.('Space')) || (spaceDown && !ch._prevSpace);
     ch._prevSpace = spaceDown;
+    if (spaceJustPressed) {
+      this._jumpBufferTimer = 0.14;
+    } else {
+      this._jumpBufferTimer = Math.max(0, this._jumpBufferTimer - dt);
+    }
 
     const curStamina = this.combat ? this.combat.stamina : ch.stamina;
     let nextY = ch.pivot.position.y;
-    if (jumpPressed && ch.grounded && curStamina > 8) {
-      ch.vy = 7.4;
-      nextY = Math.max(nextY, groundY) + 0.08;
+    if (this._jumpBufferTimer > 0 && this._coyoteTimer > 0 && curStamina > 6) {
+      const sprintBonus = sprinting ? 0.65 : 0;
+      ch.vy = 7.6 + sprintBonus;
+      if (hasInput) {
+        ch.vel.x += moveDir.x * (sprinting ? 1.4 : 0.6);
+        ch.vel.z += moveDir.z * (sprinting ? 1.4 : 0.6);
+      }
+      nextY = Math.max(nextY, groundY) + 0.09;
       ch.grounded = false;
+      ch.isCrouching = false;
       ch.emoting = false;
-      if (this.combat) this.combat.stamina = Math.max(0, this.combat.stamina - 8);
-      else ch.stamina = Math.max(0, ch.stamina - 8);
+      this._coyoteTimer = 0;
+      this._jumpBufferTimer = 0;
+      if (this.combat) this.combat.stamina = Math.max(0, this.combat.stamina - 7);
+      else ch.stamina = Math.max(0, ch.stamina - 7);
       this._playJumpTakeoffSound();
     } else if (!ch.grounded || ch.pivot.position.y > groundY + 0.05) {
-      ch.vy -= 20.5 * dt;
+      ch.vy -= 21.0 * dt;
       nextY = ch.pivot.position.y + ch.vy * dt;
       if (nextY <= groundY) {
         const impactVy = ch.vy;
         nextY = groundY;
         ch.vy = 0;
-        if (!ch.grounded && impactVy < -1.5) {
-          const intensity = Math.min(1.3, Math.abs(impactVy) / 7.5);
+        if (!ch.grounded && impactVy < -1.4) {
+          const intensity = Math.min(1.45, (Math.abs(impactVy) + ch.speed * 0.25) / 7.5);
+          this._landSquashTimer = 0.18;
+          this._landSquashAmp = Math.min(1.0, intensity);
           if (inShallowWater) {
             this._triggerWaterSplash(ch.pivot.position, intensity);
           } else {
@@ -1226,19 +2249,21 @@ export class PlayerController {
     } else if (!ch.grounded) {
       ch.animator.play('run', { fadeDuration: 0.14, timeScale: 0.52 });
     } else if (ch.speed > 4.2) {
-      ch.animator.play('run', { fadeDuration: 0.2, timeScale: ch.speed / 6.2 });
+      ch.animator.play('run', { fadeDuration: 0.18, timeScale: ch.speed / 6.2 });
     } else if (ch.speed > 0.28) {
-      ch.animator.play('walk', { fadeDuration: 0.2, timeScale: Math.max(0.75, ch.speed / 2.8) });
+      ch.animator.play('walk', { fadeDuration: 0.2, timeScale: Math.max(0.72, ch.speed / 2.8) });
     } else {
-      ch.animator.play('idle', { fadeDuration: 0.24, timeScale: 1 });
+      ch.animator.play('idle', { fadeDuration: 0.22, timeScale: 1 });
     }
   }
 
-  _computeCameraGoal(targetPos, driving) {
+  _computeCameraGoal(targetPos, driving, ch = null) {
     const isAiming = Boolean(this.combat?.isAiming);
     const dist = driving ? Math.max(this.camDistance, 7.2) : this.camDistance;
-    const height = driving ? 2.35 : (isAiming ? 1.54 : 1.62);
-    const shoulder = driving ? 0.0 : (isAiming ? 0.62 : this.camShoulder);
+    const crouchDrop = !driving && ch?.isCrouching ? (ch.coverPeeking ? 0.14 : 0.34) : 0;
+    const height = (driving ? 2.35 : (isAiming ? 1.54 : 1.62)) - crouchDrop;
+    const peekSide = ch?.inCover && ch?.coverPeeking ? 0.52 : 0;
+    const shoulder = driving ? 0.0 : (isAiming ? 0.62 + peekSide * 0.45 : this.camShoulder);
 
     const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92, targetPos.z);
     const rightVec = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
@@ -1249,7 +2274,7 @@ export class PlayerController {
     const vert = Math.sin(pitch) * dist;
     const desiredPos = new THREE.Vector3(
       lookAt.x + Math.sin(this.camYaw) * horiz,
-      Math.max(0.45, lookAt.y + vert + (driving ? 0.6 : isAiming ? 0.04 : 0.25)),
+      Math.max(0.42, lookAt.y + vert + (driving ? 0.6 : isAiming ? 0.04 : 0.25)),
       lookAt.z + Math.cos(this.camYaw) * horiz
     );
 
@@ -1287,19 +2312,56 @@ export class PlayerController {
   dispose() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('mousedown', this._onMouseDown);
+      window.removeEventListener('mousemove', this._onMouseMove);
+      window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keyup', this._onKeyUp);
       if (window.__playerController === this) window.__playerController = null;
+      window.__viceTimeScale = 1.0;
     }
+    this._hitMarkerEl?.remove();
+    this._stealthHintEl?.remove();
+    this._wheelOverlay?.remove();
+
     for (const p of this._particles) {
       this.scene.remove(p.mesh);
       if (p.disposeMat) p.mesh.material.dispose();
     }
     this._particles.length = 0;
+
+    for (const b of this._bloodParticlePool) {
+      this.scene.remove(b.mesh);
+      b.mat.dispose();
+    }
+    this._bloodParticlePool.length = 0;
+    this._activeBloodParticles.length = 0;
+
+    for (const d of this._bloodDecalPool) {
+      this.scene.remove(d);
+    }
+    this._bloodDecalPool.length = 0;
+
+    for (const d of this._bulletDecalPool) {
+      this.scene.remove(d);
+    }
+    this._bulletDecalPool.length = 0;
+
     this._chipGeo.dispose();
     this._chipMat.dispose();
     this._dustGeo.dispose();
     this._dustMat.dispose();
     this._splashGeo.dispose();
     this._splashMat.dispose();
+    this._bloodParticleGeo.dispose();
+    this._bloodDecalGeo.dispose();
+    this._bloodDecalMat.dispose();
+    this._bulletDecalGeo.dispose();
+    this._bulletDecalMatConcrete.dispose();
+    this._bulletDecalMatMetal.dispose();
+
+    if (this._audioCtx && this._audioCtx.state !== 'closed') {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
   }
 }
 

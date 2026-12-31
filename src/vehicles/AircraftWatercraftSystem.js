@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import {
@@ -19,14 +18,18 @@ const BOAT_SPAWNS = [
   { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 98, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
 ];
 
-const BOAT_WATER_MIN_X = 87.0;
+const BEACH_SHORELINE_X = Number.isFinite(WORLD?.beachShoreline) ? WORLD.beachShoreline : 85.0;
+const BOAT_WATER_MIN_X = BEACH_SHORELINE_X + 2.0;
 
 /**
  * Flyable Helicopters & Drivable Speedboats for Vice City.
- * - Fixed ArrowLeft/ArrowRight strafe & bank orientation relative to camera view
+ * - Single-source input via main.js (KeyL toggles searchlight cleanly)
+ * - ArrowLeft/ArrowRight strafe & bank orientation aligned with camera view
+ * - Helicopter rotor downwash dust/water spray when flying low (< 12m)
+ * - Speedboat bow spray & dynamic wake foam pool + marine horn ([H])
  * - Poses pilot skeleton bones onto seated flight / helm controls
  * - Speedboats spawn in deep harbor water (x >= 92) and clamp strictly to x >= 87.0
- * - [F] exit places players cleanly onto Pier 2 / dry beach shore
+ * - [F] exit places players cleanly onto Pier 2 / Marina Dock / dry beach shore
  */
 export class AircraftWatercraftSystem {
   constructor(scene, physicsWorldOrOpts = null, maybeOpts = {}) {
@@ -64,10 +67,18 @@ export class AircraftWatercraftSystem {
     this._wakeMesh = null;
     this._wakeParticles = [];
     this._wakeDummy = new THREE.Object3D();
+    this._wakeCursor = 0;
+
+    this._washMesh = null;
+    this._washParticles = [];
+    this._washDummy = new THREE.Object3D();
+    this._washCursor = 0;
 
     this._audioCtx = null;
     this._engineOsc = null;
     this._engineGain = null;
+    this._hornOsc = null;
+    this._hornGain = null;
 
     this._hudEl = null;
     this._promptEl = null;
@@ -88,16 +99,23 @@ export class AircraftWatercraftSystem {
 
     this._spawnFleet();
     this._buildWakePool();
+    this._buildDownwashPool();
     this._buildHUD();
 
     this._onKeyDown = (e) => {
-      if (e.repeat) return;
-      if (e.code === 'KeyL' && this.activeCraft?.kind === 'helicopter') {
-        this.toggleSearchlight();
+      if (e.code === 'KeyH' && this.activeCraft?.kind === 'speedboat') {
+        this._setBoatHorn(true);
+      }
+    };
+    this._onKeyUp = (e) => {
+      if (e.code === 'KeyH') {
+        this._setBoatHorn(false);
       }
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
+      window.__aircraftSystem = this;
     }
   }
 
@@ -349,7 +367,7 @@ export class AircraftWatercraftSystem {
   }
 
   _buildWakePool() {
-    const count = 48;
+    const count = 64;
     const geo = new THREE.SphereGeometry(0.28, 7, 6);
     const mat = new THREE.MeshBasicMaterial({
       color: '#e6f9ff',
@@ -369,29 +387,65 @@ export class AircraftWatercraftSystem {
         maxLife: 1.0,
       });
     }
-    this._wakeCursor = 0;
+  }
+
+  _buildDownwashPool() {
+    const count = 36;
+    const geo = new THREE.SphereGeometry(0.32, 6, 5);
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#d8d4c8',
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    this._washMesh = new THREE.InstancedMesh(geo, mat, count);
+    this._washMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this._washMesh);
+
+    for (let i = 0; i < count; i++) {
+      this._washParticles.push({
+        pos: new THREE.Vector3(0, -50, 0),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 0.75,
+      });
+    }
   }
 
   _emitWake(worldPos, fwdVec, boatSpeed) {
     if (!this._wakeMesh || Math.abs(boatSpeed) < 2.2) return;
-    const count = Math.abs(boatSpeed) > 12 ? 2 : 1;
+    const count = Math.abs(boatSpeed) > 12 ? 3 : 1;
     for (let k = 0; k < count; k++) {
       const p = this._wakeParticles[this._wakeCursor];
       this._wakeCursor = (this._wakeCursor + 1) % this._wakeParticles.length;
-      const side = (Math.random() - 0.5) * 1.4;
+      const isBowSpray = k === 2;
+      const side = isBowSpray ? (Math.random() > 0.5 ? 1.15 : -1.15) : (Math.random() - 0.5) * 1.4;
+      const fwdOff = isBowSpray ? 2.4 : -3.4;
       p.pos.set(
-        worldPos.x - fwdVec.x * 3.4 + fwdVec.z * side,
-        0.08,
-        worldPos.z - fwdVec.z * 3.4 - fwdVec.x * side
+        worldPos.x + fwdVec.x * fwdOff + fwdVec.z * side,
+        isBowSpray ? 0.22 : 0.08,
+        worldPos.z + fwdVec.z * fwdOff - fwdVec.x * side
       );
       p.vel.set(
-        fwdVec.z * (Math.random() - 0.5) * 3.2 - fwdVec.x * 1.4,
-        0.15 + Math.random() * 0.25,
-        -fwdVec.x * (Math.random() - 0.5) * 3.2 - fwdVec.z * 1.4
+        fwdVec.z * (isBowSpray ? Math.sign(side) * 2.8 : (Math.random() - 0.5) * 3.2) - fwdVec.x * 1.4,
+        isBowSpray ? 1.1 + Math.random() * 0.9 : 0.15 + Math.random() * 0.25,
+        -fwdVec.x * (isBowSpray ? Math.sign(side) * 2.8 : (Math.random() - 0.5) * 3.2) - fwdVec.z * 1.4
       );
-      p.life = 0.85;
-      p.maxLife = 0.85;
+      p.life = isBowSpray ? 0.55 : 0.85;
+      p.maxLife = p.life;
     }
+  }
+
+  _emitRotorDownwash(hx, groundY, hz, rotorSpeed) {
+    if (!this._washMesh || rotorSpeed < 8.0) return;
+    const p = this._washParticles[this._washCursor];
+    this._washCursor = (this._washCursor + 1) % this._washParticles.length;
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 1.2 + Math.random() * 1.8;
+    p.pos.set(hx + Math.cos(ang) * rad, groundY + 0.18, hz + Math.sin(ang) * rad);
+    p.vel.set(Math.cos(ang) * 4.5, 0.35 + Math.random() * 0.65, Math.sin(ang) * 4.5);
+    p.life = 0.65;
+    p.maxLife = 0.65;
   }
 
   _buildHUD() {
@@ -468,6 +522,29 @@ export class AircraftWatercraftSystem {
       osc.start();
       this._engineOsc = osc;
       this._engineGain = gain;
+    }
+  }
+
+  _setBoatHorn(active) {
+    this._ensureAudio();
+    const ctx = this._audioCtx;
+    if (!ctx) return;
+    if (active && !this._hornOsc) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 185;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 620;
+      g.gain.value = 0;
+      osc.connect(lp).connect(g).connect(ctx.destination);
+      osc.start();
+      this._hornOsc = osc;
+      this._hornGain = g;
+    }
+    if (this._hornGain) {
+      this._hornGain.gain.setTargetAtTime(active ? 0.08 : 0.0, ctx.currentTime, 0.04);
     }
   }
 
@@ -567,6 +644,8 @@ export class AircraftWatercraftSystem {
     const craft = this.activeCraft;
     const pilot = this.pilot;
 
+    this._setBoatHorn(false);
+
     const cp = craft.root.position;
     const groundY = this._sampleGround(cp.x, cp.z);
 
@@ -587,15 +666,21 @@ export class AircraftWatercraftSystem {
     let exitY = this._sampleGround(exitX, exitZ);
 
     if (craft.kind === 'speedboat') {
-      // Place player safely onto Pier 2 deck (Vice Harbor) or dry beach shore (x <= 62)
-      if (cp.z <= -132 && cp.x <= 130) {
-        exitX = 52.0;
-        exitZ = THREE.MathUtils.clamp(cp.z, -258, -136);
+      if (cp.z <= -132 && cp.x <= 145) {
+        if (Math.abs(cp.z + 195) <= 22 && cp.x >= 56) {
+          exitX = THREE.MathUtils.clamp(cp.x, 58, 138);
+          exitZ = -195;
+          exitY = 0.44;
+        } else {
+          exitX = 52.0;
+          exitZ = THREE.MathUtils.clamp(cp.z, -258, -136);
+          exitY = Math.max(0.28, this._sampleGround(exitX, exitZ));
+        }
       } else {
-        exitX = 62.0;
+        exitX = Math.min(62.0, BEACH_SHORELINE_X - 23.0);
         exitZ = THREE.MathUtils.clamp(cp.z, -240, 240);
+        exitY = Math.max(0.1, this._sampleGround(exitX, exitZ));
       }
-      exitY = Math.max(0.1, this._sampleGround(exitX, exitZ));
     }
 
     this.activeCraft = null;
@@ -755,7 +840,7 @@ export class AircraftWatercraftSystem {
         if (near) {
           this._promptEl.textContent = near.kind === 'helicopter'
             ? `[F] Fly ${near.label} · Helicopter (W/S Lift · A/D Yaw · Arrows Fly · L Light)`
-            : `[F] Pilot ${near.label} · Speedboat (W/S Throttle · A/D Rudder)`;
+            : `[F] Pilot ${near.label} · Speedboat (W/S Throttle · A/D Rudder · H Horn)`;
           this._promptEl.style.opacity = '1';
         } else {
           this._promptEl.style.opacity = '0';
@@ -779,7 +864,6 @@ export class AircraftWatercraftSystem {
           const collective = (input.isDown('KeyW') ? 1 : 0) - (input.isDown('KeyS') ? 1 : 0);
           const yawInput = (input.isDown('KeyA') ? 1 : 0) - (input.isDown('KeyD') ? 1 : 0);
           const pitchIn = (input.isDown('ArrowUp') ? 1 : 0) - (input.isDown('ArrowDown') ? 1 : 0);
-          // Screen-right = ArrowRight (+1), Screen-left = ArrowLeft (-1) aligned with camera perspective
           const strafeIn = (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0);
 
           c.yaw += yawInput * 1.75 * safeDt;
@@ -813,7 +897,8 @@ export class AircraftWatercraftSystem {
           c.root.position.z = THREE.MathUtils.clamp(c.root.position.z, -1100, 1100);
           c.root.position.y = Math.min(185, c.root.position.y);
 
-          let minFloorY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
+          const rawFloor = this._sampleGround(c.root.position.x, c.root.position.z);
+          let minFloorY = rawFloor + 1.25;
 
           const hPad = 2.8;
           for (let i = 0; i < this.boxObstacles.length; i++) {
@@ -871,8 +956,13 @@ export class AircraftWatercraftSystem {
           c.bodyGroup.rotation.x = c.pitch;
           c.bodyGroup.rotation.z = c.roll;
 
+          const altMeters = Math.max(0, Math.round(c.root.position.y - minFloorY));
+          if (altMeters < 12) {
+            this._emitRotorDownwash(c.root.position.x, rawFloor, c.root.position.z, c.rotorSpeed);
+          }
+
           this.speedKmh = Math.round(Math.hypot(c.vel.x, c.vel.z) * 3.6);
-          this.altitude = Math.max(0, Math.round(c.root.position.y - minFloorY));
+          this.altitude = altMeters;
           this._syncPilotSeat(c);
         } else {
           const groundY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
@@ -909,7 +999,6 @@ export class AircraftWatercraftSystem {
           const nextX = c.root.position.x + this._tmpFwd.x * c.speed * safeDt;
           const nextZ = c.root.position.z + this._tmpFwd.z * c.speed * safeDt;
 
-          // Keep speedboats strictly in deep water (x >= 87.0) so boats never drive on dry sand
           if (nextX >= BOAT_WATER_MIN_X) {
             c.root.position.x = THREE.MathUtils.clamp(nextX, BOAT_WATER_MIN_X, maxX + 260);
             c.root.position.z = THREE.MathUtils.clamp(nextZ, minZ - 160, maxZ + 160);
@@ -958,12 +1047,31 @@ export class AircraftWatercraftSystem {
       this._wakeMesh.instanceMatrix.needsUpdate = true;
     }
 
+    if (this._washMesh) {
+      for (let i = 0; i < this._washParticles.length; i++) {
+        const p = this._washParticles[i];
+        if (p.life > 0) {
+          p.life -= safeDt;
+          p.pos.addScaledVector(p.vel, safeDt);
+          const norm = Math.max(0, p.life / p.maxLife);
+          this._washDummy.position.copy(p.pos);
+          this._washDummy.scale.setScalar(0.6 + (1 - norm) * 2.4);
+        } else {
+          this._washDummy.position.set(0, -50, 0);
+          this._washDummy.scale.setScalar(0.01);
+        }
+        this._washDummy.updateMatrix();
+        this._washMesh.setMatrixAt(i, this._washDummy.matrix);
+      }
+      this._washMesh.instanceMatrix.needsUpdate = true;
+    }
+
     if (this.activeCraft) {
       if (this._hudEl) {
         if (this.activeCraft.kind === 'helicopter') {
-          this._hudEl.textContent = `HELI · ${this.speedKmh} KM/H · ALT ${this.altitude}M · [W/S] LIFT [A/D] YAW [ARROWS] FLY [L] LIGHT [F] EXIT`;
+          this._hudEl.textContent = `HELI · ${this.speedKmh} KM/H · ALT ${this.altitude}M · [W/S] LIFT [A/D] YAW [ARROWS] FLY [L] LIGHT [N/Z] RADIO [F] EXIT`;
         } else {
-          this._hudEl.textContent = `BOAT · ${this.speedKmh} KM/H · [W/S] THROTTLE [A/D] RUDDER [F] EXIT`;
+          this._hudEl.textContent = `BOAT · ${this.speedKmh} KM/H · [W/S] THROTTLE [A/D] RUDDER [H] HORN [N/Z] RADIO [F] EXIT`;
         }
         this._hudEl.style.opacity = '1';
       }
@@ -981,10 +1089,13 @@ export class AircraftWatercraftSystem {
   }
 
   dispose() {
-    if (typeof window !== 'undefined' && this._onKeyDown) {
+    if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keyup', this._onKeyUp);
+      if (window.__aircraftSystem === this) window.__aircraftSystem = null;
     }
     this._engineOsc?.stop?.();
+    this._hornOsc?.stop?.();
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
     }

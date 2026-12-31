@@ -1,4 +1,3 @@
-
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
 function escapeHtml(str) {
@@ -9,6 +8,11 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+const GALLERY_STORAGE_KEY = 'ocean_drive_phone_gallery_v1';
+const BANK_STORAGE_KEY = 'ocean_drive_phone_bank_v1';
+const SOCIAL_STORAGE_KEY = 'ocean_drive_phone_social_v1';
+const ACHIEVEMENTS_STORAGE_KEY = 'ocean_drive_achievements_v1';
 
 const CONTACTS = [
   {
@@ -80,6 +84,43 @@ const CAMERA_MODES = [
   { id: 'close', label: 'Close Shoulder' },
 ];
 
+const RADIO_STATIONS = [
+  { id: 'off', name: 'Radio Off', freq: '---', genre: 'Ambient City', bpm: 0, root: 0, color: '#8d96a6' },
+  { id: 'flash', name: 'Flash FM 98.4', freq: '98.4', genre: 'Synthwave & 80s Pop', bpm: 118, root: 220, color: '#e288b4' },
+  { id: 'fever', name: 'Fever 105', freq: '105.0', genre: 'Miami Funk & Disco', bpm: 112, root: 196, color: '#d4b26a' },
+  { id: 'vrock', name: 'V-Rock 101.7', freq: '101.7', genre: 'Hard Driving Rock', bpm: 132, root: 146.83, color: '#e05a68' },
+  { id: 'emotion', name: 'Emotion 98.3', freq: '98.3', genre: 'Midnight Ballads', bpm: 84, root: 174.61, color: '#5ad1e8' },
+  { id: 'espantoso', name: 'Radio Espantoso', freq: '103.5', genre: 'Latin Jazz & Salsa', bpm: 124, root: 246.94, color: '#68d391' },
+];
+
+const FAST_TRAVEL_LANDMARKS = [
+  { id: 'ocean_drive', name: 'Ocean Drive Strip', x: 4, z: 18, color: '#d4b26a' },
+  { id: 'downtown', name: 'Downtown Bank Plaza', x: -172, z: 0, color: '#5ad1e8' },
+  { id: 'harbor', name: 'Vice Harbor Pier 2', x: 46, z: -195, color: '#68d391' },
+  { id: 'leonida', name: 'Mount Leonida Crest', x: -520, z: -480, color: '#86d98a' },
+  { id: 'starlight', name: 'Starlight Hills Villa', x: -668, z: -120, color: '#e288b4' },
+  { id: 'redrock', name: 'Redrock Outpost', x: -560, z: 540, color: '#f6ad55' },
+];
+
+const DEFAULT_STOCKS = [
+  { symbol: 'VICE', name: 'Vice Harbor Logistics', price: 142.5, prev: 140.0, vol: 0.045 },
+  { symbol: 'APEX', name: 'Apex Holdings Tech', price: 318.2, prev: 312.0, vol: 0.065 },
+  { symbol: 'LEON', name: 'Leonida Gold Corp', price: 88.4, prev: 91.2, vol: 0.05 },
+  { symbol: 'STAR', name: 'Starlight Media Group', price: 214.0, prev: 210.5, vol: 0.055 },
+];
+
+const ACHIEVEMENT_DEFS = [
+  { id: 'first_blood', title: 'Welcome to Ocean Drive', desc: 'Complete your first Neon Tide contract (M01).', reward: 500 },
+  { id: 'act1_clear', title: 'King of the Strip', desc: 'Complete 10 campaign missions.', reward: 2000 },
+  { id: 'high_roller', title: 'High Roller', desc: 'Hold $10,000 or more in cash.', reward: 1000 },
+  { id: 'mogul', title: 'Real Estate Mogul', desc: 'Own at least 1 luxury property.', reward: 1500 },
+  { id: 'collector', title: 'Supercar Collector', desc: 'Own 2 or more vehicles in your garage.', reward: 1500 },
+  { id: 'photographer', title: 'Snapmatic Pro', desc: 'Capture a photo using the Phone Camera.', reward: 300 },
+  { id: 'broker', title: 'Maze Market Wolf', desc: 'Buy shares in the Vice Bank Stock Portfolio.', reward: 400 },
+  { id: 'wanted_survivor', title: 'Public Enemy', desc: 'Survive a 3-Star or higher VCPD pursuit.', reward: 1000 },
+  { id: 'heist_master', title: 'Grand Union Mastermind', desc: 'Complete all 50 Neon Tide missions.', reward: 15000 },
+];
+
 export class PhoneSystem {
   constructor(options = {}) {
     this.input = options.input || null;
@@ -91,6 +132,7 @@ export class PhoneSystem {
     this.districts = options.districts || null;
     this.weatherSystem = options.weatherSystem || null;
     this.atmosphere = options.atmosphere || null;
+    this.ownership = options.ownership || null;
     this.getCredits = options.getCredits || (() => window.__viceCredits ?? 0);
     this.onCreditsChange = options.onCreditsChange || (() => {});
     this.onHealthChange = options.onHealthChange || (() => {});
@@ -99,6 +141,8 @@ export class PhoneSystem {
     this.onWeaponUnlock = options.onWeaponUnlock || (() => {});
     this.onCameraModeChange = options.onCameraModeChange || (() => {});
     this.onWeatherOverride = options.onWeatherOverride || (() => {});
+    this.onFastTravel = options.onFastTravel || null;
+    this.onRadioChange = options.onRadioChange || null;
 
     this.isOpen = false;
     this.activeApp = 'home';
@@ -114,8 +158,50 @@ export class PhoneSystem {
     this._clockText = '18:10';
     this._regionText = 'OCEAN DRIVE';
 
+    this.activeStationId = 'off';
+    this._radioTimer = null;
+    this._radioStep = 0;
+    this._radioGain = 0.65;
+
+    this.gallery = this._loadJson(GALLERY_STORAGE_KEY, []);
+    this.bankState = this._loadJson(BANK_STORAGE_KEY, {
+      stocks: DEFAULT_STOCKS,
+      holdings: { VICE: 0, APEX: 0, LEON: 0, STAR: 0 },
+      txLog: ['Initial Vault Sync · +$2,500'],
+    });
+    this.socialFeed = this._loadJson(SOCIAL_STORAGE_KEY, [
+      { author: '@Lucia_C', time: '18:02', text: 'Ocean Drive sunset hitting different tonight. Supercar tuned and waiting.', tag: '#OceanDrive' },
+      { author: '@ViceCityNews', time: '17:48', text: 'VCPD ramping up patrols near Downtown National Bank. Stay sharp out there.', tag: '#VCPD' },
+      { author: '@ElenaCustoms', time: '17:15', text: 'Fresh Stage 3 twin-turbos & cyan underglow kits just landed at Vice Motors!', tag: '#ViceMotors' },
+    ]);
+    this.unlockedAchievements = new Set(this._loadJson(ACHIEVEMENTS_STORAGE_KEY, []));
+    this._maxStarsReached = 0;
+    this._fullMapOverlay = null;
+    this._stockInterval = null;
+
     this._buildUI();
     this._bindKeyboard();
+    this._bindExternalEvents();
+    this._startMarketTicker();
+  }
+
+  _loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  _saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {
+      // Safe fallback
+    }
   }
 
   _getAudioCtx() {
@@ -198,6 +284,113 @@ export class PhoneSystem {
     }
   }
 
+  _startMarketTicker() {
+    this._stockInterval = setInterval(() => {
+      for (const s of this.bankState.stocks) {
+        s.prev = s.price;
+        const delta = (Math.random() - 0.48) * s.vol * s.price;
+        s.price = Math.max(12, +(s.price + delta).toFixed(2));
+      }
+      if (this.isOpen && this.activeApp === 'bank') {
+        this._renderApp();
+      }
+    }, 8500);
+  }
+
+  setRadioVolume(norm) {
+    this._radioGain = Math.max(0, Math.min(1, norm));
+  }
+
+  setRadioStation(stationId) {
+    this.activeStationId = stationId;
+    if (this._radioTimer) {
+      clearInterval(this._radioTimer);
+      this._radioTimer = null;
+    }
+    const st = RADIO_STATIONS.find((s) => s.id === stationId) || RADIO_STATIONS[0];
+    this.onRadioChange?.(st);
+    if (st.bpm > 0) {
+      const stepMs = Math.round((60 / st.bpm / 2) * 1000);
+      const pattern = [1, 1.25, 1.5, 1.25, 1.125, 1.5, 1.875, 1.5];
+      this._radioStep = 0;
+      this._radioTimer = setInterval(() => {
+        if (this._radioGain <= 0.02) return;
+        const mult = pattern[this._radioStep % pattern.length];
+        const isBeat = this._radioStep % 2 === 0;
+        const vol = 0.014 * this._radioGain;
+        this._playTone(st.root * mult, isBeat ? st.root * 0.5 : 0, 0.14, vol, st.id === 'vrock' ? 'sawtooth' : 'triangle');
+        this._radioStep++;
+      }, stepMs);
+    }
+    if (this.isOpen && this.activeApp === 'radio') {
+      this._renderApp();
+    }
+  }
+
+  _bindExternalEvents() {
+    this._onCredits = () => this._evaluateAchievements();
+    this._onJobDone = (e) => {
+      const d = e?.detail;
+      if (d?.type) {
+        this._pushSocialPost('@ViceRunner', `Just cleared ${d.type} (+$${d.reward}) in ${this._regionText}.`, '#Hustle');
+      }
+      this._evaluateAchievements();
+    };
+    this._onRobberyDone = (e) => {
+      const d = e?.detail;
+      if (d?.label) {
+        this._pushSocialPost('@VCPD_Scanner', `ALERT: Robbery reported at ${d.label}! Units converging.`, '#CrimeWatch');
+      }
+      this._evaluateAchievements();
+    };
+    window.addEventListener('vice:credits-changed', this._onCredits);
+    window.addEventListener('vice:job-completed', this._onJobDone);
+    window.addEventListener('vice:robbery-completed', this._onRobberyDone);
+  }
+
+  _pushSocialPost(author, text, tag = '#ViceCity') {
+    this.socialFeed.unshift({ author, time: this._clockText, text, tag });
+    if (this.socialFeed.length > 18) this.socialFeed.length = 18;
+    this._saveJson(SOCIAL_STORAGE_KEY, this.socialFeed);
+  }
+
+  _unlockAchievement(id) {
+    if (this.unlockedAchievements.has(id)) return;
+    const def = ACHIEVEMENT_DEFS.find((a) => a.id === id);
+    if (!def) return;
+    this.unlockedAchievements.add(id);
+    this._saveJson(ACHIEVEMENTS_STORAGE_KEY, Array.from(this.unlockedAchievements));
+    if (def.reward) {
+      this.onCreditsChange(def.reward);
+    }
+    this._playTone(660, 880, 0.22, 0.03, 'triangle');
+    this.dialogue?.startSequence?.(
+      [{ speaker: 'RAFAEL', text: `Achievement Unlocked: ${def.title} (+$${def.reward.toLocaleString('en-US')})!` }],
+      { autoAdvanceMs: 3200 }
+    );
+  }
+
+  _evaluateAchievements() {
+    const stars = this.wanted?.stars || 0;
+    if (stars > this._maxStarsReached) this._maxStarsReached = stars;
+    if (stars === 0 && this._maxStarsReached >= 3) {
+      this._unlockAchievement('wanted_survivor');
+    }
+    const doneCount = this.missions?.completed?.size || 0;
+    if (doneCount >= 1) this._unlockAchievement('first_blood');
+    if (doneCount >= 10) this._unlockAchievement('act1_clear');
+    if (doneCount >= 50) this._unlockAchievement('heist_master');
+
+    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+    if (credits >= 10000) this._unlockAchievement('high_roller');
+
+    const props = this.ownership?.state?.ownedProperties?.length || 0;
+    if (props >= 1) this._unlockAchievement('mogul');
+    const cars = this.ownership?.state?.ownedVehicles?.length || 0;
+    if (cars >= 2) this._unlockAchievement('collector');
+    if (this.gallery.length >= 1) this._unlockAchievement('photographer');
+  }
+
   _buildUI() {
     this.shell = document.createElement('div');
     this.shell.id = 'vice-phone-shell';
@@ -205,11 +398,11 @@ export class PhoneSystem {
       position: 'fixed',
       right: '20px',
       bottom: '54px',
-      width: '292px',
-      height: '478px',
-      borderRadius: '22px',
+      width: '306px',
+      height: '504px',
+      borderRadius: '24px',
       background: 'linear-gradient(165deg, rgba(14, 17, 24, 0.96), rgba(8, 10, 14, 0.98))',
-      border: '1px solid rgba(212, 178, 106, 0.38)',
+      border: '1px solid rgba(212, 178, 106, 0.42)',
       boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255,255,255,0.06)',
       backdropFilter: 'blur(18px)',
       WebkitBackdropFilter: 'blur(18px)',
@@ -276,7 +469,8 @@ export class PhoneSystem {
     this.navBar.innerHTML = `
       <button data-nav="home" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Home</button>
       <button data-nav="contacts" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Calls</button>
-      <button data-nav="dialer" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Dial</button>
+      <button data-nav="map" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Map</button>
+      <button data-nav="bank" type="button" style="background:none;border:none;color:#68d391;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;font-weight:600;">Bank</button>
       <button data-nav="missions" type="button" style="background:none;border:none;color:#d4b26a;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;font-weight:600;">Ops</button>
     `;
 
@@ -329,12 +523,14 @@ export class PhoneSystem {
     this.isOpen = Boolean(open);
     this.shell.style.display = this.isOpen ? 'flex' : 'none';
     if (this.isOpen) {
+      this._evaluateAchievements();
       this._playTone(540, 810, 0.07, 0.02);
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
       this._renderApp();
     } else {
+      this._closeFullScreenMap();
       clearTimeout(this._callTimeout);
       this._stopRingtone();
       this._endCallBanner();
@@ -568,6 +764,27 @@ export class PhoneSystem {
     }
   }
 
+  _fastTravelTo(x, z, label) {
+    if (typeof this.onFastTravel === 'function') {
+      this.onFastTravel(x, z, label);
+    } else {
+      const active = this.player?.getActive?.();
+      if (active) {
+        const gy = this.districts?.sampleGroundHeight?.(x, z, 25) ?? 0;
+        active.pivot.position.set(x, gy + 0.12, z);
+        active.vel?.set?.(0, 0, 0);
+        this.player?.snapCameraToActive?.();
+      }
+    }
+    this._playTone(740, 1080, 0.12, 0.025, 'triangle');
+    this.dialogue?.startSequence?.(
+      [{ speaker: 'DISPATCH', text: `Fast-traveled to ${label}.` }],
+      { autoAdvanceMs: 2600 }
+    );
+    this._closeFullScreenMap();
+    this.setOpen(false);
+  }
+
   _renderApp() {
     this.screen.innerHTML = '';
 
@@ -576,24 +793,32 @@ export class PhoneSystem {
     else if (this.activeApp === 'dialer') this._renderDialer();
     else if (this.activeApp === 'missions') this._renderMissions();
     else if (this.activeApp === 'map') this._renderMap();
+    else if (this.activeApp === 'bank') this._renderBank();
     else if (this.activeApp === 'camera') this._renderCamera();
+    else if (this.activeApp === 'social') this._renderSocial();
+    else if (this.activeApp === 'radio') this._renderRadio();
     else if (this.activeApp === 'weather') this._renderWeather();
+    else if (this.activeApp === 'achievements') this._renderAchievements();
   }
 
   _renderHome() {
     const activeM = this.missions?.activeMission;
     const completedCount = this.missions?.completed?.size || 0;
+    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
 
     const header = document.createElement('div');
     Object.assign(header.style, {
-      padding: '12px',
+      padding: '11px 12px',
       borderRadius: '10px',
-      background: 'linear-gradient(135deg, rgba(212,178,106,0.14), rgba(24,30,44,0.5))',
-      border: '1px solid rgba(212,178,106,0.28)',
+      background: 'linear-gradient(135deg, rgba(212,178,106,0.16), rgba(24,30,44,0.55))',
+      border: '1px solid rgba(212,178,106,0.32)',
     });
     header.innerHTML = `
-      <div style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;">${escapeHtml(this._regionText)}</div>
-      <div style="font-size:20px;font-weight:600;letter-spacing:0.06em;margin:3px 0;">${escapeHtml(this._clockText)}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;">${escapeHtml(this._regionText)}</span>
+        <span style="font-size:10px;font-weight:600;color:#68d391;">$${Number(credits).toLocaleString('en-US')}</span>
+      </div>
+      <div style="font-size:19px;font-weight:600;letter-spacing:0.06em;margin:2px 0;">${escapeHtml(this._clockText)}</div>
       <div style="font-size:10px;color:rgba(238,240,244,0.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
         ${activeM ? `Active: M${String(activeM.id).padStart(2, '0')} · ${escapeHtml(activeM.title)}` : `Neon Tide: ${completedCount}/50 Missions`}
       </div>
@@ -604,25 +829,29 @@ export class PhoneSystem {
     Object.assign(grid.style, {
       display: 'grid',
       gridTemplateColumns: 'repeat(2, 1fr)',
-      gap: '9px',
-      marginTop: '4px',
+      gap: '7px',
+      marginTop: '2px',
     });
 
     const apps = [
       { id: 'contacts', icon: 'CALLS', title: 'Contacts', sub: '6 VIP Lines', accent: '#68d391' },
       { id: 'dialer', icon: 'DIAL', title: 'Keypad', sub: '911 · 555 Codes', accent: '#5ad1e8' },
       { id: 'missions', icon: '50 OPS', title: 'Campaign', sub: `${completedCount}/50 Done`, accent: '#d4b26a' },
-      { id: 'map', icon: 'GPS', title: '2,400m Map', sub: '6 Regions · Pin', accent: '#e288b4' },
-      { id: 'camera', icon: 'CAM', title: 'Camera', sub: 'Lens & Snap', accent: '#f6ad55' },
+      { id: 'map', icon: 'GPS', title: '2,400m Map', sub: 'Fast Travel · Pin', accent: '#e288b4' },
+      { id: 'bank', icon: 'BANK', title: 'Vice Bank', sub: 'Stocks & Wire', accent: '#68d391' },
+      { id: 'camera', icon: 'CAM', title: 'Snapmatic', sub: `${this.gallery.length} Photos`, accent: '#f6ad55' },
+      { id: 'social', icon: 'BLEET', title: 'Vice Social', sub: `${this.socialFeed.length} Posts`, accent: '#5ad1e8' },
+      { id: 'radio', icon: 'FM', title: 'Radio', sub: this.activeStationId === 'off' ? 'Off' : this.activeStationId.toUpperCase(), accent: '#e288b4' },
       { id: 'weather', icon: 'SKY', title: 'Time / Sky', sub: '6 Presets', accent: '#90cdf4' },
+      { id: 'achievements', icon: 'TROPHY', title: 'Awards', sub: `${this.unlockedAchievements.size}/${ACHIEVEMENT_DEFS.length}`, accent: '#d4b26a' },
     ];
 
     for (const app of apps) {
       const btn = document.createElement('button');
       btn.type = 'button';
       Object.assign(btn.style, {
-        padding: '12px 10px',
-        borderRadius: '10px',
+        padding: '9px 9px',
+        borderRadius: '9px',
         background: 'rgba(255,255,255,0.04)',
         border: '1px solid rgba(255,255,255,0.09)',
         color: '#eef0f4',
@@ -630,9 +859,9 @@ export class PhoneSystem {
         cursor: 'pointer',
       });
       btn.innerHTML = `
-        <div style="font-size:9px;font-weight:700;letter-spacing:0.14em;color:${escapeHtml(app.accent)};margin-bottom:5px;">${escapeHtml(app.icon)}</div>
-        <div style="font-size:12px;font-weight:600;">${escapeHtml(app.title)}</div>
-        <div style="font-size:10px;color:rgba(238,240,244,0.55);margin-top:2px;">${escapeHtml(app.sub)}</div>
+        <div style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:${escapeHtml(app.accent)};margin-bottom:3px;">${escapeHtml(app.icon)}</div>
+        <div style="font-size:11.5px;font-weight:600;">${escapeHtml(app.title)}</div>
+        <div style="font-size:9.5px;color:rgba(238,240,244,0.55);margin-top:1px;">${escapeHtml(app.sub)}</div>
       `;
       btn.addEventListener('click', () => {
         this._playTone(680, 0, 0.04, 0.015);
@@ -641,20 +870,6 @@ export class PhoneSystem {
       grid.appendChild(btn);
     }
     this.screen.appendChild(grid);
-
-    const tip = document.createElement('div');
-    Object.assign(tip.style, {
-      marginTop: 'auto',
-      padding: '8px 10px',
-      borderRadius: '8px',
-      background: 'rgba(255,255,255,0.03)',
-      border: '1px solid rgba(255,255,255,0.06)',
-      fontSize: '9.5px',
-      lineHeight: '1.45',
-      color: 'rgba(238,240,244,0.6)',
-    });
-    tip.textContent = 'Hot Codes: 555-0199 Supercar · 555-0142 Bribe ($2.5k) · 555-0177 Armor · 911 EMS';
-    this.screen.appendChild(tip);
   }
 
   _renderContacts() {
@@ -838,6 +1053,8 @@ export class PhoneSystem {
     const list = MISSIONS_50.filter((m) => m.act === this.selectedAct);
     for (const m of list) {
       const isDone = this.missions?.completed?.has(m.id);
+      const medal = this.missions?.getMedal?.(m.id);
+      const medalBadge = medal === 'GOLD' ? ' · 🥇' : medal === 'SILVER' ? ' · 🥈' : medal === 'BRONZE' ? ' · 🥉' : isDone ? ' · ✓' : '';
       const isActive = this.missions?.activeMission?.id === m.id;
       const row = document.createElement('div');
       Object.assign(row.style, {
@@ -853,7 +1070,7 @@ export class PhoneSystem {
       row.innerHTML = `
         <div style="min-width:0;">
           <div style="font-size:10.5px;font-weight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
-          <div style="font-size:9px;color:rgba(238,240,244,0.56);">${escapeHtml(m.type.toUpperCase())} · +$${m.reward}${isDone ? ' · ✓' : ''}</div>
+          <div style="font-size:9px;color:rgba(238,240,244,0.56);">${escapeHtml(m.type.toUpperCase())} · +$${m.reward}${medalBadge}</div>
         </div>
         <button type="button" style="flex-shrink:0;padding:4px 8px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);background:rgba(212,178,106,0.15);color:#eef0f4;font-size:9px;font-weight:600;cursor:pointer;">${isActive ? 'RESET' : 'GO'}</button>
       `;
@@ -865,25 +1082,7 @@ export class PhoneSystem {
     }
   }
 
-  _renderMap() {
-    const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
-    hdr.textContent = '2,400m Regional GPS · Click to Pin';
-    this.screen.appendChild(hdr);
-
-    const mapCanvas = document.createElement('canvas');
-    mapCanvas.width = 252;
-    mapCanvas.height = 252;
-    Object.assign(mapCanvas.style, {
-      width: '100%',
-      aspectRatio: '1 / 1',
-      borderRadius: '10px',
-      border: '1px solid rgba(255,255,255,0.12)',
-      background: '#0b1220',
-      cursor: 'crosshair',
-    });
-    this.screen.appendChild(mapCanvas);
-
+  _draw2400MapCanvas(mapCanvas) {
     const ctx = mapCanvas.getContext('2d');
     const minX = -1200;
     const maxX = 1200;
@@ -900,45 +1099,46 @@ export class PhoneSystem {
     ctx.fillStyle = '#0e131d';
     ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
 
-    // Subtle desert & mountain terrain sectors on the west
     const westEdge = toPx(-350, -1200);
     const northCut = toPx(-350, -320);
     const southCut = toPx(-350, 260);
-    ctx.fillStyle = 'rgba(134, 152, 118, 0.14)';
-    ctx.fillRect(0, 0, westEdge.x, northCut.y); // Mount Leonida
-    ctx.fillStyle = 'rgba(182, 148, 198, 0.12)';
-    ctx.fillRect(0, northCut.y, westEdge.x, southCut.y - northCut.y); // Starlight Hills
-    ctx.fillStyle = 'rgba(206, 134, 78, 0.14)';
-    ctx.fillRect(0, southCut.y, westEdge.x, mapCanvas.height - southCut.y); // Redrock Desert
+    ctx.fillStyle = 'rgba(134, 152, 118, 0.16)';
+    ctx.fillRect(0, 0, westEdge.x, northCut.y);
+    ctx.fillStyle = 'rgba(182, 148, 198, 0.14)';
+    ctx.fillRect(0, northCut.y, westEdge.x, southCut.y - northCut.y);
+    ctx.fillStyle = 'rgba(206, 134, 78, 0.16)';
+    ctx.fillRect(0, southCut.y, westEdge.x, mapCanvas.height - southCut.y);
 
-    // Atlantic Ocean east of Ocean Drive
     const sea = toPx(75, -1200);
     ctx.fillStyle = '#123e59';
     ctx.fillRect(sea.x, 0, mapCanvas.width - sea.x, mapCanvas.height);
 
-    // Arterial road grid lines
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = Math.max(1.5, mapCanvas.width / 170);
     const rd1 = toPx(0, 0);
     const rd2 = toPx(-170, 0);
+    const rd3 = toPx(-520, -480);
     ctx.beginPath();
-    ctx.moveTo(rd1.x, 14);
-    ctx.lineTo(rd1.x, mapCanvas.height - 14);
-    ctx.moveTo(rd2.x, 14);
-    ctx.lineTo(rd2.x, mapCanvas.height - 14);
+    ctx.moveTo(rd1.x, 12);
+    ctx.lineTo(rd1.x, mapCanvas.height - 12);
+    ctx.moveTo(rd2.x, 12);
+    ctx.lineTo(rd2.x, mapCanvas.height - 12);
     ctx.moveTo(18, rd1.y);
     ctx.lineTo(sea.x, rd1.y);
+    ctx.moveTo(rd2.x, toPx(0, -148).y);
+    ctx.lineTo(rd3.x, rd3.y);
     ctx.stroke();
 
     const regions = [
-      { name: 'OCEAN DR', x: 22, z: 18, color: 'rgba(212,178,106,0.34)', r: 15 },
-      { name: 'DOWNTOWN', x: -175, z: 0, color: 'rgba(90,209,232,0.30)', r: 18 },
-      { name: 'VICE HARBOR', x: 18, z: -240, color: 'rgba(104,211,145,0.30)', r: 15 },
-      { name: 'MT LEONIDA', x: -680, z: -640, color: 'rgba(134,217,138,0.28)', r: 22 },
-      { name: 'STARLIGHT', x: -680, z: -10, color: 'rgba(226,136,180,0.28)', r: 21 },
-      { name: 'REDROCK', x: -680, z: 620, color: 'rgba(246,173,85,0.28)', r: 22 },
+      { name: 'OCEAN DR', x: 22, z: 18, color: 'rgba(212,178,106,0.34)', r: mapCanvas.width * 0.055 },
+      { name: 'DOWNTOWN', x: -175, z: 0, color: 'rgba(90,209,232,0.30)', r: mapCanvas.width * 0.068 },
+      { name: 'VICE HARBOR', x: 18, z: -240, color: 'rgba(104,211,145,0.30)', r: mapCanvas.width * 0.055 },
+      { name: 'MT LEONIDA', x: -680, z: -640, color: 'rgba(134,217,138,0.28)', r: mapCanvas.width * 0.082 },
+      { name: 'STARLIGHT', x: -680, z: -10, color: 'rgba(226,136,180,0.28)', r: mapCanvas.width * 0.078 },
+      { name: 'REDROCK', x: -680, z: 620, color: 'rgba(246,173,85,0.28)', r: mapCanvas.width * 0.082 },
     ];
-    ctx.font = '600 7.5px Inter, sans-serif';
+    const fontPx = Math.max(8, Math.round(mapCanvas.width * 0.03));
+    ctx.font = `600 ${fontPx}px Inter, sans-serif`;
     ctx.textAlign = 'center';
     for (const r of regions) {
       const p = toPx(r.x, r.z);
@@ -947,16 +1147,16 @@ export class PhoneSystem {
       ctx.arc(p.x, p.y, r.r, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#eef0f4';
-      ctx.fillText(r.name, p.x, p.y + 3);
+      ctx.fillText(r.name, p.x, p.y + fontPx * 0.35);
     }
 
     const wp = this.missions?.getActiveWaypoint?.();
     if (wp) {
       const p = toPx(wp.x, wp.z);
       ctx.strokeStyle = '#d4b26a';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, Math.max(6, mapCanvas.width * 0.022), 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -964,7 +1164,7 @@ export class PhoneSystem {
       const p = toPx(this.customPin.x, this.customPin.z);
       ctx.fillStyle = '#e288b4';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, Math.max(4.5, mapCanvas.width * 0.016), 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -973,45 +1173,336 @@ export class PhoneSystem {
       const p = toPx(active.pivot.position.x, active.pivot.position.z);
       ctx.fillStyle = '#68d391';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, Math.max(4, mapCanvas.width * 0.015), 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  _openFullScreenMap() {
+    this._closeFullScreenMap();
+    const overlay = document.createElement('div');
+    overlay.id = 'phone-fullscreen-map';
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '80',
+      background: 'rgba(6, 9, 14, 0.9)',
+      backdropFilter: 'blur(12px)',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '20px',
+      fontFamily: '"Inter", "Segoe UI", system-ui, sans-serif',
+      color: '#eef0f4',
+    });
+
+    const card = document.createElement('div');
+    Object.assign(card.style, {
+      width: 'min(760px, 95vw)',
+      background: 'rgba(11, 14, 21, 0.96)',
+      border: '1px solid rgba(212, 178, 106, 0.45)',
+      borderRadius: '12px',
+      padding: '16px',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '12px',
+    });
+
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">VICE CITY 2,400M SATELLITE GPS</div>
+          <div style="font-size:16px;font-weight:600;">Interactive Map &amp; Fast Travel</div>
+        </div>
+        <button id="fs-map-close" type="button" style="padding:6px 12px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.07);color:#eef0f4;font-size:10px;cursor:pointer;">CLOSE [ESC]</button>
+      </div>
+    `;
+
+    const body = document.createElement('div');
+    Object.assign(body.style, {
+      display: 'grid',
+      gridTemplateColumns: 'minmax(0, 1fr) 210px',
+      gap: '12px',
+      alignItems: 'start',
+    });
+
+    const bigCanvas = document.createElement('canvas');
+    bigCanvas.width = 500;
+    bigCanvas.height = 500;
+    Object.assign(bigCanvas.style, {
+      width: '100%',
+      aspectRatio: '1 / 1',
+      borderRadius: '8px',
+      border: '1px solid rgba(255,255,255,0.14)',
+      cursor: 'crosshair',
+    });
+    this._draw2400MapCanvas(bigCanvas);
+
+    bigCanvas.addEventListener('click', (e) => {
+      const rect = bigCanvas.getBoundingClientRect();
+      const nx = (e.clientX - rect.left) / rect.width;
+      const nz = (e.clientY - rect.top) / rect.height;
+      this.customPin = {
+        x: Math.round(-1200 + nx * 2400),
+        z: Math.round(-1200 + nz * 2400),
+      };
+      this._playTone(880, 0, 0.05, 0.02);
+      this._draw2400MapCanvas(bigCanvas);
+      this._renderApp();
+    });
+
+    const side = document.createElement('div');
+    Object.assign(side.style, { display: 'flex', flexDirection: 'column', gap: '7px' });
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;';
+    hdr.textContent = 'FAST TRAVEL LANDMARKS';
+    side.appendChild(hdr);
+
+    for (const lm of FAST_TRAVEL_LANDMARKS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = lm.name;
+      Object.assign(b.style, {
+        padding: '8px 10px',
+        borderRadius: '6px',
+        border: `1px solid ${lm.color}55`,
+        background: `${lm.color}18`,
+        color: '#eef0f4',
+        fontSize: '11px',
+        textAlign: 'left',
+        cursor: 'pointer',
+      });
+      b.addEventListener('click', () => this._fastTravelTo(lm.x, lm.z, lm.name));
+      side.appendChild(b);
+    }
+
+    const pinTravelBtn = document.createElement('button');
+    pinTravelBtn.type = 'button';
+    pinTravelBtn.textContent = 'FAST TRAVEL TO PIN';
+    Object.assign(pinTravelBtn.style, {
+      marginTop: '6px',
+      padding: '9px 10px',
+      borderRadius: '6px',
+      border: '1px solid rgba(226,136,180,0.65)',
+      background: 'rgba(226,136,180,0.2)',
+      color: '#eef0f4',
+      fontSize: '10.5px',
+      fontWeight: '600',
+      cursor: 'pointer',
+    });
+    pinTravelBtn.addEventListener('click', () => {
+      if (!this.customPin) {
+        this.dialogue?.startSequence?.([{ speaker: 'DISPATCH', text: 'Tap anywhere on the 2,400m map to drop a GPS pin first.' }], { autoAdvanceMs: 2400 });
+        return;
+      }
+      this._fastTravelTo(this.customPin.x, this.customPin.z, `GPS Pin (${this.customPin.x}, ${this.customPin.z})`);
+    });
+    side.appendChild(pinTravelBtn);
+
+    body.append(bigCanvas, side);
+    card.appendChild(body);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    this._fullMapOverlay = overlay;
+
+    card.querySelector('#fs-map-close')?.addEventListener('click', () => this._closeFullScreenMap());
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this._closeFullScreenMap();
+    });
+  }
+
+  _closeFullScreenMap() {
+    if (this._fullMapOverlay) {
+      this._fullMapOverlay.remove();
+      this._fullMapOverlay = null;
+    }
+  }
+
+  _renderMap() {
+    const hdrRow = document.createElement('div');
+    hdrRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;';
+    hdrRow.innerHTML = `
+      <span style="font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;">2,400m GPS · Tap Pin</span>
+      <button id="expand-map-btn" type="button" style="padding:3px 7px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#d4b26a;font-size:9px;font-weight:600;cursor:pointer;">FULLSCREEN</button>
+    `;
+    hdrRow.querySelector('#expand-map-btn')?.addEventListener('click', () => this._openFullScreenMap());
+    this.screen.appendChild(hdrRow);
+
+    const mapCanvas = document.createElement('canvas');
+    mapCanvas.width = 264;
+    mapCanvas.height = 264;
+    Object.assign(mapCanvas.style, {
+      width: '100%',
+      aspectRatio: '1 / 1',
+      borderRadius: '10px',
+      border: '1px solid rgba(255,255,255,0.12)',
+      background: '#0b1220',
+      cursor: 'crosshair',
+    });
+    this.screen.appendChild(mapCanvas);
+    this._draw2400MapCanvas(mapCanvas);
 
     mapCanvas.addEventListener('click', (e) => {
       const rect = mapCanvas.getBoundingClientRect();
       const nx = (e.clientX - rect.left) / rect.width;
       const nz = (e.clientY - rect.top) / rect.height;
       this.customPin = {
-        x: Math.round(minX + nx * spanX),
-        z: Math.round(minZ + nz * spanZ),
+        x: Math.round(-1200 + nx * 2400),
+        z: Math.round(-1200 + nz * 2400),
       };
       this._playTone(880, 0, 0.05, 0.02);
       this._renderApp();
     });
 
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:6px;';
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
-    clearBtn.textContent = this.customPin ? `CLEAR PIN (${this.customPin.x}, ${this.customPin.z})` : 'TAP MAP TO SET GPS PIN';
+    clearBtn.textContent = this.customPin ? `CLEAR (${this.customPin.x}, ${this.customPin.z})` : 'TAP MAP TO PIN';
     Object.assign(clearBtn.style, {
+      flex: '1',
       padding: '7px',
       borderRadius: '6px',
       background: 'rgba(255,255,255,0.05)',
       border: '1px solid rgba(255,255,255,0.1)',
       color: '#eef0f4',
-      fontSize: '9.5px',
+      fontSize: '9px',
       cursor: 'pointer',
     });
     clearBtn.addEventListener('click', () => {
       this.customPin = null;
       this._renderApp();
     });
-    this.screen.appendChild(clearBtn);
+
+    const warpBtn = document.createElement('button');
+    warpBtn.type = 'button';
+    warpBtn.textContent = 'FAST TRAVEL';
+    warpBtn.disabled = !this.customPin;
+    Object.assign(warpBtn.style, {
+      padding: '7px 10px',
+      borderRadius: '6px',
+      background: this.customPin ? 'rgba(226,136,180,0.2)' : 'rgba(255,255,255,0.04)',
+      border: `1px solid ${this.customPin ? 'rgba(226,136,180,0.55)' : 'rgba(255,255,255,0.08)'}`,
+      color: '#eef0f4',
+      fontSize: '9px',
+      fontWeight: '600',
+      cursor: this.customPin ? 'pointer' : 'not-allowed',
+      opacity: this.customPin ? '1' : '0.45',
+    });
+    warpBtn.addEventListener('click', () => {
+      if (this.customPin) {
+        this._fastTravelTo(this.customPin.x, this.customPin.z, `GPS Pin (${this.customPin.x}, ${this.customPin.z})`);
+      }
+    });
+
+    btnRow.append(clearBtn, warpBtn);
+    this.screen.appendChild(btnRow);
+  }
+
+  _renderBank() {
+    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+
+    const card = document.createElement('div');
+    Object.assign(card.style, {
+      padding: '10px 12px',
+      borderRadius: '9px',
+      background: 'linear-gradient(135deg, rgba(104,211,145,0.16), rgba(16,22,32,0.7))',
+      border: '1px solid rgba(104,211,145,0.4)',
+    });
+    card.innerHTML = `
+      <div style="font-size:9px;letter-spacing:0.16em;color:#68d391;font-weight:700;">MAZE / VICE BANK PORTAL</div>
+      <div style="font-size:20px;font-weight:700;margin-top:3px;">$${Number(credits).toLocaleString('en-US')}</div>
+      <div style="font-size:9.5px;color:rgba(238,240,244,0.65);margin-top:2px;">Instant Wire &amp; LCN Equity Exchange</div>
+    `;
+    this.screen.appendChild(card);
+
+    const stockHdr = document.createElement('div');
+    stockHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;';
+    stockHdr.textContent = 'Investment Portfolio';
+    this.screen.appendChild(stockHdr);
+
+    for (const s of this.bankState.stocks) {
+      const shares = this.bankState.holdings[s.symbol] || 0;
+      const diff = +(s.price - s.prev).toFixed(2);
+      const up = diff >= 0;
+      const canBuy = credits >= s.price;
+      const row = document.createElement('div');
+      Object.assign(row.style, {
+        padding: '8px 9px',
+        borderRadius: '7px',
+        background: 'rgba(255,255,255,0.04)',
+        border: '1px solid rgba(255,255,255,0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '5px',
+      });
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:11px;font-weight:700;">${escapeHtml(s.symbol)} <span style="font-weight:400;font-size:9.5px;color:rgba(238,240,244,0.58);">(${shares} sh)</span></span>
+          <span style="font-size:10.5px;font-weight:600;color:${up ? '#68d391' : '#e05a68'};">$${s.price.toFixed(2)} ${up ? '▲' : '▼'}</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button data-act="buy" type="button" style="flex:1;padding:4px;border-radius:4px;border:1px solid rgba(104,211,145,0.5);background:rgba(104,211,145,0.16);color:#eef0f4;font-size:9.5px;cursor:${canBuy ? 'pointer' : 'not-allowed'};opacity:${canBuy ? '1' : '0.4'};" ${canBuy ? '' : 'disabled'}>BUY 1</button>
+          <button data-act="sell" type="button" style="flex:1;padding:4px;border-radius:4px;border:1px solid rgba(224,90,104,0.5);background:rgba(224,90,104,0.16);color:#eef0f4;font-size:9.5px;cursor:${shares > 0 ? 'pointer' : 'not-allowed'};opacity:${shares > 0 ? '1' : '0.4'};" ${shares > 0 ? '' : 'disabled'}>SELL 1</button>
+        </div>
+      `;
+      row.querySelector('[data-act="buy"]')?.addEventListener('click', () => {
+        if (credits < s.price) return;
+        this.onCreditsChange(-Math.round(s.price));
+        this.bankState.holdings[s.symbol] = (this.bankState.holdings[s.symbol] || 0) + 1;
+        this.bankState.txLog.unshift(`Bought 1 ${s.symbol} @ $${s.price.toFixed(2)}`);
+        if (this.bankState.txLog.length > 6) this.bankState.txLog.length = 6;
+        this._saveJson(BANK_STORAGE_KEY, this.bankState);
+        this._unlockAchievement('broker');
+        this._playTone(760, 960, 0.06, 0.02);
+        this._renderApp();
+      });
+      row.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
+        if ((this.bankState.holdings[s.symbol] || 0) <= 0) return;
+        this.onCreditsChange(Math.round(s.price));
+        this.bankState.holdings[s.symbol] -= 1;
+        this.bankState.txLog.unshift(`Sold 1 ${s.symbol} @ $${s.price.toFixed(2)}`);
+        if (this.bankState.txLog.length > 6) this.bankState.txLog.length = 6;
+        this._saveJson(BANK_STORAGE_KEY, this.bankState);
+        this._playTone(880, 1180, 0.06, 0.02);
+        this._renderApp();
+      });
+      this.screen.appendChild(row);
+    }
+
+    const transferBtn = document.createElement('button');
+    transferBtn.type = 'button';
+    transferBtn.textContent = 'TRANSFER $500 TO LUCIA (PARTNER FUND)';
+    const canSend = credits >= 500;
+    Object.assign(transferBtn.style, {
+      padding: '8px',
+      borderRadius: '6px',
+      background: 'rgba(212,178,106,0.16)',
+      border: '1px solid rgba(212,178,106,0.45)',
+      color: '#eef0f4',
+      fontSize: '9.5px',
+      fontWeight: '600',
+      cursor: canSend ? 'pointer' : 'not-allowed',
+      opacity: canSend ? '1' : '0.45',
+    });
+    transferBtn.disabled = !canSend;
+    transferBtn.addEventListener('click', () => {
+      if (credits < 500) return;
+      this.onCreditsChange(-500);
+      this.bankState.txLog.unshift('Instant Wire $500 -> Lucia Caminos');
+      if (this.bankState.txLog.length > 6) this.bankState.txLog.length = 6;
+      this._saveJson(BANK_STORAGE_KEY, this.bankState);
+      this.dialogue?.startSequence?.([{ speaker: 'LUCIA', text: 'Got your $500 wire—always got your back!' }], { autoAdvanceMs: 2800 });
+      this._renderApp();
+    });
+    this.screen.appendChild(transferBtn);
   }
 
   _renderCamera() {
     const hdr = document.createElement('div');
     hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
-    hdr.textContent = 'Camera & Photo Mode';
+    hdr.textContent = 'Camera & Photo Gallery';
     this.screen.appendChild(hdr);
 
     for (let i = 0; i < CAMERA_MODES.length; i++) {
@@ -1021,13 +1512,13 @@ export class PhoneSystem {
       btn.type = 'button';
       btn.textContent = `${active ? '● ' : ''}${m.label}`;
       Object.assign(btn.style, {
-        padding: '10px 12px',
-        borderRadius: '8px',
+        padding: '8px 11px',
+        borderRadius: '7px',
         background: active ? 'rgba(212,178,106,0.18)' : 'rgba(255,255,255,0.04)',
         border: `1px solid ${active ? 'rgba(212,178,106,0.5)' : 'rgba(255,255,255,0.09)'}`,
         color: '#eef0f4',
         textAlign: 'left',
-        fontSize: '11px',
+        fontSize: '10.5px',
         cursor: 'pointer',
       });
       btn.addEventListener('click', () => {
@@ -1041,17 +1532,16 @@ export class PhoneSystem {
 
     const snapBtn = document.createElement('button');
     snapBtn.type = 'button';
-    snapBtn.textContent = 'TAKE SNAPSHOT';
+    snapBtn.textContent = 'CAPTURE TO SNAPMATIC GALLERY';
     Object.assign(snapBtn.style, {
-      marginTop: 'auto',
-      padding: '11px',
+      padding: '10px',
       borderRadius: '8px',
-      background: 'rgba(246,173,85,0.2)',
+      background: 'rgba(246,173,85,0.22)',
       border: '1px solid rgba(246,173,85,0.55)',
       color: '#eef0f4',
-      fontSize: '11px',
+      fontSize: '10.5px',
       fontWeight: '600',
-      letterSpacing: '0.12em',
+      letterSpacing: '0.1em',
       cursor: 'pointer',
     });
     snapBtn.addEventListener('click', () => {
@@ -1059,16 +1549,182 @@ export class PhoneSystem {
       const canvas = document.getElementById('game-canvas');
       if (canvas) {
         try {
-          const link = document.createElement('a');
-          link.download = `ocean-drive-${Date.now()}.png`;
-          link.href = canvas.toDataURL('image/png');
-          link.click();
+          const thumbCanvas = document.createElement('canvas');
+          thumbCanvas.width = 240;
+          thumbCanvas.height = 135;
+          const tctx = thumbCanvas.getContext('2d');
+          tctx.drawImage(canvas, 0, 0, 240, 135);
+          const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+          this.gallery.unshift({
+            id: Date.now(),
+            region: this._regionText,
+            clock: this._clockText,
+            dataUrl,
+          });
+          if (this.gallery.length > 6) this.gallery.length = 6;
+          this._saveJson(GALLERY_STORAGE_KEY, this.gallery);
+          this._unlockAchievement('photographer');
+          this._pushSocialPost('@Snapmatic', `Uploaded sunset shot from ${this._regionText} at ${this._clockText}.`, '#Snapmatic');
+          this._renderApp();
         } catch {
           // Safe fallback if canvas tainted
         }
       }
     });
     this.screen.appendChild(snapBtn);
+
+    if (this.gallery.length) {
+      const galHdr = document.createElement('div');
+      galHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.65);text-transform:uppercase;margin-top:4px;';
+      galHdr.textContent = `Saved Snapshots (${this.gallery.length})`;
+      this.screen.appendChild(galHdr);
+
+      const galGrid = document.createElement('div');
+      galGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,1fr);gap:6px;';
+      for (const photo of this.gallery) {
+        const card = document.createElement('div');
+        card.style.cssText = 'border-radius:6px;overflow:hidden;border:1px solid rgba(255,255,255,0.12);background:rgba(0,0,0,0.4);';
+        card.innerHTML = `
+          <img src="${photo.dataUrl}" alt="Snapshot" style="width:100%;height:64px;object-fit:cover;display:block;" />
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:3px 5px;font-size:8.5px;color:rgba(238,240,244,0.75);">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(photo.region)}</span>
+            <button data-del="${photo.id}" type="button" style="background:none;border:none;color:#e05a68;font-size:9px;cursor:pointer;">✕</button>
+          </div>
+        `;
+        card.querySelector(`[data-del="${photo.id}"]`)?.addEventListener('click', () => {
+          this.gallery = this.gallery.filter((g) => g.id !== photo.id);
+          this._saveJson(GALLERY_STORAGE_KEY, this.gallery);
+          this._renderApp();
+        });
+        galGrid.appendChild(card);
+      }
+      this.screen.appendChild(galGrid);
+    }
+  }
+
+  _renderSocial() {
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#5ad1e8;text-transform:uppercase;';
+    hdr.textContent = 'Vice Social · Bleeter Feed';
+    this.screen.appendChild(hdr);
+
+    const postBar = document.createElement('div');
+    postBar.style.cssText = 'display:flex;gap:6px;';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 72;
+    input.placeholder = 'Post a status to Vice City…';
+    Object.assign(input.style, {
+      flex: '1',
+      padding: '6px 8px',
+      borderRadius: '6px',
+      border: '1px solid rgba(255,255,255,0.16)',
+      background: 'rgba(0,0,0,0.4)',
+      color: '#eef0f4',
+      fontSize: '10.5px',
+    });
+    const postBtn = document.createElement('button');
+    postBtn.type = 'button';
+    postBtn.textContent = 'POST';
+    Object.assign(postBtn.style, {
+      padding: '6px 10px',
+      borderRadius: '6px',
+      border: '1px solid rgba(90,209,232,0.55)',
+      background: 'rgba(90,209,232,0.18)',
+      color: '#eef0f4',
+      fontSize: '9.5px',
+      fontWeight: '600',
+      cursor: 'pointer',
+    });
+    postBtn.addEventListener('click', () => {
+      const txt = input.value.trim();
+      if (!txt) return;
+      const who = this.player?.getActive?.()?.displayName || 'MARCUS';
+      this._pushSocialPost(`@${who}`, txt, `#${this._regionText.replace(/\s+/g, '')}`);
+      this._renderApp();
+    });
+    postBar.append(input, postBtn);
+    this.screen.appendChild(postBar);
+
+    for (const p of this.socialFeed) {
+      const card = document.createElement('div');
+      Object.assign(card.style, {
+        padding: '8px 9px',
+        borderRadius: '7px',
+        background: 'rgba(255,255,255,0.04)',
+        border: '1px solid rgba(255,255,255,0.08)',
+      });
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;font-size:9.5px;">
+          <span style="font-weight:700;color:#5ad1e8;">${escapeHtml(p.author)}</span>
+          <span style="color:rgba(238,240,244,0.45);">${escapeHtml(p.time)}</span>
+        </div>
+        <div style="font-size:10.5px;line-height:1.4;margin-top:3px;color:rgba(238,240,244,0.88);">${escapeHtml(p.text)}</div>
+        <div style="font-size:9px;color:#d4b26a;margin-top:3px;">${escapeHtml(p.tag)}</div>
+      `;
+      this.screen.appendChild(card);
+    }
+  }
+
+  _renderRadio() {
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#e288b4;text-transform:uppercase;';
+    hdr.textContent = 'Vice Radio Tuner';
+    this.screen.appendChild(hdr);
+
+    for (const st of RADIO_STATIONS) {
+      const active = this.activeStationId === st.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      Object.assign(btn.style, {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: '9px 11px',
+        borderRadius: '7px',
+        background: active ? `${st.color}24` : 'rgba(255,255,255,0.04)',
+        border: `1px solid ${active ? st.color : 'rgba(255,255,255,0.08)'}`,
+        color: '#eef0f4',
+        textAlign: 'left',
+        cursor: 'pointer',
+      });
+      btn.innerHTML = `
+        <div>
+          <div style="font-size:11px;font-weight:600;color:${escapeHtml(st.color)};">${escapeHtml(st.name)}</div>
+          <div style="font-size:9.5px;color:rgba(238,240,244,0.6);">${escapeHtml(st.genre)}</div>
+        </div>
+        <span style="font-size:10px;font-weight:600;color:${active ? '#68d391' : 'rgba(238,240,244,0.5)'};">${active ? 'LIVE' : escapeHtml(st.freq)}</span>
+      `;
+      btn.addEventListener('click', () => this.setRadioStation(st.id));
+      this.screen.appendChild(btn);
+    }
+  }
+
+  _renderAchievements() {
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
+    hdr.textContent = `Vice City Trophies (${this.unlockedAchievements.size}/${ACHIEVEMENT_DEFS.length})`;
+    this.screen.appendChild(hdr);
+
+    for (const a of ACHIEVEMENT_DEFS) {
+      const got = this.unlockedAchievements.has(a.id);
+      const card = document.createElement('div');
+      Object.assign(card.style, {
+        padding: '8px 10px',
+        borderRadius: '7px',
+        background: got ? 'rgba(212,178,106,0.14)' : 'rgba(255,255,255,0.03)',
+        border: `1px solid ${got ? 'rgba(212,178,106,0.48)' : 'rgba(255,255,255,0.08)'}`,
+        opacity: got ? '1' : '0.62',
+      });
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:11px;font-weight:600;color:${got ? '#d4b26a' : '#eef0f4'};">${got ? '★ ' : ''}${escapeHtml(a.title)}</span>
+          <span style="font-size:9px;color:#68d391;">+$${a.reward.toLocaleString('en-US')}</span>
+        </div>
+        <div style="font-size:9.5px;color:rgba(238,240,244,0.65);margin-top:2px;">${escapeHtml(a.desc)}</div>
+      `;
+      this.screen.appendChild(card);
+    }
   }
 
   _renderWeather() {
@@ -1109,8 +1765,14 @@ export class PhoneSystem {
 
   dispose() {
     clearTimeout(this._callTimeout);
+    clearInterval(this._stockInterval);
+    clearInterval(this._radioTimer);
     this._stopRingtone();
+    this._closeFullScreenMap();
     window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('vice:credits-changed', this._onCredits);
+    window.removeEventListener('vice:job-completed', this._onJobDone);
+    window.removeEventListener('vice:robbery-completed', this._onRobberyDone);
     this.shell?.remove();
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});

@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -38,6 +37,74 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
   return mesh;
 }
 
+function normalizeAssetUrl(rawFile) {
+  const clean = String(rawFile || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith('/')) return clean;
+  if (clean.startsWith('models/')) return `/${clean}`;
+  return `/models/${clean}`;
+}
+
+function parseManifestEntries(manifest) {
+  const assets = manifest?.assets || manifest;
+  if (!assets || typeof assets !== 'object') return [];
+  const rawList = Array.isArray(assets)
+    ? assets
+    : Object.entries(assets).map(([key, val]) =>
+        typeof val === 'string' ? { key, file: val } : { key, ...val }
+      );
+  return rawList
+    .map((entry) => {
+      const file = entry.file || entry.url || entry.path || '';
+      const role = String(
+        entry.role || entry.category || entry.key || entry.name || ''
+      ).toLowerCase();
+      return {
+        ...entry,
+        role,
+        url: normalizeAssetUrl(file),
+      };
+    })
+    .filter((entry) => Boolean(entry.url));
+}
+
+function extractGltfParts(rootScene, targetSize, alignBottom = true) {
+  rootScene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(rootScene);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const scale = Math.min(
+    targetSize.x / Math.max(size.x, 0.001),
+    targetSize.y / Math.max(size.y, 0.001),
+    targetSize.z / Math.max(size.z, 0.001)
+  );
+
+  const offset = new THREE.Vector3(
+    -center.x * scale,
+    alignBottom ? -box.min.y * scale : -center.y * scale,
+    -center.z * scale
+  );
+  const rootTransform = new THREE.Matrix4().compose(
+    offset,
+    new THREE.Quaternion(),
+    new THREE.Vector3(scale, scale, scale)
+  );
+
+  const parts = [];
+  rootScene.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    const geom = node.geometry.clone();
+    const localMat = new THREE.Matrix4().multiplyMatrices(rootTransform, node.matrixWorld);
+    geom.applyMatrix4(localMat);
+    const mat = Array.isArray(node.material)
+      ? node.material.map((m) => m.clone())
+      : node.material?.clone() || new THREE.MeshStandardMaterial({ color: '#cccccc' });
+    parts.push({ geometry: geom, material: mat });
+  });
+  return parts;
+}
+
 function createGrimeDecalTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -72,15 +139,106 @@ function createGrimeDecalTexture() {
   return tex;
 }
 
+function createCrosswalkCountdownTexture(secondsLeft, isWalk) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0c0f14';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#2b3340';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 120, 120);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (isWalk) {
+    ctx.fillStyle = '#4ef5b8';
+    ctx.font = '900 22px monospace';
+    ctx.fillText('WALK', 64, 34);
+    ctx.font = '900 54px monospace';
+    ctx.fillText(String(secondsLeft).padStart(2, '0'), 64, 84);
+  } else {
+    ctx.fillStyle = '#ff5c47';
+    ctx.font = '900 22px monospace';
+    ctx.fillText('WAIT', 64, 34);
+    ctx.font = '900 54px monospace';
+    ctx.fillText(String(secondsLeft).padStart(2, '0'), 64, 84);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return { canvas, ctx, tex };
+}
+
+function createTransitMapTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 384;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#121728';
+  ctx.fillRect(0, 0, 256, 384);
+
+  ctx.fillStyle = '#ff4eb8';
+  ctx.fillRect(0, 0, 256, 56);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 24px "Trebuchet MS", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('VICE METRO TRANSIT', 128, 36);
+
+  ctx.strokeStyle = '#3cf2ff';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(48, 92);
+  ctx.lineTo(188, 92);
+  ctx.lineTo(188, 310);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffba52';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(56, 175);
+  ctx.lineTo(128, 175);
+  ctx.lineTo(128, 345);
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  const stops = [
+    [48, 92],
+    [188, 92],
+    [188, 210],
+    [188, 310],
+    [128, 175],
+    [128, 265],
+  ];
+  for (const [sx, sy] of stops) {
+    ctx.beginPath();
+    ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#b9d8ff';
+  ctx.font = '700 16px monospace';
+  ctx.fillText('OCEAN DRIVE EXPRESS', 128, 362);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
  * Builds the Ocean Drive Miami Beachfront district (Region 1 Core):
  * - Non-tiling rainwater-sheet asphalt shaders wired cleanly to WeatherTimeSystem wetness
  * - Grounded Art Deco hotels with fluted facade pilasters, recessed 3D window shadow-box frames,
- *   eyebrow sunshades, balconies, billowing wind-animated awnings, lit alleyways
+ *   eyebrow sunshades, balconies, billowing wind-animated awnings, lit alleyways, rooftop HVAC slots
  * - Detailed PBR-textured boardwalk kiosks, weathered coastal concrete sidewalks & seawalls,
- *   street litter/grime decals, lifeguard towers, shoreline foam & swim buoy line
- * - Runtime /models/asset-manifest.json GLB hydration for props/kiosks/palms when registered
- * - Clean non-overlapping side-streets ending precisely at x = -108
+ *   coastal bus shelters, 3-aspect traffic signals + live pedestrian countdown boards
+ * - Ocean mesh trimmed strictly north of z = 280 so Atlantic water never bleeds beneath Redrock Desert
+ * - Full /models/asset-manifest.json GLB hydration reading `file` and `role` with leading `/`
+ *   for yachts, broadleaf/mangrove trees, fern clusters, cranes, dumpsters, hydrants, benches, HVAC, and kiosks
  */
 export class CityBuilder {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true, oceanSystem = null } = {}) {
@@ -106,11 +264,30 @@ export class CityBuilder {
     this.foamMesh = null;
     this.streetLights = [];
     this.trafficSignals = [];
+    this.countdownDisplays = [];
     this.crosswalkPhase = 0;
     this.crosswalkGreen = true;
+    this._lastCountdownSecond = -1;
     this.groundBody = null;
     this._physicsBodies = [];
+    this._disposables = [];
+    this._hydratedDisposables = [];
+
     this._kioskSlots = [];
+    this._broadleafSlots = [];
+    this._mangroveSlots = [];
+    this._fernSlots = [];
+    this._dumpsterSlots = [];
+    this._hydrantTransforms = [];
+    this._benchTransforms = [];
+    this._hvacTransforms = [];
+
+    this._proceduralHydrantMeshes = [];
+    this._proceduralBenchGroups = [];
+    this._proceduralHvacMesh = null;
+    this._proceduralOakGroups = [];
+    this._proceduralOakCanopyMesh = null;
+
     this._disposed = false;
     this._wetFallbackUniforms = {
       uWetness: { value: 0.12 },
@@ -124,7 +301,14 @@ export class CityBuilder {
     this.foley = new WorldPhysicsFoley(this.scene, this.physicsWorld, {
       maxAnisotropy: this.maxAnisotropy,
     });
-    this.wildlife = new WildlifeSystem(this.scene);
+    this.wildlife = new WildlifeSystem(this.scene, {
+      groundSampler: (x, z) => {
+        if (typeof window !== 'undefined' && typeof window.__worldGroundSampler === 'function') {
+          return window.__worldGroundSampler(x, z);
+        }
+        return this._localGroundHeight(x, z);
+      },
+    });
 
     this._buildTextures();
     this._buildRoadAndGround();
@@ -135,6 +319,7 @@ export class CityBuilder {
     this._buildBeachAndOcean();
     this._buildTreesAndUndergrowth();
     this._buildStreetPropsAndLamps();
+    this._buildBusSheltersAndAlleyProps();
     this._buildStreetLitterAndGrimeDecals();
 
     if (this.createPerimeterWalls) {
@@ -142,6 +327,18 @@ export class CityBuilder {
     }
 
     this._hydrateFromRuntimeManifest();
+  }
+
+  _localGroundHeight(x, z) {
+    if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
+    if (x > WORLD.boardwalkOuterX) {
+      const shorelineX = WORLD.waterlineX - 3.0;
+      const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
+      const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
+      return Math.max(-4.2, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.18);
+    }
+    if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
+    return 0.0;
   }
 
   _addPhysicsBody(body) {
@@ -332,18 +529,21 @@ export class CityBuilder {
   }
 
   _buildTextures() {
-    this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 8, 80);
+    this.asphaltTex = loadPbrTextureSet('stage11/asphalt_02', this.maxAnisotropy, 8, 80);
     this._smoothPuddleMaps(this.asphaltTex);
-    this.sidewalkTex = loadPbrTextureSet('concrete', this.maxAnisotropy, 8, 30);
+    this.sidewalkTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 8, 30);
     this.coastalTileTex = createSidewalkTextures(this.maxAnisotropy);
-    this.boardwalkTex = loadPbrTextureSet('wood_planks', this.maxAnisotropy, 12, 55);
-    this.sandTex = loadPbrTextureSet('sand', this.maxAnisotropy, 24, 36);
-    this.grassTex = loadPbrTextureSet('grass', this.maxAnisotropy, 18, 42);
-    this.stuccoTex = loadPbrTextureSet('stucco', this.maxAnisotropy, 2, 2);
+    this.boardwalkTex = loadPbrTextureSet('ultra/weathered_teak', this.maxAnisotropy, 12, 55);
+    this.sandTex = loadPbrTextureSet('stage11/beach_sand', this.maxAnisotropy, 24, 36);
+    this.grassTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 18, 42);
+    this.stuccoTex = loadPbrTextureSet('ultra/art_deco_stucco', this.maxAnisotropy, 2, 2);
+    this.coralStoneTex = loadPbrTextureSet('ultra/coral_limestone', this.maxAnisotropy, 3, 3);
     this.procStuccoTex = createStuccoTextures(this.maxAnisotropy);
     this.crosswalkTex = createCrosswalkTexture(this.maxAnisotropy);
     this.waterNormalMap = createWaterNormalMap();
     this.grimeDecalTex = createGrimeDecalTexture();
+    this.transitMapTex = createTransitMapTexture();
+    this._disposables.push(this.grimeDecalTex, this.transitMapTex);
   }
 
   _buildRoadAndGround() {
@@ -409,7 +609,6 @@ export class CityBuilder {
       this._buildCoastalTurnaroundBarrier(154, -1);
     }
 
-    // Side streets end cleanly at x = -108 so zero overlap/z-fighting with DistrictExpander [-248..-108]
     const sideRoadMat = this._applyRainwaterSheetShader(
       new THREE.MeshStandardMaterial({
         color: '#2e323b',
@@ -477,7 +676,6 @@ export class CityBuilder {
       }
     }
 
-    // Weathered coastal concrete sidewalks (Poly Haven concrete PBR + coastal stone tile micro-normal)
     const sidewalkMat = new THREE.MeshStandardMaterial({
       color: '#cec5ba',
       map: this.sidewalkTex.map,
@@ -502,7 +700,6 @@ export class CityBuilder {
     eastSw.castShadow = true;
     this.group.add(eastSw);
 
-    // Coastal weathered terrazzo border strip along storefronts
     const trimWalkMat = new THREE.MeshStandardMaterial({
       map: this.coastalTileTex.map,
       roughnessMap: this.coastalTileTex.roughnessMap,
@@ -517,9 +714,9 @@ export class CityBuilder {
 
     const curbMat = new THREE.MeshStandardMaterial({
       color: '#c7beb2',
-      map: this.sidewalkTex.map,
-      roughnessMap: this.sidewalkTex.roughnessMap,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      roughnessMap: this.coralStoneTex.roughnessMap,
+      normalMap: this.coralStoneTex.normalMap,
       normalScale: new THREE.Vector2(0.75, 0.75),
       roughness: 0.84,
       metalness: 0.04,
@@ -690,7 +887,8 @@ export class CityBuilder {
     });
 
     const stripeGeo = new THREE.BoxGeometry(0.64, 0.014, 3.8);
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#2b323b', roughness: 0.35, metalness: 0.8 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#2b323b', roughness: 0.35, metalness: 0.82 });
+    const housingMat = new THREE.MeshStandardMaterial({ color: '#1b2028', roughness: 0.45, metalness: 0.7 });
 
     const stripeMatrices = [];
     const dummy = new THREE.Object3D();
@@ -713,32 +911,77 @@ export class CityBuilder {
         this.group.add(ramp);
       }
 
+      // 3-Aspect Traffic Lights + Mast Arms + Pedestrian Crosswalk Countdown Timers
       for (const side of [-1, 1]) {
         const px = side * (WORLD.roadHalfWidth + 0.85);
         const pz = cw.z + (side > 0 ? 3.2 : -3.2);
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 3.1, 10), poleMat);
-        post.position.set(px, WORLD.curbHeight + 1.55, pz);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 5.1, 10), poleMat);
+        post.position.set(px, WORLD.curbHeight + 2.55, pz);
         post.castShadow = true;
         this.group.add(post);
 
-        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.56, 0.24), poleMat);
-        housing.position.set(px, WORLD.curbHeight + 3.05, pz);
-        housing.castShadow = true;
-        this.group.add(housing);
+        const mastArm = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.12, 0.12), poleMat);
+        mastArm.position.set(px - side * 1.7, WORLD.curbHeight + 4.95, pz);
+        mastArm.castShadow = true;
+        this.group.add(mastArm);
 
-        const signalMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0.2, 1.35, 0.9),
-        });
-        const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.18), signalMat);
-        lens.position.set(px - side * 0.17, WORLD.curbHeight + 3.12, pz);
-        lens.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-        this.group.add(lens);
-        this.trafficSignals.push({ mat: signalMat });
+        // 3-Aspect Vertical Signal Head (Red / Amber / Green) on Mast Arm
+        const headX = px - side * 3.1;
+        const headY = WORLD.curbHeight + 4.35;
+        const headBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.06, 0.32), housingMat);
+        headBox.position.set(headX, headY, pz);
+        headBox.castShadow = true;
+        this.group.add(headBox);
+
+        const redMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.05, 0.05) });
+        const amberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.18, 0.04) });
+        const greenMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 1.4, 0.85) });
+
+        const lensGeo = new THREE.CircleGeometry(0.11, 12);
+        const visorGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.14, 10, 1, true, 0, Math.PI);
+        const faceDir = side > 0 ? 1 : -1;
+
+        const aspectEntries = [
+          { dy: 0.32, mat: redMat },
+          { dy: 0.0, mat: amberMat },
+          { dy: -0.32, mat: greenMat },
+        ];
+        for (const asp of aspectEntries) {
+          for (const zDir of [-1, 1]) {
+            const lens = new THREE.Mesh(lensGeo, asp.mat);
+            lens.position.set(headX, headY + asp.dy, pz + zDir * 0.165);
+            if (zDir < 0) lens.rotation.y = Math.PI;
+            this.group.add(lens);
+
+            const visor = new THREE.Mesh(visorGeo, housingMat);
+            visor.rotation.x = Math.PI / 2;
+            visor.rotation.z = zDir > 0 ? 0 : Math.PI;
+            visor.position.set(headX, headY + asp.dy + 0.03, pz + zDir * 0.21);
+            this.group.add(visor);
+          }
+        }
+
+        this.trafficSignals.push({ redMat, amberMat, greenMat });
+
+        // Pedestrian Crosswalk Countdown Housing on Lower Pole
+        const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.44, 0.42), housingMat);
+        pedBox.position.set(px - side * 0.22, WORLD.curbHeight + 2.55, pz);
+        pedBox.castShadow = true;
+        this.group.add(pedBox);
+
+        const cd = createCrosswalkCountdownTexture(10, true);
+        this._disposables.push(cd.tex);
+        const cdMat = new THREE.MeshBasicMaterial({ map: cd.tex });
+        const cdFace = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.38), cdMat);
+        cdFace.position.set(px - side * (0.22 + 0.2 * faceDir), WORLD.curbHeight + 2.55, pz);
+        cdFace.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+        this.group.add(cdFace);
+        this.countdownDisplays.push(cd);
 
         this.obstacles.push({ x: px, z: pz, radius: 0.45 });
         const sigBody = new CANNON.Body({ mass: 0 });
-        sigBody.addShape(new CANNON.Cylinder(0.16, 0.18, 3.1, 8));
-        sigBody.position.set(px, WORLD.curbHeight + 1.55, pz);
+        sigBody.addShape(new CANNON.Cylinder(0.16, 0.18, 5.1, 8));
+        sigBody.position.set(px, WORLD.curbHeight + 2.55, pz);
         this._addPhysicsBody(sigBody);
       }
     }
@@ -797,9 +1040,9 @@ export class CityBuilder {
     });
     const plinthMat = new THREE.MeshStandardMaterial({
       color: '#c4b9ad',
-      map: this.sidewalkTex.map,
-      roughnessMap: this.sidewalkTex.roughnessMap,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      roughnessMap: this.coralStoneTex.roughnessMap,
+      normalMap: this.coralStoneTex.normalMap,
       roughness: 0.82,
     });
     const metalMat = new THREE.MeshStandardMaterial({ color: '#242b34', roughness: 0.35, metalness: 0.82 });
@@ -876,7 +1119,6 @@ export class CityBuilder {
       building.add(coreMesh);
       this.cameraOccluders.push(coreMesh);
 
-      // Grounded stepped coral-stone podium plinth around building base
       const podiumPlinth = new THREE.Mesh(
         new THREE.BoxGeometry(cfg.d + 0.35, 0.75, cfg.w + 0.45),
         plinthMat
@@ -928,7 +1170,6 @@ export class CityBuilder {
           const bz = -cfg.w * 0.5 + 0.6 + (b + 0.5) * bayWidth;
           const bayScaleZ = bayWidth / 2.6;
 
-          // Recessed 3D window frame shadow-box (sill, header, left/right jambs, and Art Deco eyebrow ledge)
           dummy.position.set(centerX + frontX + 0.3, fy + 0.52, cfg.z + bz);
           dummy.scale.set(1, 1, bayScaleZ);
           dummy.updateMatrix();
@@ -997,7 +1238,6 @@ export class CityBuilder {
       lobbyGlass.position.set(cfg.d * 0.5 - 0.16, 1.95, 0);
       building.add(lobbyGlass);
 
-      // Recessed lobby doorway surround & transom frame
       const portalFrame = new THREE.Mesh(new THREE.BoxGeometry(0.46, 3.7, 3.8), plinthMat);
       portalFrame.position.set(cfg.d * 0.5 - 0.04, 2.0, 0);
       building.add(portalFrame);
@@ -1141,6 +1381,14 @@ export class CityBuilder {
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         acMatrices.push(dummy.matrix.clone());
+
+        dummy.position.set(
+          centerX - 3.5 - a * 3.5,
+          cfg.h,
+          cfg.z + (a === 0 ? 1 : -1) * cfg.w * 0.25
+        );
+        dummy.updateMatrix();
+        this._hvacTransforms.push(dummy.matrix.clone());
       }
 
       if (idx === 2 || idx === 4) {
@@ -1160,6 +1408,9 @@ export class CityBuilder {
       this._registerBoxCollider(centerX, cfg.z, cfg.d * 0.5, cfg.w * 0.5);
     });
 
+    this._proceduralHvacMesh = buildInstanced(acGeo, acMat, acMatrices, { castShadow: true });
+    if (this._proceduralHvacMesh) this.group.add(this._proceduralHvacMesh);
+
     const archLayers = [
       buildInstanced(pierGeo, pierStuccoMat, pierMatrices, { castShadow: true, receiveShadow: true }),
       buildInstanced(pierPlinthGeo, plinthMat, pierPlinthMatrices, { castShadow: true, receiveShadow: true }),
@@ -1172,16 +1423,20 @@ export class CityBuilder {
       buildInstanced(balconySlabGeo, sillMat, balconySlabMatrices, { castShadow: true, receiveShadow: true }),
       buildInstanced(railGeo, metalMat, railMatrices, { castShadow: true }),
       buildInstanced(balusterGeo, metalMat, balusterMatrices, { castShadow: false }),
-      buildInstanced(acGeo, acMat, acMatrices, { castShadow: true }),
     ];
     for (const m of archLayers) {
       if (m) this.group.add(m);
     }
   }
 
+  /**
+   * Replaces boxy skyline podiums with recessed 3D parallax storefronts,
+   * stone piers, transoms, awnings, and interior warm lit storefront glazing.
+   */
   _buildBackgroundSkyline() {
     const rand = mulberry32(777);
     const winTex = createFacadeWindowTextures({ cols: 8, rows: 14, frameColor: '#3a344c', seed: 99 });
+    const lobbyTex = createFacadeWindowTextures({ cols: 6, rows: 2, frameColor: '#252131', seed: 109 });
     const skylineMat = new THREE.MeshPhysicalMaterial({
       map: winTex.map,
       emissiveMap: winTex.emissiveMap,
@@ -1200,11 +1455,32 @@ export class CityBuilder {
     skylineMat.userData.dayEmissive = 0.22;
     skylineMat.userData.nightEmissive = 0.9;
 
+    const storefrontGlassMat = new THREE.MeshPhysicalMaterial({
+      map: lobbyTex.map,
+      emissiveMap: lobbyTex.emissiveMap,
+      emissive: new THREE.Color('#ffdaaa'),
+      emissiveIntensity: 0.56,
+      roughness: 0.12,
+      metalness: 0.2,
+      clearcoat: 0.9,
+      envMapIntensity: 1.3,
+    });
+    storefrontGlassMat.userData.isWindowFacade = true;
+    storefrontGlassMat.userData.dayEmissive = 0.28;
+    storefrontGlassMat.userData.nightEmissive = 0.95;
+
     const podiumMat = new THREE.MeshStandardMaterial({
       color: '#bfb7ad',
-      map: this.sidewalkTex.map,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      normalMap: this.coralStoneTex.normalMap,
       roughness: 0.82,
+    });
+    const mullionMat = new THREE.MeshStandardMaterial({ color: '#212731', roughness: 0.35, metalness: 0.82 });
+    const interiorDepthMat = new THREE.MeshStandardMaterial({
+      color: '#2c1e16',
+      emissive: '#ffb870',
+      emissiveIntensity: 0.35,
+      roughness: 0.7,
     });
     const bandMatCyan = new THREE.MeshBasicMaterial({ color: new THREE.Color('#3cf2ff').multiplyScalar(1.15) });
     const bandMatPink = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff4eb8').multiplyScalar(1.15) });
@@ -1217,14 +1493,63 @@ export class CityBuilder {
       if ((z > -54 && z < -18) || (z > 16 && z < 52)) continue;
 
       const x = -54 - rand() * 6;
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), skylineMat);
-      mesh.position.set(x, h * 0.5, z);
-      this.group.add(mesh);
+      const grp = new THREE.Group();
+      grp.position.set(x, 0, z);
 
-      const podium = new THREE.Mesh(new THREE.BoxGeometry(d + 1.4, 5.2, w + 1.4), podiumMat);
-      podium.position.set(x, 2.6, z);
-      podium.receiveShadow = true;
-      this.group.add(podium);
+      // Upper tower shaft starting above recessed 5.4m podium
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(d, h - 5.4, w), skylineMat);
+      shaft.position.y = 5.4 + (h - 5.4) * 0.5;
+      shaft.castShadow = true;
+      grp.add(shaft);
+
+      // Grounded stone plinth & cornice
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(d + 1.4, 0.55, w + 1.4), podiumMat);
+      plinth.position.y = 0.275;
+      plinth.receiveShadow = true;
+      grp.add(plinth);
+
+      const cornice = new THREE.Mesh(new THREE.BoxGeometry(d + 1.5, 0.65, w + 1.5), podiumMat);
+      cornice.position.y = 5.15;
+      cornice.castShadow = true;
+      grp.add(cornice);
+
+      // Recessed parallax interior box + recessed storefront glazing
+      const innerBack = new THREE.Mesh(new THREE.BoxGeometry(d - 1.6, 4.3, w - 1.6), interiorDepthMat);
+      innerBack.position.y = 2.7;
+      grp.add(innerBack);
+
+      const storeGlass = new THREE.Mesh(new THREE.BoxGeometry(d - 0.7, 4.2, w - 0.7), storefrontGlassMat);
+      storeGlass.position.y = 2.65;
+      grp.add(storeGlass);
+
+      // Corner & bay architectural piers + transom mullions + awning canopy
+      for (const cx of [-1, 1]) {
+        for (const cz of [-1, 1]) {
+          const cornerPier = new THREE.Mesh(new THREE.BoxGeometry(1.15, 4.85, 1.15), podiumMat);
+          cornerPier.position.set(cx * (d * 0.5 + 0.08), 2.55, cz * (w * 0.5 + 0.08));
+          cornerPier.castShadow = true;
+          grp.add(cornerPier);
+        }
+      }
+      for (const mz of [-w * 0.22, w * 0.22]) {
+        for (const sx of [-1, 1]) {
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.6, 0.52), podiumMat);
+          pier.position.set(sx * (d * 0.5 - 0.15), 2.6, mz);
+          grp.add(pier);
+
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.18, 4.4, 0.2), mullionMat);
+          mul.position.set(sx * (d * 0.5 - 0.28), 2.6, mz);
+          grp.add(mul);
+        }
+      }
+
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.22, w * 0.76), mullionMat);
+      canopy.position.set(d * 0.5 + 0.55, 3.85, 0);
+      canopy.castShadow = true;
+      grp.add(canopy);
+
+      this.group.add(grp);
+      this.cameraOccluders.push(shaft, storeGlass);
 
       this._registerBoxCollider(x, z, d * 0.5 + 0.7, w * 0.5 + 0.7);
 
@@ -1276,9 +1601,9 @@ export class CityBuilder {
 
     const seawallMat = new THREE.MeshStandardMaterial({
       color: '#c2b9ad',
-      map: this.sidewalkTex.map,
-      roughnessMap: this.sidewalkTex.roughnessMap,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      roughnessMap: this.coralStoneTex.roughnessMap,
+      normalMap: this.coralStoneTex.normalMap,
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughness: 0.86,
     });
@@ -1350,7 +1675,6 @@ export class CityBuilder {
       this.group.add(stepRamp);
     }
 
-    // Detailed Art Deco Boardwalk Kiosk Shops (PBR stucco + wood planks, counter, recessed window, neon signage & wind awnings)
     const kioskDefs = [
       { title: 'SURF SHACK', sub: 'RENTALS & COLD DRINKS', wall: '#f2dccb', accent: '#ff4eb8', neon: '#3cf2ff', z: -72 },
       { title: 'MIAMI JUICE', sub: 'FRESH TROPICAL BAR', wall: '#cfece4', accent: '#22b8cf', neon: '#ff922b', z: 4 },
@@ -1358,8 +1682,8 @@ export class CityBuilder {
     ];
     const kioskPlinthMat = new THREE.MeshStandardMaterial({
       color: '#bfb7ad',
-      map: this.sidewalkTex.map,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      normalMap: this.coralStoneTex.normalMap,
       roughness: 0.84,
     });
     const kioskWoodMat = new THREE.MeshStandardMaterial({
@@ -1393,7 +1717,6 @@ export class CityBuilder {
         roughness: 0.84,
       });
 
-      // Lower wainscot & upper kiosk shell with corner pilasters
       const wainscot = new THREE.Mesh(new THREE.BoxGeometry(2.7, 1.05, 4.5), kioskWoodMat);
       wainscot.position.y = 0.76;
       wainscot.castShadow = true;
@@ -1415,7 +1738,6 @@ export class CityBuilder {
         }
       }
 
-      // Recessed serving bay + interior warm lit counter
       const recessBay = new THREE.Mesh(
         new THREE.BoxGeometry(0.18, 1.15, 3.3),
         new THREE.MeshStandardMaterial({ color: '#1b1d26', emissive: '#ffbe7a', emissiveIntensity: 0.32, roughness: 0.6 })
@@ -1428,7 +1750,6 @@ export class CityBuilder {
       counter.castShadow = true;
       proceduralVisual.add(counter);
 
-      // Corrugated roof parapet & cantilevered wind-animated fabric awning
       const cornice = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.28, 4.8), kioskPlinthMat);
       cornice.position.y = 3.16;
       cornice.castShadow = true;
@@ -1519,14 +1840,28 @@ export class CityBuilder {
         bench.add(leg);
       }
       this.group.add(bench);
+      this._proceduralBenchGroups.push(bench);
+
+      dummy.position.set(17.6, WORLD.curbHeight, z);
+      dummy.rotation.set(0, -Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._benchTransforms.push(dummy.matrix.clone());
+
       this.obstacles.push({ x: 17.6, z, radius: 1.15 });
+      const bBody = new CANNON.Body({ mass: 0 });
+      bBody.addShape(new CANNON.Box(new CANNON.Vec3(0.42, 0.45, 1.1)));
+      bBody.position.set(17.6, WORLD.curbHeight + 0.45, z);
+      this._addPhysicsBody(bBody);
     }
   }
 
   _buildBeachAndOcean() {
+    // Trim beach sand strictly between Vice Harbor south edge (z = -130) and Redrock Desert border (z = 280)
     const beachStartX = WORLD.boardwalkOuterX - 1.2;
     const sandWidth = 56;
-    const beachLength = this.createPerimeterWalls ? 920 : 560;
+    const beachLength = this.createPerimeterWalls ? 410 : 560;
+    const beachCenterZ = this.createPerimeterWalls ? 75 : 0;
     const sandGeo = new THREE.PlaneGeometry(sandWidth, beachLength, 16, 16);
     sandGeo.rotateX(-Math.PI / 2);
 
@@ -1550,7 +1885,7 @@ export class CityBuilder {
       metalness: 0.0,
     });
     const beach = new THREE.Mesh(sandGeo, sandMat);
-    beach.position.set(beachStartX + sandWidth * 0.5, 0, 0);
+    beach.position.set(beachStartX + sandWidth * 0.5, 0, beachCenterZ);
     beach.receiveShadow = true;
     this.group.add(beach);
 
@@ -1605,15 +1940,16 @@ export class CityBuilder {
       this._registerBoxCollider(60, tz, 2.1, 2.1);
     }
 
-    const oceanLen = this.createPerimeterWalls ? 2400 : 560;
-    const oceanCenterZ = this.createPerimeterWalls ? -220 : 0;
+    // Trim oceanMesh strictly north of z = 280 (-1200..280 => length 1480, centerZ -460) so ocean never bleeds under Redrock Desert
+    const oceanLen = this.createPerimeterWalls ? 1480 : 560;
+    const oceanCenterZ = this.createPerimeterWalls ? -460 : 0;
     const oceanGeo = new THREE.PlaneGeometry(1150, oceanLen, 42, 24);
     oceanGeo.rotateX(-Math.PI / 2);
 
-    this.waterNormalMap.repeat.set(38, 76);
+    this.waterNormalMap.repeat.set(38, 52);
     this.waterNormalMap.needsUpdate = true;
     this.waterNormalMap2 = this.waterNormalMap.clone();
-    this.waterNormalMap2.repeat.set(46, 80);
+    this.waterNormalMap2.repeat.set(46, 56);
     this.waterNormalMap2.needsUpdate = true;
 
     const oceanMat = this.oceanSystem?.createWaterMaterial
@@ -1637,16 +1973,19 @@ export class CityBuilder {
     this.waterMesh = new THREE.Mesh(oceanGeo, oceanMat);
     this.waterMesh.position.set(WORLD.waterlineX + 572, -0.22, oceanCenterZ);
     this.waterMesh.receiveShadow = true;
+    this.waterMesh.name = 'AtlanticOceanSurface';
     this.group.add(this.waterMesh);
 
+    const foamLen = this.createPerimeterWalls ? 410 : 560;
+    const foamCenterZ = this.createPerimeterWalls ? 75 : 0;
     const foamMat = new THREE.MeshBasicMaterial({
       color: '#f5e6e8',
       transparent: true,
       opacity: 0.46,
     });
-    this.foamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.5, oceanLen), foamMat);
+    this.foamMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.5, foamLen), foamMat);
     this.foamMesh.rotation.x = -Math.PI / 2;
-    this.foamMesh.position.set(WORLD.waterlineX - 3.2, -0.17, oceanCenterZ);
+    this.foamMesh.position.set(WORLD.waterlineX - 3.2, -0.17, foamCenterZ);
     this.group.add(this.foamMesh);
 
     const buoyMat = new THREE.MeshStandardMaterial({ color: '#ff8524', roughness: 0.4 });
@@ -1909,15 +2248,15 @@ export class CityBuilder {
     });
 
     const oakSpots = [
-      { x: 25.5, z: -92 },
-      { x: 27.0, z: -64 },
-      { x: 26.8, z: -14 },
-      { x: 25.6, z: 16 },
-      { x: 28.8, z: 54 },
-      { x: 25.4, z: 68 },
-      { x: 26.8, z: 96 },
-      { x: -17.5, z: -60 },
-      { x: -17.5, z: 60 },
+      { x: 25.5, z: -92, isMangrove: false },
+      { x: 27.0, z: -64, isMangrove: true },
+      { x: 26.8, z: -14, isMangrove: false },
+      { x: 25.6, z: 16, isMangrove: true },
+      { x: 28.8, z: 54, isMangrove: false },
+      { x: 25.4, z: 68, isMangrove: true },
+      { x: 26.8, z: 96, isMangrove: false },
+      { x: -17.5, z: -60, isMangrove: false },
+      { x: -17.5, z: 60, isMangrove: false },
     ];
 
     const leafClusterMatrices = [];
@@ -2055,7 +2394,18 @@ export class CityBuilder {
       }
 
       this.group.add(tree);
+      this._proceduralOakGroups.push(tree);
       undergrowthBases.push({ x: os.x, y: groundY, z: os.z, isGnarled: true });
+
+      dummy.position.set(os.x, groundY, os.z);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.setScalar(0.95 + rand() * 0.25);
+      dummy.updateMatrix();
+      if (os.isMangrove) {
+        this._mangroveSlots.push(dummy.matrix.clone());
+      } else {
+        this._broadleafSlots.push(dummy.matrix.clone());
+      }
 
       this.obstacles.push({ x: os.x, z: os.z, radius: 0.95 });
       const oBody = new CANNON.Body({ mass: 0 });
@@ -2064,17 +2414,29 @@ export class CityBuilder {
       this._addPhysicsBody(oBody);
     }
 
-    const oakCanopies = buildInstanced(clusterGeo, clusterMat, leafClusterMatrices, {
+    this._proceduralOakCanopyMesh = buildInstanced(clusterGeo, clusterMat, leafClusterMatrices, {
       castShadow: true,
       receiveShadow: true,
     });
-    if (oakCanopies) this.group.add(oakCanopies);
+    if (this._proceduralOakCanopyMesh) this.group.add(this._proceduralOakCanopyMesh);
 
     this.foley.spawnTreeUndergrowth(undergrowthBases, {
       parkInnerX: WORLD.parkInnerX,
       parkOuterX: WORLD.parkOuterX,
       crosswalks: WORLD.crosswalks,
     });
+
+    for (const base of undergrowthBases) {
+      for (let f = 0; f < 3; f++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = 0.8 + rand() * 1.4;
+        dummy.position.set(base.x + Math.cos(ang) * rad, base.y, base.z + Math.sin(ang) * rad);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.setScalar(0.8 + rand() * 0.5);
+        dummy.updateMatrix();
+        this._fernSlots.push(dummy.matrix.clone());
+      }
+    }
   }
 
   _createPalmFrondGeometry() {
@@ -2215,8 +2577,8 @@ export class CityBuilder {
 
     const planterRimMat = new THREE.MeshStandardMaterial({
       color: '#d4c9bc',
-      map: this.sidewalkTex.map,
-      normalMap: this.sidewalkTex.normalMap,
+      map: this.coralStoneTex.map,
+      normalMap: this.coralStoneTex.normalMap,
       roughness: 0.82,
     });
     const mulchMat = new THREE.MeshStandardMaterial({ color: '#3b2c22', roughness: 0.96 });
@@ -2262,8 +2624,14 @@ export class CityBuilder {
       const hx = -10.15;
       dummy.position.set(hx, WORLD.curbHeight + 0.36, z);
       dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       hydrantMatrices.push(dummy.matrix.clone());
+
+      dummy.position.set(hx, WORLD.curbHeight, z);
+      dummy.updateMatrix();
+      this._hydrantTransforms.push(dummy.matrix.clone());
+
       dummy.position.set(hx, WORLD.curbHeight + 0.74, z);
       dummy.updateMatrix();
       hydrantCapMatrices.push(dummy.matrix.clone());
@@ -2286,15 +2654,21 @@ export class CityBuilder {
     const hydrantCapMat = new THREE.MeshStandardMaterial({ color: '#f2c138', roughness: 0.35, metalness: 0.55 });
     const meterMat = new THREE.MeshStandardMaterial({ color: '#6b7582', roughness: 0.38, metalness: 0.78 });
 
-    const curbProps = [
-      buildInstanced(new THREE.CylinderGeometry(0.14, 0.17, 0.72, 10), hydrantMat, hydrantMatrices, { castShadow: true }),
-      buildInstanced(new THREE.SphereGeometry(0.15, 8, 8), hydrantCapMat, hydrantCapMatrices, { castShadow: true }),
-      buildInstanced(new THREE.CylinderGeometry(0.038, 0.045, 1.12, 8), meterMat, meterPostMatrices, { castShadow: true }),
-      buildInstanced(new THREE.BoxGeometry(0.16, 0.28, 0.12), meterMat, meterHeadMatrices, { castShadow: true }),
-    ];
-    for (const m of curbProps) {
-      if (m) this.group.add(m);
+    const hydrantBodyMesh = buildInstanced(new THREE.CylinderGeometry(0.14, 0.17, 0.72, 10), hydrantMat, hydrantMatrices, { castShadow: true });
+    const hydrantCapMesh = buildInstanced(new THREE.SphereGeometry(0.15, 8, 8), hydrantCapMat, hydrantCapMatrices, { castShadow: true });
+    if (hydrantBodyMesh) {
+      this.group.add(hydrantBodyMesh);
+      this._proceduralHydrantMeshes.push(hydrantBodyMesh);
     }
+    if (hydrantCapMesh) {
+      this.group.add(hydrantCapMesh);
+      this._proceduralHydrantMeshes.push(hydrantCapMesh);
+    }
+
+    const meterPosts = buildInstanced(new THREE.CylinderGeometry(0.038, 0.045, 1.12, 8), meterMat, meterPostMatrices, { castShadow: true });
+    const meterHeads = buildInstanced(new THREE.BoxGeometry(0.16, 0.28, 0.12), meterMat, meterHeadMatrices, { castShadow: true });
+    if (meterPosts) this.group.add(meterPosts);
+    if (meterHeads) this.group.add(meterHeads);
 
     const bollardGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.85, 10);
     const bollardMat = new THREE.MeshStandardMaterial({ color: '#ddd4cc', roughness: 0.55, metalness: 0.2 });
@@ -2316,6 +2690,130 @@ export class CityBuilder {
     this.group.add(bollards);
   }
 
+  /**
+   * Builds coastal Art Deco bus shelters with illuminated transit map lightboxes
+   * and alley dumpsters (hydrated via manifest GLB when available).
+   */
+  _buildBusSheltersAndAlleyProps() {
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#242d38', roughness: 0.34, metalness: 0.84 });
+    const roofGlassMat = new THREE.MeshPhysicalMaterial({
+      color: '#6ce2f0',
+      roughness: 0.12,
+      metalness: 0.1,
+      transmission: 0.45,
+      transparent: true,
+      opacity: 0.82,
+      clearcoat: 0.9,
+    });
+    const backGlassMat = new THREE.MeshPhysicalMaterial({
+      color: '#bfe8f2',
+      roughness: 0.08,
+      transparent: true,
+      opacity: 0.46,
+      clearcoat: 0.9,
+    });
+    const mapMat = new THREE.MeshBasicMaterial({ map: this.transitMapTex });
+    const benchWoodMat = new THREE.MeshStandardMaterial({
+      map: this.boardwalkTex.map,
+      normalMap: this.boardwalkTex.normalMap,
+      color: '#b8885c',
+      roughness: 0.7,
+    });
+
+    const shelterZs = [-52, 2, 54];
+    for (const sz of shelterZs) {
+      const sx = 12.15;
+      if (this._isNearInteriorZone(sx, sz)) continue;
+
+      const shelter = new THREE.Group();
+      shelter.name = `CoastalBusShelter_${sz}`;
+      shelter.position.set(sx, WORLD.curbHeight, sz);
+
+      for (const pz of [-2.1, 0, 2.1]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.65, 8), frameMat);
+        post.position.set(0.55, 1.325, pz);
+        post.castShadow = true;
+        shelter.add(post);
+      }
+
+      const backGlass = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.25, 4.1), backGlassMat);
+      backGlass.position.set(0.55, 1.35, 0);
+      shelter.add(backGlass);
+
+      const canopyFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.12, 4.65), frameMat);
+      canopyFrame.position.set(-0.1, 2.68, 0);
+      canopyFrame.castShadow = true;
+      shelter.add(canopyFrame);
+
+      const canopyGlass = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.06, 4.4), roofGlassMat);
+      canopyGlass.position.set(-0.1, 2.71, 0);
+      shelter.add(canopyGlass);
+
+      const lightbox = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.2, 0.24), frameMat);
+      lightbox.position.set(-0.1, 1.3, -2.28);
+      lightbox.castShadow = true;
+      shelter.add(lightbox);
+
+      const mapFace = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 1.85), mapMat);
+      mapFace.position.set(-0.1, 1.3, -2.41);
+      mapFace.rotation.y = Math.PI;
+      shelter.add(mapFace);
+
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.08, 2.6), benchWoodMat);
+      bench.position.set(0.15, 0.48, 0.35);
+      bench.castShadow = true;
+      shelter.add(bench);
+
+      const shelterLight = new THREE.PointLight('#7ceeff', 7, 10, 1.6);
+      shelterLight.position.set(-0.1, 2.35, 0);
+      shelter.add(shelterLight);
+
+      this.group.add(shelter);
+      this._registerBoxCollider(sx, sz, 0.85, 2.35);
+      const sBody = new CANNON.Body({ mass: 0 });
+      sBody.addShape(new CANNON.Box(new CANNON.Vec3(0.85, 1.35, 2.35)));
+      sBody.position.set(sx, WORLD.curbHeight + 1.35, sz);
+      this._addPhysicsBody(sBody);
+    }
+
+    // Alleyway Industrial Dumpsters (Ocean Drive Service Corridor) with Cannon-es colliders & GLB hydration slots
+    const dumpsterBodyMat = new THREE.MeshStandardMaterial({ color: '#264d36', roughness: 0.72, metalness: 0.28 });
+    const dumpsterLidMat = new THREE.MeshStandardMaterial({ color: '#1b1d22', roughness: 0.85 });
+    const dumpsterZs = [-88, -55, -24, 24, 57, 90];
+    for (const dz of dumpsterZs) {
+      const dx = WORLD.hotelBackX - 2.4;
+      const dumpster = new THREE.Group();
+      dumpster.position.set(dx, 0, dz);
+
+      const proceduralVisual = new THREE.Group();
+      const bin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.25, 2.3), dumpsterBodyMat);
+      bin.position.y = 0.66;
+      bin.castShadow = true;
+      bin.receiveShadow = true;
+      proceduralVisual.add(bin);
+
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.14, 2.36), dumpsterLidMat);
+      lid.position.y = 1.32;
+      lid.rotation.z = 0.06;
+      lid.castShadow = true;
+      proceduralVisual.add(lid);
+
+      dumpster.add(proceduralVisual);
+      this.group.add(dumpster);
+      this._dumpsterSlots.push({
+        group: dumpster,
+        proceduralVisual,
+        targetSize: new THREE.Vector3(1.6, 1.45, 2.4),
+      });
+
+      this._registerBoxCollider(dx, dz, 0.82, 1.2);
+      const dBody = new CANNON.Body({ mass: 0 });
+      dBody.addShape(new CANNON.Box(new CANNON.Vec3(0.8, 0.72, 1.18)));
+      dBody.position.set(dx, 0.72, dz);
+      this._addPhysicsBody(dBody);
+    }
+  }
+
   _buildStreetLitterAndGrimeDecals() {
     const rand = mulberry32(5519);
     const decalGeo = new THREE.PlaneGeometry(2.6, 2.6);
@@ -2334,7 +2832,6 @@ export class CityBuilder {
     const matrices = [];
     const dummy = new THREE.Object3D();
 
-    // Curb gutter grime & storm-drain oil stains
     for (let z = -114; z <= 114; z += 14) {
       for (const side of [-1, 1]) {
         dummy.position.set(side * (WORLD.roadHalfWidth - 1.3 + (rand() - 0.5) * 0.4), 0.015, z + (rand() - 0.5) * 4);
@@ -2345,7 +2842,6 @@ export class CityBuilder {
       }
     }
 
-    // Sidewalk & alleyway litter/leaf grime patches
     for (let i = 0; i < 40; i++) {
       const side = rand() > 0.5 ? 1 : -1;
       const sx = side === -1 ? -11.5 - rand() * 3.5 : 11.5 + rand() * 3.5;
@@ -2364,58 +2860,136 @@ export class CityBuilder {
     }
   }
 
+  _trackHydratedPart(part) {
+    this._hydratedDisposables.push(part.geometry);
+    const mats = Array.isArray(part.material) ? part.material : [part.material];
+    for (const m of mats) {
+      this._hydratedDisposables.push(m);
+      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
+        if (m[key]) this._hydratedDisposables.push(m[key]);
+      }
+    }
+  }
+
+  _spawnInstancedGltf(parts, transforms, { castShadow = true, receiveShadow = true } = {}) {
+    if (!parts.length || !transforms.length) return;
+    for (const part of parts) {
+      this._trackHydratedPart(part);
+      const inst = buildInstanced(part.geometry, part.material, transforms, { castShadow, receiveShadow });
+      if (inst) {
+        this.group.add(inst);
+      }
+    }
+  }
+
   /**
-   * Checks /models/asset-manifest.json at runtime; if registered kiosk/stall GLBs exist,
-   * loads and swaps them into the kiosk visual slots while keeping Cannon-es colliders intact.
+   * Hydrates Ocean Drive props, trees, undergrowth, kiosks, dumpsters, hydrants, benches,
+   * and rooftop HVAC units from /models/asset-manifest.json reading `file` and `role` with leading `/`.
    */
   async _hydrateFromRuntimeManifest() {
-    if (typeof fetch !== 'function' || !this._kioskSlots.length) return;
+    if (typeof fetch !== 'function') return;
     try {
       const res = await fetch('/models/asset-manifest.json');
       if (!res.ok) return;
       const manifest = await res.json();
-      const assets = manifest?.assets || manifest;
-      if (!assets || typeof assets !== 'object') return;
+      const entries = parseManifestEntries(manifest);
+      if (!entries.length || this._disposed) return;
 
-      const entries = Array.isArray(assets)
-        ? assets
-        : Object.entries(assets).map(([key, val]) => (typeof val === 'string' ? { key, url: val } : { key, ...val }));
-
-      const kioskEntry = entries.find((e) => {
-        const label = `${e.key || ''} ${e.category || ''} ${e.name || ''} ${e.url || ''}`.toLowerCase();
-        return /kiosk|stall|booth|stand/.test(label) && (e.url || e.path || e.file);
-      });
-      if (!kioskEntry || this._disposed) return;
-
-      const url = kioskEntry.url || kioskEntry.path || kioskEntry.file;
       const loader = new GLTFLoader();
-      const gltf = await loader.loadAsync(url);
-      if (this._disposed || !gltf?.scene) return;
+      const findEntry = (regex) => entries.find((e) => regex.test(e.role) || regex.test(e.url.toLowerCase()));
+      const loadOnce = async (entry) => {
+        if (!entry) return null;
+        try {
+          const gltf = await loader.loadAsync(entry.url);
+          if (this._disposed || !gltf?.scene) return null;
+          return gltf.scene;
+        } catch {
+          return null;
+        }
+      };
 
-      const box = new THREE.Box3().setFromObject(gltf.scene);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
+      const [
+        kioskScene,
+        dumpsterScene,
+        hydrantScene,
+        benchScene,
+        hvacScene,
+        broadleafScene,
+        mangroveScene,
+        fernScene,
+      ] = await Promise.all([
+        loadOnce(findEntry(/kiosk|stall|booth|stand/)),
+        loadOnce(findEntry(/dumpster|trash|skip/)),
+        loadOnce(findEntry(/hydrant/)),
+        loadOnce(findEntry(/bench/)),
+        loadOnce(findEntry(/hvac|ac-unit|rooftop-ac/)),
+        loadOnce(findEntry(/broadleaf|oak/)),
+        loadOnce(findEntry(/mangrove/)),
+        loadOnce(findEntry(/fern|undergrowth/)),
+      ]);
 
-      for (const slot of this._kioskSlots) {
-        const clone = gltf.scene.clone(true);
-        const scale = Math.min(
-          slot.targetSize.x / Math.max(size.x, 0.01),
-          slot.targetSize.y / Math.max(size.y, 0.01),
-          slot.targetSize.z / Math.max(size.z, 0.01)
-        );
-        clone.scale.setScalar(scale);
-        clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
-        clone.traverse((c) => {
-          if (c.isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
+      if (this._disposed) return;
+
+      if (kioskScene && this._kioskSlots.length) {
+        const parts = extractGltfParts(kioskScene, this._kioskSlots[0].targetSize, true);
+        const transforms = this._kioskSlots.map((slot) => {
+          slot.proceduralVisual.visible = false;
+          slot.group.updateMatrixWorld(true);
+          return slot.group.matrixWorld.clone();
         });
-        slot.proceduralVisual.visible = false;
-        slot.group.add(clone);
+        this._spawnInstancedGltf(parts, transforms, { castShadow: true, receiveShadow: true });
+      }
+
+      if (dumpsterScene && this._dumpsterSlots.length) {
+        const parts = extractGltfParts(dumpsterScene, this._dumpsterSlots[0].targetSize, true);
+        const transforms = this._dumpsterSlots.map((slot) => {
+          slot.proceduralVisual.visible = false;
+          slot.group.updateMatrixWorld(true);
+          return slot.group.matrixWorld.clone();
+        });
+        this._spawnInstancedGltf(parts, transforms, { castShadow: true, receiveShadow: true });
+      }
+
+      if (hydrantScene && this._hydrantTransforms.length) {
+        const parts = extractGltfParts(hydrantScene, new THREE.Vector3(0.48, 0.85, 0.48), true);
+        for (const m of this._proceduralHydrantMeshes) m.visible = false;
+        this._spawnInstancedGltf(parts, this._hydrantTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      if (benchScene && this._benchTransforms.length) {
+        const parts = extractGltfParts(benchScene, new THREE.Vector3(2.2, 0.95, 0.72), true);
+        for (const g of this._proceduralBenchGroups) g.visible = false;
+        this._spawnInstancedGltf(parts, this._benchTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      if (hvacScene && this._hvacTransforms.length) {
+        const parts = extractGltfParts(hvacScene, new THREE.Vector3(2.0, 1.15, 1.65), true);
+        if (this._proceduralHvacMesh) this._proceduralHvacMesh.visible = false;
+        this._spawnInstancedGltf(parts, this._hvacTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      let hidOak = false;
+      if (broadleafScene && this._broadleafSlots.length) {
+        const parts = extractGltfParts(broadleafScene, new THREE.Vector3(7.2, 9.2, 7.2), true);
+        this._spawnInstancedGltf(parts, this._broadleafSlots, { castShadow: true, receiveShadow: true });
+        hidOak = true;
+      }
+      if (mangroveScene && this._mangroveSlots.length) {
+        const parts = extractGltfParts(mangroveScene, new THREE.Vector3(6.8, 8.2, 6.8), true);
+        this._spawnInstancedGltf(parts, this._mangroveSlots, { castShadow: true, receiveShadow: true });
+        hidOak = true;
+      }
+      if (hidOak) {
+        for (const g of this._proceduralOakGroups) g.visible = false;
+        if (this._proceduralOakCanopyMesh) this._proceduralOakCanopyMesh.visible = false;
+      }
+
+      if (fernScene && this._fernSlots.length) {
+        const parts = extractGltfParts(fernScene, new THREE.Vector3(1.5, 0.95, 1.5), true);
+        this._spawnInstancedGltf(parts, this._fernSlots, { castShadow: false, receiveShadow: true });
       }
     } catch {
-      // Optional runtime manifest absent or empty; detailed PBR procedural kiosks remain active
+      // Optional runtime manifest absent or empty; detailed PBR procedural assets remain active
     }
   }
 
@@ -2433,7 +3007,7 @@ export class CityBuilder {
   }
 
   getWaterDepthAt(x, z) {
-    if (z <= -130 || x < WORLD.waterlineX - 3.0) return 0;
+    if (z <= -130 || z > 280 || x < WORLD.waterlineX - 3.0) return 0;
     const shorelineX = WORLD.waterlineX - 3.0;
     const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
     const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
@@ -2482,11 +3056,36 @@ export class CityBuilder {
     }
 
     this.crosswalkPhase += dt;
-    const cycle = this.crosswalkPhase % 15;
-    this.crosswalkGreen = cycle < 10;
-    const sigCol = this.crosswalkGreen ? [0.2, 1.35, 0.9] : [1.45, 0.3, 0.36];
+    const cycle = this.crosswalkPhase % 16;
+    const phase = cycle < 9 ? 'green' : cycle < 11.5 ? 'amber' : 'red';
+    this.crosswalkGreen = phase === 'green';
+
     for (const s of this.trafficSignals) {
-      s.mat.color.setRGB(sigCol[0], sigCol[1], sigCol[2]);
+      s.redMat.color.setRGB(phase === 'red' ? 1.5 : 0.2, 0.05, 0.06);
+      s.amberMat.color.setRGB(phase === 'amber' ? 1.5 : 0.22, phase === 'amber' ? 1.05 : 0.14, 0.04);
+      s.greenMat.color.setRGB(0.1, phase === 'green' ? 1.45 : 0.2, phase === 'green' ? 0.85 : 0.12);
+    }
+
+    const isWalk = phase === 'green';
+    const secs = isWalk ? Math.ceil(9 - cycle) : Math.ceil(16 - cycle);
+    if (secs !== this._lastCountdownSecond && this.countdownDisplays.length) {
+      this._lastCountdownSecond = secs;
+      for (const cd of this.countdownDisplays) {
+        const { ctx, tex } = cd;
+        ctx.fillStyle = '#0c0f14';
+        ctx.fillRect(0, 0, 128, 128);
+        ctx.strokeStyle = '#2b3340';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(4, 4, 120, 120);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isWalk ? '#4ef5b8' : '#ff5c47';
+        ctx.font = '900 22px monospace';
+        ctx.fillText(isWalk ? 'WALK' : 'WAIT', 64, 34);
+        ctx.font = '900 54px monospace';
+        ctx.fillText(String(Math.max(0, secs)).padStart(2, '0'), 64, 84);
+        tex.needsUpdate = true;
+      }
     }
 
     if (foleyContext?.playerPos && !foleyContext?.inVehicle) {
@@ -2503,6 +3102,10 @@ export class CityBuilder {
       this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
+    for (const d of this._disposables) d.dispose?.();
+    this._disposables.length = 0;
+    for (const hd of this._hydratedDisposables) hd.dispose?.();
+    this._hydratedDisposables.length = 0;
     this.foley?.dispose();
     this.wildlife?.dispose();
     this.group.traverse((obj) => {

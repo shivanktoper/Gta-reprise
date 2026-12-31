@@ -8,7 +8,7 @@ const LANDMARK_TIPS = [
     x: 22.0,
     y: WORLD.curbHeight,
     z: 36,
-    line: 'Hungry? Vice Ocean Diner right on the East Boardwalk has a 20-dish live grill—best Mahi tacos and Cubanos on the strip.',
+    line: 'Hungry? Vice Ocean Diner right on the East Boardwalk has a 20-dish live grill—and a full register if you are feeling bold.',
   },
   {
     id: 'laundromat',
@@ -16,15 +16,15 @@ const LANDMARK_TIPS = [
     x: -74.0,
     y: 0.08,
     z: 34,
-    line: 'Got street grime on your jacket? Sunburst Laundromat in Midtown cleans you up for $25 and earns street respect.',
+    line: 'Got street grime on your jacket? Sunburst Laundromat in Midtown cleans you up for $25 and keeps a backroom safe.',
   },
   {
     id: 'ammunation',
-    label: 'Ammu-Nation Gun Store',
+    label: 'Ammu-Nation Shooting Range',
     x: -182.0,
     y: 0.16,
     z: 28.0,
-    line: 'Looking for serious hardware or Kevlar armor? Ammu-Nation sits on the south side of Downtown Plaza with an indoor range.',
+    line: 'Looking to sharpen your aim or win cash prizes? Ammu-Nation on Downtown Plaza runs a live 30-second shooting range.',
   },
   {
     id: 'bank',
@@ -32,7 +32,7 @@ const LANDMARK_TIPS = [
     x: -182.0,
     y: 0.16,
     z: -28.0,
-    line: 'Need fast cash? Head to the north edge of Downtown Plaza—the National Bank ATMs pay out right inside the marble lobby.',
+    line: 'Vice City National Bank sits on the north edge of Downtown Plaza—high security, huge vault payout if you dare crack it.',
   },
   {
     id: 'safehouse',
@@ -132,6 +132,50 @@ const FREELANCE_JOBS = [
   },
 ];
 
+const ROBBERY_SITES = [
+  {
+    id: 'national_bank_vault',
+    label: 'Vice City National Bank Vault',
+    x: -180.0,
+    y: 0.16,
+    z: -28.0,
+    duration: 10.0,
+    payout: 4500,
+    wantedStars: 4,
+    cooldown: 90,
+  },
+  {
+    id: 'ocean_diner_register',
+    label: 'Vice Ocean Diner Register',
+    x: 20.0,
+    y: WORLD.curbHeight,
+    z: 36.0,
+    duration: 6.5,
+    payout: 1250,
+    wantedStars: 2,
+    cooldown: 75,
+  },
+  {
+    id: 'sunburst_laundromat_safe',
+    label: 'Sunburst Laundromat Safe',
+    x: -72.0,
+    y: 0.08,
+    z: 34.0,
+    duration: 7.5,
+    payout: 1850,
+    wantedStars: 2,
+    cooldown: 80,
+  },
+];
+
+const SHOOTING_RANGE_BOOTH = {
+  id: 'ammunation_range',
+  label: 'Ammu-Nation Shooting Range',
+  x: -180.0,
+  y: 0.16,
+  z: 28.0,
+};
+
 const BEAT_OFFICER_ROUTES = [
   { id: 'cop_ocean', name: 'Ofc. Miller', x0: -13.5, z0: -28, x1: -13.5, z1: 48, y: WORLD.curbHeight },
   { id: 'cop_plaza', name: 'Ofc. Reyes', x0: -162, z0: -18, x1: -162, z1: 18, y: 0.16 },
@@ -150,12 +194,11 @@ const WORKER_SCHEDULES = [
 ];
 
 /**
- * Sidewalk & Living World Interaction System:
+ * Sidewalk, Economy & Living World Interaction System:
  * - [H] Ask Help · [T] Street Task within 2.8m of any pedestrian
+ * - [K] Playable Bank & Store Robberies + Ammu-Nation 3D Shooting Range Challenge
  * - Interactable VCPD Beat Officers patrolling routes ([E] Bribe $200, Report Crime +$150, Standoff +2★)
- * - Scheduled Living Workers (construction, dockworkers, paramedics, boardwalk street vendors)
- * - Playable [J] Freelance Jobs (Taxi Fare Run, Starlight Valet, Armored Bank Escort) earning $ Credits
- * - Unified wallet synced via window.__viceCredits & vice:credits-changed
+ * - Scheduled Living Workers & Playable [J] Freelance Jobs
  */
 export class NpcInteractionSystem {
   constructor(scene, crowdManager, { onCreditsChange = null } = {}) {
@@ -176,12 +219,26 @@ export class NpcInteractionSystem {
 
     this._nearestNpc = null;
     this._nearestCop = null;
+    this._nearestRobbery = null;
+    this._nearRange = false;
     this._playerPos = null;
     this._tipCursor = 0;
     this._taskCursor = 0;
 
     this._activeWaypoint = null;
     this._activeJob = null;
+    this._activeRobbery = null;
+    this._robberyCooldowns = new Map();
+
+    this._rangeSession = null;
+    this._rangeTargets = [];
+    this._rangeHighScore = 0;
+    try {
+      this._rangeHighScore = Number(localStorage.getItem('ocean_drive_range_best') || 0);
+    } catch {
+      this._rangeHighScore = 0;
+    }
+
     this._beaconRing = null;
     this._beaconBeam = null;
     this._bountyTargetMesh = null;
@@ -196,6 +253,7 @@ export class NpcInteractionSystem {
     this._audioCtx = null;
 
     this._buildBeaconVisuals();
+    this._buildActivityPads();
     this._spawnBeatOfficers();
     this._spawnScheduledWorkers();
     this._buildHUD();
@@ -205,7 +263,7 @@ export class NpcInteractionSystem {
       if (this._modalOverlay) {
         if (e.code === 'Escape') {
           e.preventDefault();
-          this._closeModal();
+          this.closeModal();
         }
         return;
       }
@@ -216,11 +274,22 @@ export class NpcInteractionSystem {
         this._handleStartTask();
       } else if (e.code === 'KeyJ') {
         this._openJobsModal();
+      } else if (e.code === 'KeyK') {
+        if (this._nearRange && !this._rangeSession) {
+          this._startShootingRange();
+        } else if (this._nearestRobbery && !this._activeRobbery) {
+          this._startRobbery(this._nearestRobbery);
+        }
       } else if (e.code === 'KeyE') {
         if (this._nearestCop && !(typeof window !== 'undefined' && window.__viceInteriorPromptActive)) {
           this._openOfficerModal(this._nearestCop);
         }
       }
+    };
+
+    this._onMouseDownRange = (e) => {
+      if (!this._rangeSession || e.button !== 0 || this._modalOverlay) return;
+      this._handleRangeShot();
     };
 
     this._onCreditsExternal = (ev) => {
@@ -231,8 +300,37 @@ export class NpcInteractionSystem {
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('mousedown', this._onMouseDownRange);
       window.addEventListener('vice:credits-changed', this._onCreditsExternal);
     }
+  }
+
+  get isModalOpen() {
+    return Boolean(this._modalOverlay);
+  }
+
+  closeModal() {
+    this._closeModal();
+  }
+
+  _buildActivityPads() {
+    for (const site of ROBBERY_SITES) {
+      const pad = new THREE.Mesh(
+        new THREE.RingGeometry(1.1, 1.45, 24),
+        new THREE.MeshBasicMaterial({ color: '#ff5268', side: THREE.DoubleSide, transparent: true, opacity: 0.55 })
+      );
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set(site.x, site.y + 0.06, site.z);
+      this.group.add(pad);
+    }
+
+    const rangePad = new THREE.Mesh(
+      new THREE.RingGeometry(1.15, 1.55, 24),
+      new THREE.MeshBasicMaterial({ color: '#ffd86b', side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+    );
+    rangePad.rotation.x = -Math.PI / 2;
+    rangePad.position.set(SHOOTING_RANGE_BOOTH.x, SHOOTING_RANGE_BOOTH.y + 0.06, SHOOTING_RANGE_BOOTH.z);
+    this.group.add(rangePad);
   }
 
   _buildCharacterActor({ shirt, pants, hat, skin = '#d49a74', prop = null, isCop = false }) {
@@ -450,7 +548,6 @@ export class NpcInteractionSystem {
     document.body.appendChild(dlg);
     this._dialogueEl = dlg;
 
-    // Docked cleanly below the top-right status stack with zero overlap
     const tracker = document.createElement('div');
     tracker.style.cssText = [
       'position:fixed',
@@ -500,7 +597,10 @@ export class NpcInteractionSystem {
 
     const card = document.createElement('div');
     card.style.cssText = [
-      'width:min(660px,92vw)',
+      'width:min(680px,92vw)',
+      'max-height:86vh',
+      'display:flex',
+      'flex-direction:column',
       'border-radius:16px',
       'background:linear-gradient(165deg,rgba(18,22,36,0.97),rgba(11,14,24,0.98))',
       `border:1px solid ${accent}`,
@@ -527,7 +627,7 @@ export class NpcInteractionSystem {
     header.append(titleWrap, closeBtn);
 
     const body = document.createElement('div');
-    body.style.cssText = 'padding:18px 20px;';
+    body.style.cssText = 'padding:18px 20px;overflow-y:auto;';
     renderBody(body);
 
     card.append(header, body);
@@ -539,6 +639,137 @@ export class NpcInteractionSystem {
     this._modalOverlay = overlay;
     if (typeof window !== 'undefined') window.__viceModalOpen = true;
     document.exitPointerLock?.();
+  }
+
+  _startRobbery(site) {
+    const cd = this._robberyCooldowns.get(site.id) || 0;
+    if (cd > 0) {
+      this._showDialogue(`${site.label} vault is locked down for ${Math.ceil(cd)}s.`, 'rgba(255,95,95,0.85)');
+      return;
+    }
+    this._activeRobbery = {
+      site,
+      elapsed: 0,
+      duration: site.duration,
+    };
+    window.dispatchEvent(new CustomEvent('vice:wanted-increase', { detail: { stars: site.wantedStars, reason: `Robbery: ${site.label}` } }));
+    this._showDialogue(`ROBBERY IN PROGRESS: Stay near ${site.label} (${site.duration}s)!`, 'rgba(255,75,75,0.9)');
+    this._playChime(false);
+  }
+
+  _startShootingRange() {
+    this._clearRangeTargets();
+    const origin = this._playerPos
+      ? new THREE.Vector3(this._playerPos.x, this._playerPos.y, this._playerPos.z)
+      : new THREE.Vector3(SHOOTING_RANGE_BOOTH.x, SHOOTING_RANGE_BOOTH.y, SHOOTING_RANGE_BOOTH.z);
+
+    const targetGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.08, 20);
+    targetGeo.rotateX(Math.PI / 2);
+    const bullGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.1, 16);
+    bullGeo.rotateX(Math.PI / 2);
+
+    for (let i = 0; i < 5; i++) {
+      const grp = new THREE.Group();
+      const baseAngle = -0.7 + i * 0.35;
+      const dist = 7 + (i % 2) * 3.5;
+      grp.position.set(
+        origin.x + Math.sin(baseAngle) * dist,
+        origin.y + 1.35 + (i % 3) * 0.3,
+        origin.z - Math.cos(baseAngle) * dist
+      );
+      const board = new THREE.Mesh(targetGeo, new THREE.MeshStandardMaterial({ color: '#eef0f4', roughness: 0.4 }));
+      const bull = new THREE.Mesh(bullGeo, new THREE.MeshBasicMaterial({ color: '#ff3b4e' }));
+      grp.add(board, bull);
+      this.group.add(grp);
+      this._rangeTargets.push({
+        grp,
+        baseX: grp.position.x,
+        baseY: grp.position.y,
+        phase: i * 1.15,
+        speed: 1.3 + i * 0.25,
+        downTimer: 0,
+      });
+    }
+
+    this._rangeSession = {
+      timeLeft: 30,
+      hits: 0,
+      shots: 0,
+      score: 0,
+      origin,
+    };
+    this._showDialogue('AMMU-NATION RANGE LIVE (30s)! Click targets to score! Bronze 600 · Silver 1200 · Gold 1800', 'rgba(255,216,107,0.9)');
+    this._playChime(false);
+  }
+
+  _clearRangeTargets() {
+    for (const t of this._rangeTargets) {
+      this.group.remove(t.grp);
+      t.grp.traverse((o) => {
+        o.geometry?.dispose?.();
+        o.material?.dispose?.();
+      });
+    }
+    this._rangeTargets.length = 0;
+  }
+
+  _handleRangeShot() {
+    if (!this._rangeSession) return;
+    this._rangeSession.shots += 1;
+    let hitTarget = null;
+    for (const t of this._rangeTargets) {
+      if (t.downTimer > 0) continue;
+      hitTarget = t;
+      break;
+    }
+    if (hitTarget) {
+      const bullseye = Math.random() > 0.45;
+      const pts = bullseye ? 150 : 100;
+      this._rangeSession.hits += 1;
+      this._rangeSession.score += pts;
+      hitTarget.downTimer = 0.75;
+      hitTarget.grp.visible = false;
+      this._playChime(bullseye);
+    }
+  }
+
+  _finishShootingRange() {
+    const s = this._rangeSession;
+    this._rangeSession = null;
+    this._clearRangeTargets();
+    if (!s) return;
+
+    const acc = s.shots > 0 ? Math.round((s.hits / s.shots) * 100) : 0;
+    let medal = 'NONE';
+    let prize = 0;
+    if (s.score >= 1800) {
+      medal = 'GOLD';
+      prize = 1200;
+    } else if (s.score >= 1200) {
+      medal = 'SILVER';
+      prize = 650;
+    } else if (s.score >= 600) {
+      medal = 'BRONZE';
+      prize = 300;
+    }
+
+    if (s.score > this._rangeHighScore) {
+      this._rangeHighScore = s.score;
+      try {
+        localStorage.setItem('ocean_drive_range_best', String(s.score));
+      } catch {
+        // Safe fallback
+      }
+    }
+
+    if (prize > 0) {
+      this._awardCredits(prize, `Shooting Range ${medal}`);
+      this._playChime(true);
+    }
+    this._showDialogue(
+      `RANGE COMPLETE · Score ${s.score} (Best ${this._rangeHighScore}) · ${acc}% Acc · ${medal} MEDAL (+$${prize})`,
+      prize > 0 ? 'rgba(116,255,186,0.9)' : 'rgba(255,216,107,0.85)'
+    );
   }
 
   _openOfficerModal(cop) {
@@ -629,32 +860,27 @@ export class NpcInteractionSystem {
 
   _openJobsModal() {
     this._openModal(
-      'VICE CITY FREELANCE JOBS [J]',
-      'Accept Playable Jobs Across the City to Earn $ Credits',
+      'VICE CITY FREELANCE, ROBBERIES & RANGE [J]',
+      'Accept Freelance Jobs, Mark Bank/Store Robberies, or Visit Ammu-Nation Range',
       '#ffd86b',
       (body) => {
         const list = document.createElement('div');
-        list.style.cssText = 'display:grid;gap:12px;';
+        list.style.cssText = 'display:grid;gap:10px;';
 
         for (const job of FREELANCE_JOBS) {
           const card = document.createElement('div');
-          card.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px;border-radius:11px;background:rgba(255,255,255,0.04);border:1px solid ${job.accent};`;
+          card.style.cssText = `display:flex;justify-content:space-between;align-items:center;gap:14px;padding:12px 14px;border-radius:11px;background:rgba(255,255,255,0.04);border:1px solid ${job.accent};`;
 
           const info = document.createElement('div');
-          const strong = document.createElement('strong');
-          strong.style.cssText = `font-size:15px;color:${job.accent};`;
-          strong.textContent = job.title;
-          const descDiv = document.createElement('div');
-          descDiv.style.cssText = 'font-size:12px;color:rgba(235,240,255,0.8);margin-top:4px;';
-          descDiv.textContent = job.desc;
-          const payDiv = document.createElement('div');
-          payDiv.style.cssText = 'font-size:11px;color:#74ffba;font-weight:700;margin-top:4px;';
-          payDiv.textContent = `Payout: +$${job.reward} Credits`;
-          info.append(strong, descDiv, payDiv);
+          info.innerHTML = `
+            <strong style="font-size:14px;color:${job.accent};">${job.title}</strong>
+            <div style="font-size:11.5px;color:rgba(235,240,255,0.8);margin-top:3px;">${job.desc}</div>
+            <div style="font-size:10.5px;color:#74ffba;font-weight:700;margin-top:3px;">Payout: +$${job.reward} Credits</div>
+          `;
 
           const btn = document.createElement('button');
           btn.textContent = 'START JOB';
-          btn.style.cssText = `cursor:pointer;white-space:nowrap;padding:10px 15px;border-radius:8px;border:1px solid ${job.accent};background:rgba(255,255,255,0.1);color:#fff;font:700 12px/1 system-ui,sans-serif;`;
+          btn.style.cssText = `cursor:pointer;white-space:nowrap;padding:9px 14px;border-radius:8px;border:1px solid ${job.accent};background:rgba(255,255,255,0.1);color:#fff;font:700 11px/1 system-ui,sans-serif;`;
           btn.onclick = () => {
             this._startJob(job);
             this._closeModal();
@@ -662,6 +888,53 @@ export class NpcInteractionSystem {
           card.append(info, btn);
           list.appendChild(card);
         }
+
+        const secHdr = document.createElement('div');
+        secHdr.style.cssText = 'font-size:11px;font-weight:700;letter-spacing:0.12em;color:#ff5268;margin-top:6px;';
+        secHdr.textContent = 'HEISTS & SHOOTING RANGE WAYPOINTS (STAND ON PAD & PRESS [K])';
+        list.appendChild(secHdr);
+
+        for (const site of ROBBERY_SITES) {
+          const card = document.createElement('div');
+          card.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-radius:10px;background:rgba(255,82,104,0.08);border:1px solid rgba(255,82,104,0.45);';
+          card.innerHTML = `
+            <div>
+              <strong style="font-size:13px;color:#ff7588;">Rob: ${site.label}</strong>
+              <div style="font-size:11px;color:rgba(235,240,255,0.75);">Loot: +$${site.payout} · +${site.wantedStars}★ Heat · ${site.duration}s Drill</div>
+            </div>
+            <button type="button" style="cursor:pointer;padding:7px 12px;border-radius:7px;border:1px solid #ff5268;background:rgba(255,82,104,0.2);color:#fff;font:700 10.5px/1 system-ui,sans-serif;">SET GPS</button>
+          `;
+          card.querySelector('button').onclick = () => {
+            this._setWaypoint({ label: `Rob: ${site.label}`, x: site.x, y: site.y, z: site.z, isTask: false, kind: 'help' });
+            this._showDialogue(`GPS locked on ${site.label}. Stand on the red pad and press [K] to rob!`, 'rgba(255,82,104,0.85)');
+            this._closeModal();
+          };
+          list.appendChild(card);
+        }
+
+        const rangeCard = document.createElement('div');
+        rangeCard.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-radius:10px;background:rgba(255,216,107,0.08);border:1px solid rgba(255,216,107,0.45);';
+        rangeCard.innerHTML = `
+          <div>
+            <strong style="font-size:13px;color:#ffd86b;">${SHOOTING_RANGE_BOOTH.label}</strong>
+            <div style="font-size:11px;color:rgba(235,240,255,0.75);">30s Timed 3D Targets · High Score: ${this._rangeHighScore} · Up to +$1,200</div>
+          </div>
+          <button type="button" style="cursor:pointer;padding:7px 12px;border-radius:7px;border:1px solid #ffd86b;background:rgba(255,216,107,0.2);color:#fff;font:700 10.5px/1 system-ui,sans-serif;">SET GPS</button>
+        `;
+        rangeCard.querySelector('button').onclick = () => {
+          this._setWaypoint({
+            label: SHOOTING_RANGE_BOOTH.label,
+            x: SHOOTING_RANGE_BOOTH.x,
+            y: SHOOTING_RANGE_BOOTH.y,
+            z: SHOOTING_RANGE_BOOTH.z,
+            isTask: false,
+            kind: 'help',
+          });
+          this._showDialogue('GPS locked on Ammu-Nation Range. Stand on the gold pad and press [K]!', 'rgba(255,216,107,0.85)');
+          this._closeModal();
+        };
+        list.appendChild(rangeCard);
+
         body.appendChild(list);
       }
     );
@@ -730,7 +1003,9 @@ export class NpcInteractionSystem {
       this._beaconRing.visible = false;
       this._beaconBeam.visible = false;
       this._bountyTargetMesh.visible = false;
-      if (this._trackerEl) this._trackerEl.style.opacity = '0';
+      if (this._trackerEl && !this._activeRobbery && !this._rangeSession) {
+        this._trackerEl.style.opacity = '0';
+      }
       return;
     }
 
@@ -878,6 +1153,82 @@ export class NpcInteractionSystem {
     const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
     this._playerPos = playerPos;
 
+    // Tick robbery cooldowns
+    for (const [k, v] of this._robberyCooldowns.entries()) {
+      if (v - safeDt <= 0) this._robberyCooldowns.delete(k);
+      else this._robberyCooldowns.set(k, v - safeDt);
+    }
+
+    // Active Robbery Loop
+    if (this._activeRobbery && playerPos) {
+      const { site } = this._activeRobbery;
+      const dist = Math.hypot(playerPos.x - site.x, playerPos.z - site.z);
+      if (dist > 11.5) {
+        this._showDialogue(`ROBBERY ABORTED — Left ${site.label} perimeter too early.`, 'rgba(255,95,95,0.85)');
+        this._activeRobbery = null;
+        if (this._trackerEl && !this._activeWaypoint) this._trackerEl.style.opacity = '0';
+      } else {
+        this._activeRobbery.elapsed += safeDt;
+        const pct = Math.min(100, Math.round((this._activeRobbery.elapsed / site.duration) * 100));
+        if (this._trackerEl) {
+          this._trackerEl.style.borderColor = 'rgba(255,82,104,0.85)';
+          this._trackerEl.style.opacity = '1';
+          this._trackerEl.textContent = `ROBBERY · ${site.label} (${pct}%) · +$${site.payout}`;
+        }
+        if (this._activeRobbery.elapsed >= site.duration) {
+          this._awardCredits(site.payout, `Robbery: ${site.label}`);
+          this._robberyCooldowns.set(site.id, site.cooldown);
+          window.dispatchEvent(new CustomEvent('vice:robbery-completed', { detail: { label: site.label, payout: site.payout } }));
+          this._showDialogue(`ROBBERY COMPLETE! Looted +$${site.payout.toLocaleString('en-US')} from ${site.label}!`, 'rgba(116,255,186,0.9)');
+          this._playChime(true);
+          this._activeRobbery = null;
+          if (this._trackerEl && !this._activeWaypoint) this._trackerEl.style.opacity = '0';
+        }
+      }
+    }
+
+    // Active Shooting Range Session
+    if (this._rangeSession) {
+      this._rangeSession.timeLeft -= safeDt;
+      for (const t of this._rangeTargets) {
+        if (t.downTimer > 0) {
+          t.downTimer -= safeDt;
+          if (t.downTimer <= 0) t.grp.visible = true;
+        }
+        t.phase += safeDt * t.speed;
+        t.grp.position.x = t.baseX + Math.sin(t.phase) * 1.4;
+        t.grp.position.y = t.baseY + Math.cos(t.phase * 0.8) * 0.25;
+      }
+      if (this._trackerEl) {
+        this._trackerEl.style.borderColor = 'rgba(255,216,107,0.85)';
+        this._trackerEl.style.opacity = '1';
+        this._trackerEl.textContent = `RANGE · ${Math.ceil(Math.max(0, this._rangeSession.timeLeft))}s · SCORE ${this._rangeSession.score}`;
+      }
+      if (this._rangeSession.timeLeft <= 0) {
+        this._finishShootingRange();
+        if (this._trackerEl && !this._activeWaypoint) this._trackerEl.style.opacity = '0';
+      }
+    }
+
+    // Detect near robbery / shooting range pads
+    let nearRobbery = null;
+    let nearRange = false;
+    if (playerPos && !inVehicle) {
+      for (const site of ROBBERY_SITES) {
+        const d = Math.hypot(playerPos.x - site.x, playerPos.z - site.z);
+        if (d < 4.2 && Math.abs(playerPos.y - site.y) < 3.0) {
+          nearRobbery = site;
+          break;
+        }
+      }
+      const rd = Math.hypot(playerPos.x - SHOOTING_RANGE_BOOTH.x, playerPos.z - SHOOTING_RANGE_BOOTH.z);
+      if (rd < 4.2 && Math.abs(playerPos.y - SHOOTING_RANGE_BOOTH.y) < 3.0) {
+        nearRange = true;
+      }
+    }
+    this._nearestRobbery = nearRobbery;
+    this._nearRange = nearRange;
+
     // 1. Animate VCPD Beat Officers patrolling routes
     let nearestCop = null;
     let bestCopDist = 3.0;
@@ -961,7 +1312,7 @@ export class NpcInteractionSystem {
     }
 
     // 4. Active GPS / Job / Task Waypoint Progression
-    if (this._activeWaypoint && playerPos) {
+    if (this._activeWaypoint && playerPos && !this._activeRobbery && !this._rangeSession) {
       const wp = this._activeWaypoint;
       const dx = wp.x - playerPos.x;
       const dz = wp.z - playerPos.z;
@@ -1017,8 +1368,13 @@ export class NpcInteractionSystem {
     }
   }
 
-  // Unified prompt consumed cleanly by the single top-right prompt pill in main.js
   getPrompt() {
+    if (this._nearRange && !this._rangeSession) {
+      return { key: 'K', text: `SHOOTING RANGE (BEST ${this._rangeHighScore}) · [J] JOBS` };
+    }
+    if (this._nearestRobbery && !this._activeRobbery) {
+      return { key: 'K', text: `ROB ${this._nearestRobbery.label.toUpperCase()} (+$${this._nearestRobbery.payout})` };
+    }
     if (this._nearestCop) {
       return { key: 'E', text: `${this._nearestCop.name.toUpperCase()} · [J] JOBS` };
     }
@@ -1031,13 +1387,14 @@ export class NpcInteractionSystem {
   dispose() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('mousedown', this._onMouseDownRange);
       window.removeEventListener('vice:credits-changed', this._onCreditsExternal);
     }
+    this._clearRangeTargets();
     this._closeModal();
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
-    }
-    this._dialogueEl?.remove();
+    }    this._dialogueEl?.remove();
     this._trackerEl?.remove();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();

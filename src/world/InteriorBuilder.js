@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
@@ -7,6 +6,8 @@ import {
   cloneCharacterRig,
   CharacterAnimator,
   getRocketboxRoleRig,
+  getCachedMaleDonorRig,
+  getCachedFemaleDonorRig,
   getCachedCrowdDonorRig,
   preloadRocketboxCast,
   isMannequinRig,
@@ -60,10 +61,11 @@ const GLOBAL_BANK_COOLDOWNS = {
 
 /**
  * Builds all 6 richly furnished, walk-in ground-floor interiors cleanly once via buildAll():
- * - Zero blocky staff/customer NPCs: all staff, guards, clerks & customers use Rocketbox .glb characters
- * - No duplicate [E] keydown listener (main.js handles [E] cleanly once per press via handleInteract())
- * - Supports onHeal, onWeaponPurchase, onWantedIncrease, onWantedCooldown, onOutfitCleaned, & playerController
- * - Includes missing right shooting-lane divider (centerX + 7.8) in Ammu-Nation
+ * - Zero blocky staff/customer NPCs: all staff, guards, clerks, DJ, bartender & dancers use Rocketbox .glb characters
+ * - Proper unlockWeapon(item.slot ?? item.id) & delta onHeal({ hp, armor, stamina }) / gradual onWantedCooldown / onOutfitCleaned
+ * - Ammu-Nation right lane divider (centerX + 7.8) + live shootable range target scoring
+ * - Club Vice populated with DJ, bartender & dancers
+ * - Resets GLOBAL_BANK_COOLDOWNS cleanly on reset/dispose
  */
 export class InteriorBuilder {
   constructor(
@@ -125,6 +127,9 @@ export class InteriorBuilder {
     this._staffNpcs = [];
     this._washerDrums = [];
     this._rangeTargets = [];
+    this._rangeScore = 0;
+    this._rangeBounds = null;
+    this._rangeRaycaster = new THREE.Raycaster();
     this._danceTiles = [];
     this._clubSpots = [];
     this._vaultRing = null;
@@ -165,7 +170,6 @@ export class InteriorBuilder {
     this._tvGain = null;
     this._tvOsc = null;
 
-    // Only listen for Escape when modal is open; main.js dispatches [E] via handleInteract()
     this._onKeyDown = (e) => {
       this._ensureAudioUnlocked();
       if (this._modalOpen && e.code === 'Escape') {
@@ -174,13 +178,24 @@ export class InteriorBuilder {
       }
     };
 
+    this._onRangeMouseDown = (e) => {
+      if (e.button !== 0 || this._modalOpen || this._isDisposed) return;
+      this._checkShootingRangeHit();
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('mousedown', this._onRangeMouseDown);
       window.__interiorBuilder = this;
       this._createPromptHUD();
     }
 
     this.stuccoTex = createStuccoTextures(this.maxAnisotropy);
+  }
+
+  resetCooldowns() {
+    GLOBAL_BANK_COOLDOWNS.atmLastUsedAt = -999999;
+    GLOBAL_BANK_COOLDOWNS.heistLastAt = -999999;
   }
 
   _trackTexture(tex) {
@@ -602,7 +617,10 @@ export class InteriorBuilder {
   _resolveInteriorRig(preferredRole) {
     const role = getRocketboxRoleRig(preferredRole);
     if (role && role.hasSkeleton && !isMannequinRig(role)) return role;
-    const donor = getCachedCrowdDonorRig();
+    const isFemale = /female|formal/i.test(String(preferredRole || ''));
+    const donor = isFemale
+      ? (getCachedFemaleDonorRig() || getCachedCrowdDonorRig())
+      : (getCachedMaleDonorRig() || getCachedCrowdDonorRig());
     if (donor && donor.hasSkeleton && !isMannequinRig(donor)) return donor;
     return null;
   }
@@ -649,12 +667,24 @@ export class InteriorBuilder {
         );
         basket.position.set(0, 1.0, 0.32);
         clone.pivot.add(basket);
+      } else if (entry.propType === 'headphones' && clone.boneMap?.head) {
+        const hp = new THREE.Mesh(
+          new THREE.TorusGeometry(0.11 * scaleInv, 0.018 * scaleInv, 8, 16, Math.PI),
+          new THREE.MeshStandardMaterial({ color: '#3cf2ff', emissive: new THREE.Color('#3cf2ff'), emissiveIntensity: 0.4 })
+        );
+        hp.position.set(0, 0.1 * scaleInv, 0);
+        clone.boneMap.head.add(hp);
       }
     }
 
     entry.anchor.add(clone.pivot);
     const animator = new CharacterAnimator(clone.pivot, clone.clips);
-    const startClip = entry.role === 'laundry_walk' || entry.role === 'guard_patrol' ? 'walk' : 'idle';
+    const startClip =
+      entry.role === 'laundry_walk' || entry.role === 'guard_patrol'
+        ? 'walk'
+        : entry.role === 'dancer' || entry.role === 'dj'
+          ? 'dance'
+          : 'idle';
     animator.play(startClip, { fadeDuration: 0, timeScale: 1 });
     animator.randomizePhase();
 
@@ -664,8 +694,7 @@ export class InteriorBuilder {
   }
 
   /**
-   * Spawns a real Rocketbox .glb staff/customer actor into an anchor group (zero blocky box NPCs).
-   * If the Rocketbox cast is still loading asynchronously, attaches immediately once resolved.
+   * Spawns a real Rocketbox .glb staff/customer/dancer actor into an anchor group.
    */
   _createRocketboxStaff({
     role,
@@ -1121,26 +1150,26 @@ export class InteriorBuilder {
 
   _completeDinerOrder(dish) {
     this._playEffectTone([587.33, 880, 1174.66], 0.2);
-    const stats = typeof window !== 'undefined' ? (window.__viceStats || { hp: 100, armor: 0, stamina: 100 }) : {};
-    stats.hp = Math.min(100, (stats.hp ?? 80) + dish.hp);
-    stats.armor = Math.min(100, (stats.armor ?? 0) + dish.armor);
-    stats.stamina = Math.min(150, (stats.stamina ?? 100) + dish.stamina);
-
-    if (typeof window !== 'undefined') {
-      window.__viceStats = stats;
-    }
-    this._emitEvent('vice:meal-consumed', { dish, stats });
 
     if (typeof this._lastContext?.onHeal === 'function') {
-      this._lastContext.onHeal(dish.hp, dish.armor, dish.stamina);
+      this._lastContext.onHeal(dish.hp, dish.armor, dish.stamina, false);
     } else if (typeof window !== 'undefined' && window.__combatSystem?.eatDish) {
-      window.__combatSystem.eatDish({ health: dish.hp, energy: dish.stamina, stamina: dish.stamina });
-      if (dish.armor > 0) {
-        window.__combatSystem.armor = Math.min(window.__combatSystem.maxArmor, window.__combatSystem.armor + dish.armor);
-        window.__combatSystem._emitSurvival?.();
-        window.__combatSystem._refreshHUD?.();
-      }
+      window.__combatSystem.eatDish({
+        health: dish.hp,
+        armor: dish.armor,
+        energy: dish.stamina,
+        stamina: dish.stamina,
+      });
+    } else if (typeof window !== 'undefined') {
+      const stats = window.__viceStats || { hp: 100, armor: 0, stamina: 100 };
+      stats.hp = Math.min(100, (stats.hp ?? 80) + dish.hp);
+      stats.health = stats.hp;
+      stats.armor = Math.min(100, (stats.armor ?? 0) + dish.armor);
+      stats.stamina = Math.min(100, (stats.stamina ?? 100) + dish.stamina);
+      window.__viceStats = stats;
     }
+
+    this._emitEvent('vice:meal-consumed', { dish });
 
     const pc = this._lastContext?.playerController || (typeof window !== 'undefined' ? window.__playerController : null);
     if (typeof pc?.applySpeedBoost === 'function' && dish.stamina >= 25) {
@@ -1339,10 +1368,15 @@ export class InteriorBuilder {
           window.__viceGrimeLevel = 0;
           window.__viceRespect = respect;
         }
-        this._emitEvent('vice:outfit-cleaned', { grime: 0, respect });
+        const pc = this._lastContext?.playerController || (typeof window !== 'undefined' ? window.__playerController : null);
+        const activeChar = pc?.getActive?.();
+        if (activeChar) {
+          activeChar.wetness = 0;
+        }
+        this._emitEvent('vice:outfit-cleaned', { grime: 0, respect, delta: 15 });
         this._emitEvent('vice:respect-changed', { delta: 15, total: respect });
         if (typeof this._lastContext?.onOutfitCleaned === 'function') {
-          this._lastContext.onOutfitCleaned(respect);
+          this._lastContext.onOutfitCleaned(respect, 15);
         }
         this._playEffectTone([440, 554.37, 659.25], 0.22);
         this._showToast(`OUTFIT FRESHLY WASHED (-$25) · GRIME CLEARED · RESPECT +15 (${respect})`, 'rgba(116,255,186,0.9)');
@@ -1366,6 +1400,13 @@ export class InteriorBuilder {
     const ceilY = 4.6;
     const wallH = ceilY - floorY;
     const doorWidth = 4.0;
+
+    this._rangeBounds = {
+      minX: centerX - w * 0.5,
+      maxX: centerX + w * 0.5,
+      minZ: frontZ + 8.5,
+      maxZ: cz + d * 0.5,
+    };
 
     const ammuGroup = new THREE.Group();
     ammuGroup.name = 'AmmuNationInterior';
@@ -1477,15 +1518,13 @@ export class InteriorBuilder {
     const benchZ = partZ + 2.2;
     this._registerWallBox(centerX, floorY + 0.48, benchZ, 15.0, 0.96, 1.0, woodMat, ammuGroup, { castShadow: false });
     const laneXs = [centerX - 5.2, centerX, centerX + 5.2];
-    for (const lx of laneXs) {
+    for (const [laneIdx, lx] of laneXs.entries()) {
       const divider = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 2.6), wallMat);
       divider.position.set(lx - 2.6, floorY + 1.1, benchZ + 1.0);
       ammuGroup.add(divider);
 
-      const target = new THREE.Mesh(
-        new THREE.BoxGeometry(0.85, 1.35, 0.06),
-        new THREE.MeshStandardMaterial({ color: '#f2e8d5', roughness: 0.8 })
-      );
+      const targetMat = new THREE.MeshStandardMaterial({ color: '#f2e8d5', roughness: 0.8 });
+      const target = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.35, 0.06), targetMat);
       const bullseye = new THREE.Mesh(
         new THREE.CircleGeometry(0.22, 14),
         new THREE.MeshBasicMaterial({ color: '#ff3838' })
@@ -1495,11 +1534,20 @@ export class InteriorBuilder {
       target.add(bullseye);
 
       target.position.set(lx, floorY + 1.65, cz + d * 0.5 - 1.8);
+      target.userData.isRangeTarget = true;
+      target.userData.laneIdx = laneIdx;
       ammuGroup.add(target);
-      this._rangeTargets.push({ mesh: target, baseZ: target.position.z, phase: lx * 0.35 });
+      this._rangeTargets.push({
+        mesh: target,
+        mat: targetMat,
+        bullseye,
+        baseZ: target.position.z,
+        phase: lx * 0.35,
+        hitFlash: 0,
+      });
     }
 
-    // Missing right lane divider completing the 3rd shooting lane
+    // Complete 3rd shooting lane right-side divider (centerX + 7.8)
     const rightLaneDivider = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 2.6), wallMat);
     rightLaneDivider.position.set(centerX + 7.8, floorY + 1.1, benchZ + 1.0);
     ammuGroup.add(rightLaneDivider);
@@ -1519,6 +1567,51 @@ export class InteriorBuilder {
       prompt: '[E] Ammu-Nation Counter · Open Weapons & Gear Shop',
       onUse: () => this._openAmmuNationModal(),
     });
+  }
+
+  _checkShootingRangeHit() {
+    if (!this._rangeBounds || this._rangeTargets.length === 0) return;
+    const playerPos = this._lastContext?.playerPos;
+    if (!playerPos) return;
+    if (
+      playerPos.x < this._rangeBounds.minX ||
+      playerPos.x > this._rangeBounds.maxX ||
+      playerPos.z < this._rangeBounds.minZ ||
+      playerPos.z > this._rangeBounds.maxZ
+    ) {
+      return;
+    }
+
+    const cs = typeof window !== 'undefined' ? window.__combatSystem : null;
+    if (!cs || cs.currentSlot <= 1 || !cs.camera || cs.reloading || cs.fireCooldown > 0.05) return;
+    const st = cs.ammo?.[cs.currentSlot];
+    if (st && st.mag <= 0) return;
+
+    this._rangeRaycaster.setFromCamera(new THREE.Vector2(0, 0), cs.camera);
+    this._rangeRaycaster.near = 0.5;
+    this._rangeRaycaster.far = 35;
+
+    const targetMeshes = this._rangeTargets.map((t) => t.mesh);
+    const hits = this._rangeRaycaster.intersectObjects(targetMeshes, true);
+    if (hits.length > 0) {
+      const hitObj = hits[0].object;
+      const rt = this._rangeTargets.find((t) => t.mesh === hitObj || t.bullseye === hitObj);
+      if (rt) {
+        const isBullseye = hitObj === rt.bullseye || hits[0].point.distanceTo(rt.mesh.position.clone().add(new THREE.Vector3(0, 0.1, 0))) < 0.25;
+        const pts = isBullseye ? 25 : 10;
+        const bonus = isBullseye ? 25 : 10;
+        this._rangeScore += pts;
+        rt.hitFlash = 0.35;
+        rt.mat.emissive.set(isBullseye ? '#ffd86b' : '#ff5252');
+        rt.mat.emissiveIntensity = 0.95;
+        this._adjustCredits(bonus, 'Shooting Range Target Hit');
+        this._playEffectTone(isBullseye ? [784, 1046.5] : [587.33], 0.14);
+        this._showToast(
+          `${isBullseye ? 'BULLSEYE!' : 'TARGET HIT!'} +${pts} PTS · +$${bonus} · RANGE SCORE: ${this._rangeScore}`,
+          isBullseye ? 'rgba(255,216,107,0.92)' : 'rgba(60,242,255,0.85)'
+        );
+      }
+    }
   }
 
   _openAmmuNationModal() {
@@ -1593,21 +1686,13 @@ export class InteriorBuilder {
             }
             this._emitEvent('vice:weapon-purchased', { item, ownedWeapons: [...owned], cost });
 
+            const unlockArg = item.slot ?? item.id;
             if (typeof this._lastContext?.onWeaponPurchase === 'function') {
-              this._lastContext.onWeaponPurchase(item);
-            } else if (typeof window !== 'undefined' && window.__combatSystem) {
+              this._lastContext.onWeaponPurchase(unlockArg, 0, item);
+            }
+            if (typeof window !== 'undefined' && window.__combatSystem) {
               const cs = window.__combatSystem;
-              if (item.type === 'weapon' && item.slot) {
-                cs.unlockWeapon(item.slot, item.ammo ?? 60);
-              } else if (item.type === 'armor') {
-                cs.armor = cs.maxArmor;
-                cs._emitSurvival?.();
-                cs._refreshHUD?.();
-              } else if (item.type === 'ammo') {
-                for (const s of [2, 3, 4, 5]) {
-                  if (cs.unlocked[s]) cs.unlockWeapon(s, 999);
-                }
-              }
+              cs.unlockWeapon(unlockArg, item.ammo ?? 60);
             }
 
             this._playEffectTone([330, 440, 660], 0.16);
@@ -1633,6 +1718,7 @@ export class InteriorBuilder {
   buildNationalBank() {
     if (this._built.bank || this._isDisposed) return;
     this._built.bank = true;
+    this.resetCooldowns();
 
     const frontZ = -30.35;
     const w = 22;
@@ -2069,12 +2155,12 @@ export class InteriorBuilder {
           this._emitEvent('vice:game-saved', { location: 'Starlight Safehouse Mansion' });
         }
         if (typeof this._lastContext?.onWantedCooldown === 'function') {
-          this._lastContext.onWantedCooldown(5);
+          this._lastContext.onWantedCooldown(5, true);
         } else if (typeof window !== 'undefined' && window.__policeSystem) {
           window.__policeSystem.setWantedLevel(0);
         }
         if (typeof this._lastContext?.onHeal === 'function') {
-          this._lastContext.onHeal(100, 0, 100);
+          this._lastContext.onHeal(100, 0, 100, true);
         } else if (typeof window !== 'undefined' && window.__combatSystem) {
           window.__combatSystem.eatDish({ health: 100, energy: 100, stamina: 100 });
         }
@@ -2179,6 +2265,7 @@ export class InteriorBuilder {
 
   /**
    * 6. Club Vice nightlife interior (x=24.35..42.35 west of seawall 43.32, z=-40)
+   * Populated with Rocketbox DJ, Bartender & Dance-Floor Dancers.
    */
   buildClubVice() {
     if (this._built.club || this._isDisposed) return;
@@ -2268,6 +2355,67 @@ export class InteriorBuilder {
     const barX = centerX + 5.0;
     const barZ = cz - 3.6;
     this._registerWallBox(barX, floorY + 0.55, barZ, 1.35, 1.1, 8.2, barMat, shellGroup, { castShadow: false });
+
+    // DJ Booth & Turntables on the south-east stage
+    const djX = centerX + 5.2;
+    const djZ = cz + 5.2;
+    this._registerWallBox(djX, floorY + 0.55, djZ, 1.4, 1.1, 3.8, barMat, shellGroup, { castShadow: false });
+    const deckMat = new THREE.MeshStandardMaterial({ color: '#11141c', roughness: 0.2, metalness: 0.7 });
+    const platterMat = new THREE.MeshBasicMaterial({ color: '#3cf2ff' });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.12, 2.2), deckMat);
+    deck.position.set(djX - 0.1, floorY + 1.16, djZ);
+    shellGroup.add(deck);
+    for (const pz of [-0.62, 0.62]) {
+      const platter = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.04, 14), platterMat);
+      platter.position.set(djX - 0.1, floorY + 1.23, djZ + pz);
+      shellGroup.add(platter);
+    }
+
+    // Club Vice DJ, Bartender & Dance-Floor Dancers (all Rocketbox GLB rigs)
+    this._createRocketboxStaff({
+      role: 'dj',
+      preferredRole: 'companion_male',
+      shirtColor: '#24e6ff',
+      pantsColor: '#141720',
+      propType: 'headphones',
+      x: djX + 1.1,
+      y: floorY,
+      z: djZ,
+      rotY: -Math.PI / 2,
+      phase: 0.2,
+    }, shellGroup);
+
+    this._createRocketboxStaff({
+      role: 'bartender',
+      preferredRole: 'formal_female',
+      shirtColor: '#ff4eb8',
+      pantsColor: '#191c26',
+      x: barX + 1.1,
+      y: floorY,
+      z: barZ,
+      rotY: -Math.PI / 2,
+      phase: 1.1,
+    }, shellGroup);
+
+    const dancerSpecs = [
+      { preferredRole: 'formal_female', x: centerX - 2.4, z: cz - 2.2, rotY: 0.6, shirt: '#ff5e96' },
+      { preferredRole: 'companion_female', x: centerX + 0.4, z: cz - 1.4, rotY: -1.2, shirt: '#3cf2ff' },
+      { preferredRole: 'companion_male', x: centerX - 2.2, z: cz + 2.4, rotY: 2.1, shirt: '#ffd86b' },
+      { preferredRole: 'construction', x: centerX + 0.6, z: cz + 2.8, rotY: -2.4, shirt: '#a84dff' },
+    ];
+    for (const [dIdx, ds] of dancerSpecs.entries()) {
+      this._createRocketboxStaff({
+        role: 'dancer',
+        preferredRole: ds.preferredRole,
+        shirtColor: ds.shirt,
+        pantsColor: '#1b1f2c',
+        x: ds.x,
+        y: floorY,
+        z: ds.z,
+        rotY: ds.rotY,
+        phase: dIdx * 0.9,
+      }, shellGroup);
+    }
 
     const clubPink = new THREE.PointLight('#ff4eb8', 22, 22, 1.4);
     clubPink.position.set(centerX - 2, floorY + 3.4, cz + 2);
@@ -2416,6 +2564,8 @@ export class InteriorBuilder {
         n.anchor.position.x = n.baseX + offset;
         n.anchor.rotation.y = Math.cos(t * 0.6) >= 0 ? Math.PI / 2 : -Math.PI / 2;
         n.animator?.play('walk', { fadeDuration: 0.2, timeScale: 0.85 });
+      } else if (n.role === 'dancer' || n.role === 'dj') {
+        n.animator?.play('dance', { fadeDuration: 0.25, timeScale: n.role === 'dj' ? 0.9 : 1.05 });
       } else if (n.role === 'chef' || n.role === 'cook' || n.role === 'laundry_fold') {
         n.animator?.play('idle', { fadeDuration: 0.2, timeScale: 1.0 + this._dinerCookIntensity * 0.25 });
       } else {
@@ -2476,6 +2626,13 @@ export class InteriorBuilder {
     for (let i = 0; i < this._rangeTargets.length; i++) {
       const rt = this._rangeTargets[i];
       rt.mesh.position.z = rt.baseZ + Math.sin(safeElapsed * 1.4 + rt.phase) * 0.9;
+      if (rt.hitFlash > 0) {
+        rt.hitFlash -= safeDt;
+        if (rt.hitFlash <= 0) {
+          rt.mat.emissive.set('#000000');
+          rt.mat.emissiveIntensity = 0;
+        }
+      }
     }
 
     this._tvAnimAccum += safeDt;
@@ -2558,8 +2715,9 @@ export class InteriorBuilder {
         if (this._safehouseCooldownAccum >= 1.0) {
           this._safehouseCooldownAccum = 0;
           if (typeof this._lastContext?.onWantedCooldown === 'function') {
-            this._lastContext.onWantedCooldown(1);
+            this._lastContext.onWantedCooldown(1, false);
           } else if (typeof window !== 'undefined' && window.__policeSystem && window.__policeSystem.stars > 0) {
+            window.__policeSystem.isEvading = true;
             window.__policeSystem.evadeTimer = (window.__policeSystem.evadeTimer || 0) + 2.0;
             if (window.__policeSystem.evadeTimer >= window.__policeSystem.evadeRequired) {
               window.__policeSystem.setWantedLevel(0);
@@ -2609,8 +2767,10 @@ export class InteriorBuilder {
   dispose() {
     if (this._isDisposed) return;
     this._isDisposed = true;
-    if (typeof window !== 'undefined' && this._onKeyDown) {
-      window.removeEventListener('keydown', this._onKeyDown);
+    this.resetCooldowns();
+    if (typeof window !== 'undefined') {
+      if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+      if (this._onRangeMouseDown) window.removeEventListener('mousedown', this._onRangeMouseDown);
     }
     this._closeModal();
     this._promptEl?.remove();

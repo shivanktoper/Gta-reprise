@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 
 export const WEATHER_STATES = ['clear', 'haze', 'overcast', 'storm'];
@@ -6,10 +5,14 @@ export const WEATHER_STATES = ['clear', 'haze', 'overcast', 'storm'];
 const MAX_RAIN_CAPACITY = 1650;
 const MAX_SPLASH_CAPACITY = 520;
 const MAX_DUST_CAPACITY = 260;
+const MAX_BOUNCE_DROPLET_CAPACITY = 380;
+const MAX_BOUNCE_MIST_CAPACITY = 120;
 
 const RAIN_COUNTS = { low: 420, medium: 920, high: 1650 };
 const SPLASH_COUNTS = { low: 140, medium: 300, high: 520 };
 const DUST_COUNTS = { low: 80, medium: 160, high: 260 };
+const BOUNCE_DROPLET_COUNTS = { low: 90, medium: 210, high: 380 };
+const BOUNCE_MIST_COUNTS = { low: 32, medium: 70, high: 120 };
 
 function normalizeWeatherQuality(tier) {
   const s = String(tier || 'high').toLowerCase();
@@ -258,111 +261,65 @@ function cosineStep(edge0, edge1, x) {
   return 0.5 - 0.5 * Math.cos(t * Math.PI);
 }
 
-class ProceduralThunderAudio {
-  constructor() {
-    this.ctx = null;
-    this.masterGain = null;
-    this.noiseBuffer = null;
-    this.muted = false;
+function normalizeBoxEntry(entry, kind = 'roof') {
+  if (!entry) return null;
+  if (
+    Number.isFinite(entry.minX) &&
+    Number.isFinite(entry.maxX) &&
+    Number.isFinite(entry.minZ) &&
+    Number.isFinite(entry.maxZ)
+  ) {
+    return {
+      minX: entry.minX,
+      maxX: entry.maxX,
+      minY: Number.isFinite(entry.minY) ? entry.minY : -2,
+      maxY: Number.isFinite(entry.maxY) ? entry.maxY : Number.isFinite(entry.roofY) ? entry.roofY : 12,
+      minZ: entry.minZ,
+      maxZ: entry.maxZ,
+      kind: entry.kind || kind,
+    };
   }
-
-  _ensureContext() {
-    if (this.muted) return false;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return false;
-    if (!this.ctx) {
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.42;
-      this.masterGain.connect(this.ctx.destination);
-
-      const length = this.ctx.sampleRate * 4.5;
-      this.noiseBuffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
-      const data = this.noiseBuffer.getChannelData(0);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      for (let i = 0; i < length; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.95 * b2 + white * 0.048;
-        data[i] = clamp((b0 + b1 + b2 + white * 0.08) * 1.4, -1, 1);
-      }
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx.state === 'running';
+  if (entry.bounds && Number.isFinite(entry.bounds.minX)) {
+    return normalizeBoxEntry(entry.bounds, entry.kind || kind);
   }
-
-  unlock() {
-    this._ensureContext();
+  if (entry.box instanceof THREE.Box3) {
+    return {
+      minX: entry.box.min.x,
+      maxX: entry.box.max.x,
+      minY: entry.box.min.y,
+      maxY: entry.box.max.y,
+      minZ: entry.box.min.z,
+      maxZ: entry.box.max.z,
+      kind: entry.kind || kind,
+    };
   }
-
-  triggerThunder(distanceFactor = 0.5) {
-    if (!this._ensureContext() || !this.noiseBuffer) return;
-
-    const now = this.ctx.currentTime;
-    const delay = 0.08 + distanceFactor * 1.15;
-    const start = now + delay;
-    const duration = 2.4 + Math.random() * 2.1;
-    const volume = clamp(1.05 - distanceFactor * 0.55, 0.28, 1.0);
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    src.playbackRate.value = 0.65 + Math.random() * 0.35;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(620 - distanceFactor * 340, start);
-    filter.frequency.exponentialRampToValueAtTime(75, start + duration);
-    filter.Q.value = 1.4;
-
-    const env = this.ctx.createGain();
-    env.gain.setValueAtTime(0.0001, start);
-    env.gain.linearRampToValueAtTime(volume * 0.9, start + 0.07);
-    env.gain.exponentialRampToValueAtTime(volume * 0.35, start + 0.45);
-    env.gain.linearRampToValueAtTime(volume * 0.48, start + 0.72);
-    env.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-
-    const subOsc = this.ctx.createOscillator();
-    subOsc.type = 'triangle';
-    subOsc.frequency.setValueAtTime(56, start);
-    subOsc.frequency.exponentialRampToValueAtTime(28, start + 1.4);
-
-    const subGain = this.ctx.createGain();
-    subGain.gain.setValueAtTime(0.0001, start);
-    subGain.gain.linearRampToValueAtTime(volume * 0.32, start + 0.05);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, start + 1.6);
-
-    src.connect(filter);
-    filter.connect(env);
-    env.connect(this.masterGain);
-
-    subOsc.connect(subGain);
-    subGain.connect(this.masterGain);
-
-    src.start(start);
-    src.stop(start + duration + 0.1);
-    subOsc.start(start);
-    subOsc.stop(start + 1.7);
+  const cx = entry.x ?? entry.center?.x ?? entry.position?.x;
+  const cz = entry.z ?? entry.center?.z ?? entry.position?.z;
+  const cy = entry.y ?? entry.center?.y ?? entry.position?.y ?? 0;
+  const w = entry.width ?? entry.w ?? entry.size?.x ?? (entry.halfW ? entry.halfW * 2 : undefined);
+  const d = entry.depth ?? entry.d ?? entry.size?.z ?? (entry.halfD ? entry.halfD * 2 : undefined);
+  const h = entry.height ?? entry.h ?? entry.size?.y ?? 5.5;
+  if (Number.isFinite(cx) && Number.isFinite(cz) && Number.isFinite(w) && Number.isFinite(d)) {
+    return {
+      minX: cx - w * 0.5,
+      maxX: cx + w * 0.5,
+      minY: cy - 0.5,
+      maxY: cy + h,
+      minZ: cz - d * 0.5,
+      maxZ: cz + d * 0.5,
+      kind: entry.kind || kind,
+    };
   }
-
-  dispose() {
-    if (this.ctx) {
-      this.ctx.close().catch(() => {});
-      this.ctx = null;
-    }
-  }
+  return null;
 }
 
 /**
- * Full 24-Hour Dynamic Weather, Atmosphere, Precipitation, Lightning, Wetness & Night-Trigger System:
- * - Pre-allocated InstancedMesh pools for translucent NormalBlending rain streaks, river/water/ground splashes, & dust
- * - Smooth cosine-interpolated dusk/dawn sun->moon shadow handoff (zero hard flips)
- * - Explicit scanWorldLights() called after world/traffic/wanted setup (never auto-locked in constructor)
- * - setQuality(tier) cleanly scales rain, splash, and dust particle budgets
+ * Full 24-Hour Dynamic Weather, Atmosphere, Precipitation, Lightning, Wetness & Rain-Bounce System:
+ * - Routes all thunder & rain/wind/ocean ambience through the unified AudioManager
+ * - Occludes rain inside all 6 walk-in interiors and under roofs, café awnings & umbrellas
+ * - Spawns physical micro splash-bounce droplets and mist off beach umbrellas, awnings & vehicle roofs
+ * - Pre-allocated shared-material InstancedMesh pools (zero per-frame shader recompilation)
+ * - Smooth cosine-interpolated dusk/dawn sun->moon shadow handoff
  */
 export class WeatherTimeSystem {
   constructor(
@@ -375,6 +332,7 @@ export class WeatherTimeSystem {
       quality = 'high',
       bindKeyboard = true,
       groundSampler = null,
+      audioManager = null,
     } = {}
   ) {
     this.scene = scene;
@@ -384,6 +342,8 @@ export class WeatherTimeSystem {
     this.paused = false;
     this.quality = normalizeWeatherQuality(quality);
     this.groundSampler = groundSampler;
+    this.audioManager =
+      audioManager || (typeof window !== 'undefined' ? window.__audioManager : null);
 
     this.currentWeather = WEATHER_STATES.includes(initialWeather) ? initialWeather : 'clear';
     this.targetWeather = this.currentWeather;
@@ -415,6 +375,17 @@ export class WeatherTimeSystem {
     this._scannedMaterials = new WeakSet();
     this._hasScannedWorld = false;
 
+    // Rain occlusion & physical bounce targets
+    this._interiorBoxes = [];
+    this._roofBoxes = [];
+    this._awningBoxes = [];
+    this._umbrellas = [];
+    this._vehicleSources = [];
+    this._nearbyBoxes = [];
+    this._nearbyUmbrellas = [];
+    this._nearbyVehicles = [];
+    this._isPlayerIndoor = false;
+
     this._lightningTimer = 4.0;
     this._lightningFlash = 0;
     this._boltTimer = 0;
@@ -432,17 +403,29 @@ export class WeatherTimeSystem {
     this.scene.add(this._lightningGroup);
     this._initLightningPool();
 
-    this.thunderAudio = new ProceduralThunderAudio();
-
     this._rainMaxCount = RAIN_COUNTS[this.quality] ?? MAX_RAIN_CAPACITY;
     this._splashMaxCount = SPLASH_COUNTS[this.quality] ?? MAX_SPLASH_CAPACITY;
     this._dustMaxCount = DUST_COUNTS[this.quality] ?? MAX_DUST_CAPACITY;
+    this._bounceDropMaxCount =
+      BOUNCE_DROPLET_COUNTS[this.quality] ?? MAX_BOUNCE_DROPLET_CAPACITY;
+    this._bounceMistMaxCount =
+      BOUNCE_MIST_COUNTS[this.quality] ?? MAX_BOUNCE_MIST_CAPACITY;
+
     this._rainMesh = null;
     this._splashMesh = null;
     this._dustMesh = null;
+    this._bounceDropMesh = null;
+    this._bounceMistMesh = null;
+
     this._rainParticles = [];
     this._splashParticles = [];
     this._dustParticles = [];
+    this._bounceDroplets = [];
+    this._bounceMist = [];
+    this._bounceDropCursor = 0;
+    this._bounceMistCursor = 0;
+    this._surfaceBounceAccum = 0;
+
     this._dummy = new THREE.Object3D();
 
     this._sunDir = new THREE.Vector3();
@@ -467,6 +450,8 @@ export class WeatherTimeSystem {
     this._rainNightColor = new THREE.Color('#cde2ff');
     this._splashDayColor = new THREE.Color('#d2e4f5');
     this._splashNightColor = new THREE.Color('#a8ccf2');
+    this._tmpThunderPos = new THREE.Vector3();
+    this._tmpVehiclePos = new THREE.Vector3();
 
     this.nightFactor = 0;
     this.lightsActiveFactor = 0;
@@ -474,12 +459,10 @@ export class WeatherTimeSystem {
 
     this._buildRainMeshes();
     this._buildSplashMeshes();
+    this._buildBounceMeshes();
     this._buildDustMeshes();
 
     this._onKeyDown = null;
-    this._onPointerDown = () => this.thunderAudio.unlock();
-    window.addEventListener('pointerdown', this._onPointerDown, { once: true });
-
     if (bindKeyboard) {
       this._onKeyDown = (e) => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -497,12 +480,70 @@ export class WeatherTimeSystem {
       window.__weatherSharedUniforms = this.sharedUniforms;
     }
 
-    // Apply initial atmosphere state without prematurely triggering _hasScannedWorld
     this.update(0, 0, new THREE.Vector3());
+  }
+
+  setAudioManager(am) {
+    this.audioManager = am;
   }
 
   setGroundSampler(fn) {
     this.groundSampler = fn;
+  }
+
+  registerInteriorZones(zones = []) {
+    for (const z of zones) {
+      const box = normalizeBoxEntry(z, 'interior');
+      if (box) this._interiorBoxes.push(box);
+    }
+  }
+
+  registerOcclusionBoxes(boxes = [], kind = 'roof') {
+    for (const b of boxes) {
+      const box = normalizeBoxEntry(b, kind);
+      if (box) {
+        if (box.kind === 'awning') this._awningBoxes.push(box);
+        else if (box.kind === 'interior') this._interiorBoxes.push(box);
+        else this._roofBoxes.push(box);
+      }
+    }
+  }
+
+  registerUmbrellas(umbrellas = []) {
+    for (const u of umbrellas) {
+      if (u && Number.isFinite(u.x) && Number.isFinite(u.z)) {
+        this._umbrellas.push({
+          x: u.x,
+          y: Number.isFinite(u.y) ? u.y : 2.15,
+          z: u.z,
+          radius: u.radius || 1.45,
+        });
+      }
+    }
+  }
+
+  registerVehicleSource(source) {
+    if (source && !this._vehicleSources.includes(source)) {
+      this._vehicleSources.push(source);
+    }
+  }
+
+  isPointIndoor(pos) {
+    if (!pos) return false;
+    for (let i = 0; i < this._interiorBoxes.length; i++) {
+      const b = this._interiorBoxes[i];
+      if (
+        pos.x >= b.minX &&
+        pos.x <= b.maxX &&
+        pos.z >= b.minZ &&
+        pos.z <= b.maxZ &&
+        pos.y >= b.minY - 1.0 &&
+        pos.y <= b.maxY
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _initLightningPool() {
@@ -589,10 +630,75 @@ export class WeatherTimeSystem {
     }
   }
 
+  _buildBounceMeshes() {
+    // Micro splash-bounce droplets off umbrellas, café awnings & vehicle roofs
+    const dropGeo = new THREE.IcosahedronGeometry(0.036, 0);
+    const dropMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#e4f2ff'),
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this._bounceDropMesh = new THREE.InstancedMesh(dropGeo, dropMat, MAX_BOUNCE_DROPLET_CAPACITY);
+    this._bounceDropMesh.frustumCulled = false;
+    this._bounceDropMesh.count = MAX_BOUNCE_DROPLET_CAPACITY;
+    this._bounceDropMesh.name = 'RainBounceDropletsInstanced';
+    this.scene.add(this._bounceDropMesh);
+
+    for (let i = 0; i < MAX_BOUNCE_DROPLET_CAPACITY; i++) {
+      this._bounceDroplets.push({
+        active: false,
+        life: 0,
+        maxLife: 0.32,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        scale: 1,
+      });
+      this._dummy.position.set(0, -100, 0);
+      this._dummy.scale.set(0, 0, 0);
+      this._dummy.updateMatrix();
+      this._bounceDropMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this._bounceDropMesh.instanceMatrix.needsUpdate = true;
+
+    // Fine bounce mist puffs rising off hot car roofs & taut canopies
+    const mistGeo = new THREE.PlaneGeometry(0.42, 0.42);
+    const mistMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#d2e4f5'),
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this._bounceMistMesh = new THREE.InstancedMesh(mistGeo, mistMat, MAX_BOUNCE_MIST_CAPACITY);
+    this._bounceMistMesh.frustumCulled = false;
+    this._bounceMistMesh.count = MAX_BOUNCE_MIST_CAPACITY;
+    this._bounceMistMesh.name = 'RainBounceMistInstanced';
+    this.scene.add(this._bounceMistMesh);
+
+    for (let i = 0; i < MAX_BOUNCE_MIST_CAPACITY; i++) {
+      this._bounceMist.push({
+        active: false,
+        life: 0,
+        maxLife: 0.55,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        scale: 1,
+      });
+      this._dummy.position.set(0, -100, 0);
+      this._dummy.scale.set(0, 0, 0);
+      this._dummy.updateMatrix();
+      this._bounceMistMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this._bounceMistMesh.instanceMatrix.needsUpdate = true;
+  }
+
   _buildDustMeshes() {
     const geo = new THREE.PlaneGeometry(0.28, 0.28);
     const mat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#e6c9a8'),
+      color: new THREE.Color('#ffffff'),
       transparent: true,
       opacity: 0.16,
       side: THREE.DoubleSide,
@@ -604,7 +710,9 @@ export class WeatherTimeSystem {
     this._dustMesh.name = 'AmbientDustInstanced';
     this.scene.add(this._dustMesh);
 
+    const initColor = new THREE.Color('#e6d8c3');
     for (let i = 0; i < MAX_DUST_CAPACITY; i++) {
+      this._dustMesh.setColorAt(i, initColor);
       this._dustParticles.push({
         x: (Math.random() - 0.5) * 80,
         yOffset: 0.2 + Math.random() * 6.5,
@@ -615,6 +723,43 @@ export class WeatherTimeSystem {
         phase: Math.random() * Math.PI * 2,
         scale: 0.45 + Math.random() * 0.9,
       });
+    }
+    if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
+  }
+
+  _spawnBounceSplash(x, y, z, radialX = 0, radialZ = 0, spawnMist = true) {
+    const dropCount = this.quality === 'low' ? 1 : 2;
+    for (let i = 0; i < dropCount; i++) {
+      const idx = this._bounceDropCursor;
+      this._bounceDropCursor = (this._bounceDropCursor + 1) % this._bounceDropMaxCount;
+      const d = this._bounceDroplets[idx];
+      if (!d) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 0.9 + Math.random() * 1.55;
+      d.active = true;
+      d.life = 0;
+      d.maxLife = 0.22 + Math.random() * 0.18;
+      d.pos.set(x, y + 0.03, z);
+      d.vel.set(
+        Math.cos(ang) * spd + radialX * 1.4,
+        1.45 + Math.random() * 1.55,
+        Math.sin(ang) * spd + radialZ * 1.4
+      );
+      d.scale = 0.65 + Math.random() * 0.75;
+    }
+
+    if (spawnMist) {
+      const mIdx = this._bounceMistCursor;
+      this._bounceMistCursor = (this._bounceMistCursor + 1) % this._bounceMistMaxCount;
+      const m = this._bounceMist[mIdx];
+      if (m) {
+        m.active = true;
+        m.life = 0;
+        m.maxLife = 0.38 + Math.random() * 0.28;
+        m.pos.set(x + (Math.random() - 0.5) * 0.25, y + 0.06, z + (Math.random() - 0.5) * 0.25);
+        m.vel.set((Math.random() - 0.5) * 0.6 + radialX * 0.4, 0.55 + Math.random() * 0.55, (Math.random() - 0.5) * 0.6 + radialZ * 0.4);
+        m.scale = 0.6 + Math.random() * 0.75;
+      }
     }
   }
 
@@ -695,6 +840,7 @@ export class WeatherTimeSystem {
       nightFactor: this.nightFactor,
       lightsActiveFactor: this.lightsActiveFactor,
       tireGrip: this.getTireGripMultiplier(),
+      isIndoor: this._isPlayerIndoor,
     };
   }
 
@@ -735,10 +881,6 @@ export class WeatherTimeSystem {
     });
   }
 
-  /**
-   * Public scan hook called after CityBuilder, DistrictExpander, TrafficManager, and WantedSystem build.
-   * Uses WeakSets so repeated calls incrementally register newly spawned objects without duplicates.
-   */
   scanWorldLights() {
     this._hasScannedWorld = true;
 
@@ -753,6 +895,9 @@ export class WeatherTimeSystem {
         }
         if (obj.userData?.vehicleLights) {
           this.registerVehicleLights(obj.userData.vehicleLights);
+        }
+        if (obj.userData?.rainOcclusionBox) {
+          this.registerOcclusionBoxes([obj.userData.rainOcclusionBox], obj.userData.rainOcclusionBox.kind || 'roof');
         }
       }
 
@@ -788,6 +933,14 @@ export class WeatherTimeSystem {
     this._rainMaxCount = Math.min(MAX_RAIN_CAPACITY, RAIN_COUNTS[q] ?? MAX_RAIN_CAPACITY);
     this._splashMaxCount = Math.min(MAX_SPLASH_CAPACITY, SPLASH_COUNTS[q] ?? MAX_SPLASH_CAPACITY);
     this._dustMaxCount = Math.min(MAX_DUST_CAPACITY, DUST_COUNTS[q] ?? MAX_DUST_CAPACITY);
+    this._bounceDropMaxCount = Math.min(
+      MAX_BOUNCE_DROPLET_CAPACITY,
+      BOUNCE_DROPLET_COUNTS[q] ?? MAX_BOUNCE_DROPLET_CAPACITY
+    );
+    this._bounceMistMaxCount = Math.min(
+      MAX_BOUNCE_MIST_CAPACITY,
+      BOUNCE_MIST_COUNTS[q] ?? MAX_BOUNCE_MIST_CAPACITY
+    );
 
     if (this._rainMesh) this._rainMesh.count = Math.min(this._rainMesh.count, this._rainMaxCount);
     if (this._splashMesh) this._splashMesh.count = Math.min(this._splashMesh.count, this._splashMaxCount);
@@ -859,7 +1012,6 @@ export class WeatherTimeSystem {
     this._sunDir.set(sx, sy, sz).normalize();
     this._moonDir.set(-sx * 0.92, -sy + 0.18, -sz * 0.95 + 0.24).normalize();
 
-    // Smooth cosine-interpolated shadow key-light direction across dusk/dawn transition
     const sunKeyWeight = cosineStep(-0.08, 0.14, this._sunDir.y);
 
     this._sunKeyTmp.copy(this._sunDir);
@@ -875,7 +1027,6 @@ export class WeatherTimeSystem {
     this._keyDir.y += crossBlend * 0.38;
     this._keyDir.normalize();
 
-    // Subtle twilight intensity dip during key handover so shadow sweep is seamless
     this._twilightShadowDim = 1.0 - crossBlend * 0.42;
   }
 
@@ -932,7 +1083,9 @@ export class WeatherTimeSystem {
     this._lightningFlash = 1.0;
 
     const distNorm = clamp((dist - 140) / 190, 0, 1);
-    this.thunderAudio.triggerThunder(distNorm);
+    const am = this.audioManager || (typeof window !== 'undefined' ? window.__audioManager : null);
+    this._tmpThunderPos.set(startX, startY + 60, startZ);
+    am?.playThunder?.(distNorm, this._tmpThunderPos);
   }
 
   _updateLightning(dt, focusPos) {
@@ -989,19 +1142,191 @@ export class WeatherTimeSystem {
     return Math.max(-2.5, gy) + 0.04;
   }
 
+  _gatherNearbyOccluders(focusPos) {
+    this._nearbyBoxes.length = 0;
+    this._nearbyUmbrellas.length = 0;
+    this._nearbyVehicles.length = 0;
+
+    const fx = focusPos.x;
+    const fz = focusPos.z;
+    const rPad = 56;
+
+    const collectBoxList = (list) => {
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (
+          fx >= b.minX - rPad &&
+          fx <= b.maxX + rPad &&
+          fz >= b.minZ - rPad &&
+          fz <= b.maxZ + rPad
+        ) {
+          this._nearbyBoxes.push(b);
+        }
+      }
+    };
+
+    collectBoxList(this._interiorBoxes);
+    collectBoxList(this._awningBoxes);
+    collectBoxList(this._roofBoxes);
+
+    for (let i = 0; i < this._umbrellas.length; i++) {
+      const u = this._umbrellas[i];
+      const dx = u.x - fx;
+      const dz = u.z - fz;
+      if (dx * dx + dz * dz < rPad * rPad) {
+        this._nearbyUmbrellas.push(u);
+      }
+    }
+
+    for (let i = 0; i < this._vehicleSources.length; i++) {
+      const src = this._vehicleSources[i];
+      if (!src) continue;
+      if (typeof src.getPosition === 'function') {
+        src.getPosition(this._tmpVehiclePos);
+        const dx = this._tmpVehiclePos.x - fx;
+        const dz = this._tmpVehiclePos.z - fz;
+        if (dx * dx + dz * dz < rPad * rPad) {
+          this._nearbyVehicles.push({
+            x: this._tmpVehiclePos.x,
+            y: this._tmpVehiclePos.y,
+            z: this._tmpVehiclePos.z,
+            yaw: typeof src.getYaw === 'function' ? src.getYaw() : 0,
+            halfW: 1.08,
+            halfL: 2.35,
+            roofY: this._tmpVehiclePos.y + 1.32,
+          });
+        }
+      } else if (Array.isArray(src.vehicles)) {
+        for (let j = 0; j < src.vehicles.length; j++) {
+          const tv = src.vehicles[j];
+          const p = tv?.root?.position;
+          if (!p) continue;
+          const dx = p.x - fx;
+          const dz = p.z - fz;
+          if (dx * dx + dz * dz < rPad * rPad) {
+            this._nearbyVehicles.push({
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              yaw: tv.root.rotation?.y || 0,
+              halfW: 1.05,
+              halfL: 2.25,
+              roofY: p.y + 1.42,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  _checkRainSurfaceHit(wx, wy, wz) {
+    for (let i = 0; i < this._nearbyBoxes.length; i++) {
+      const b = this._nearbyBoxes[i];
+      if (wx >= b.minX && wx <= b.maxX && wz >= b.minZ && wz <= b.maxZ && wy <= b.maxY) {
+        return { hitY: b.maxY, kind: b.kind || 'roof' };
+      }
+    }
+    for (let i = 0; i < this._nearbyUmbrellas.length; i++) {
+      const u = this._nearbyUmbrellas[i];
+      const dx = wx - u.x;
+      const dz = wz - u.z;
+      const r2 = dx * dx + dz * dz;
+      if (r2 <= u.radius * u.radius && wy <= u.y + 0.15) {
+        const slopeY = u.y + 0.12 - (Math.sqrt(r2) / u.radius) * 0.28;
+        return { hitY: slopeY, kind: 'umbrella', rx: dx / u.radius, rz: dz / u.radius };
+      }
+    }
+    for (let i = 0; i < this._nearbyVehicles.length; i++) {
+      const v = this._nearbyVehicles[i];
+      const dx = wx - v.x;
+      const dz = wz - v.z;
+      if (Math.abs(dx) < 2.6 && Math.abs(dz) < 2.6 && wy <= v.roofY) {
+        const c = Math.cos(-v.yaw);
+        const s = Math.sin(-v.yaw);
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+        if (Math.abs(lx) <= v.halfW && Math.abs(lz) <= v.halfL) {
+          return {
+            hitY: v.roofY,
+            kind: 'vehicle',
+            rx: Math.sign(lx) * 0.35,
+            rz: Math.sign(lz) * 0.2,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  _updateBouncePools(dt, camera) {
+    const camYaw = camera ? camera.rotation.y : 0;
+
+    let dropDirty = false;
+    for (let i = 0; i < this._bounceDroplets.length; i++) {
+      const d = this._bounceDroplets[i];
+      if (!d.active) continue;
+      dropDirty = true;
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        d.active = false;
+        this._dummy.position.set(0, -100, 0);
+        this._dummy.scale.set(0, 0, 0);
+      } else {
+        d.vel.y -= 13.5 * dt;
+        d.pos.addScaledVector(d.vel, dt);
+        const s = d.scale * (1.0 - d.life / d.maxLife);
+        this._dummy.position.copy(d.pos);
+        this._dummy.rotation.set(0, 0, 0);
+        this._dummy.scale.setScalar(Math.max(0.001, s));
+      }
+      this._dummy.updateMatrix();
+      this._bounceDropMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (dropDirty) this._bounceDropMesh.instanceMatrix.needsUpdate = true;
+
+    let mistDirty = false;
+    for (let i = 0; i < this._bounceMist.length; i++) {
+      const m = this._bounceMist[i];
+      if (!m.active) continue;
+      mistDirty = true;
+      m.life += dt;
+      if (m.life >= m.maxLife) {
+        m.active = false;
+        this._dummy.position.set(0, -100, 0);
+        this._dummy.scale.set(0, 0, 0);
+      } else {
+        const t = m.life / m.maxLife;
+        m.pos.addScaledVector(m.vel, dt);
+        m.vel.multiplyScalar(0.94);
+        const s = m.scale * (0.45 + t * 1.15) * (1.0 - t * 0.85);
+        this._dummy.position.copy(m.pos);
+        this._dummy.rotation.set(0, camYaw, 0);
+        this._dummy.scale.setScalar(Math.max(0.001, s));
+      }
+      this._dummy.updateMatrix();
+      this._bounceMistMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    if (mistDirty) this._bounceMistMesh.instanceMatrix.needsUpdate = true;
+  }
+
   _updatePrecipitation(dt, elapsed, focusPos, camera) {
     const rain = this.weatherMix.rainIntensity;
     const wind = this.weatherMix.windStrength;
     const baseFocusY = Math.max(-2, focusPos.y || 0);
     const camYaw = camera ? Math.atan2(camera.position.x - focusPos.x, camera.position.z - focusPos.z) : 0;
 
-    // 1. Pooled ambient/desert wind dust
-    const dustFactor = clamp((1.0 - rain * 0.85) * (0.45 + wind * 0.55), 0.0, 1.0);
+    this._gatherNearbyOccluders(focusPos);
+    this._isPlayerIndoor = this.isPointIndoor(focusPos);
+
+    // 1. Pooled ambient/desert wind dust (suppressed inside walk-in interiors)
+    const dustFactor = this._isPlayerIndoor
+      ? 0
+      : clamp((1.0 - rain * 0.85) * (0.45 + wind * 0.55), 0.0, 1.0);
     const activeDust = Math.min(MAX_DUST_CAPACITY, Math.floor(this._dustMaxCount * dustFactor));
     this._dustMesh.count = activeDust;
     if (activeDust > 0) {
       const inDesert = focusPos.z > 280;
-      this._dustMesh.material.color.set(inDesert ? '#e09e6c' : '#e6d8c3');
+      this._tmpColorA.set(inDesert ? '#e09e6c' : '#e6d8c3');
       this._dustMesh.material.opacity = (inDesert ? 0.24 : 0.11) * dustFactor;
 
       const dSpan = 80;
@@ -1026,24 +1351,30 @@ export class WeatherTimeSystem {
         this._dummy.scale.setScalar(d.scale);
         this._dummy.updateMatrix();
         this._dustMesh.setMatrixAt(i, this._dummy.matrix);
+        this._dustMesh.setColorAt(i, this._tmpColorA);
       }
       this._dustMesh.instanceMatrix.needsUpdate = true;
+      if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
     }
 
-    // 2. Translucent NormalBlending rain streaks & water/terrain splashes
+    this._updateBouncePools(dt, camera);
+
+    // 2. Rain streaks, roof/interior occlusion, and umbrella/awning/car-roof bounces
     if (rain <= 0.02) {
       this._rainMesh.count = 0;
       this._splashMesh.count = 0;
       return;
     }
 
+    // Reduce rain count when deep inside a walk-in interior so zero rain renders indoors
+    const indoorScale = this._isPlayerIndoor ? 0.0 : 1.0;
     const activeRain = Math.min(
       MAX_RAIN_CAPACITY,
-      Math.floor(this._rainMaxCount * clamp(rain, 0, 1))
+      Math.floor(this._rainMaxCount * clamp(rain, 0, 1) * indoorScale)
     );
     const activeSplashes = Math.min(
       MAX_SPLASH_CAPACITY,
-      Math.floor(this._splashMaxCount * clamp(rain, 0, 1))
+      Math.floor(this._splashMaxCount * clamp(rain, 0, 1) * indoorScale)
     );
     this._rainMesh.count = activeRain;
     this._splashMesh.count = activeSplashes;
@@ -1072,11 +1403,24 @@ export class WeatherTimeSystem {
       p.x += windX * dt;
       p.z += windZ * dt;
 
-      if (p.y < -6) {
+      const wx = focusPos.x + p.x;
+      const wy = baseFocusY + p.y;
+      const wz = focusPos.z + p.z;
+
+      const hit = this._checkRainSurfaceHit(wx, wy, wz);
+      if (hit) {
+        if (hit.kind === 'umbrella' || hit.kind === 'awning' || hit.kind === 'vehicle') {
+          this._spawnBounceSplash(wx, hit.hitY, wz, hit.rx || 0, hit.rz || 0, Math.random() < 0.35);
+        }
+        p.y = maxY + Math.random() * 6;
+        p.x = (Math.random() - 0.5) * boxSpan;
+        p.z = (Math.random() - 0.5) * boxSpan;
+      } else if (p.y < -6) {
         p.y += maxY + 6;
         p.x = (Math.random() - 0.5) * boxSpan;
         p.z = (Math.random() - 0.5) * boxSpan;
       }
+
       if (p.x < -halfSpan) p.x += boxSpan;
       if (p.x > halfSpan) p.x -= boxSpan;
       if (p.z < -halfSpan) p.z += boxSpan;
@@ -1088,7 +1432,45 @@ export class WeatherTimeSystem {
       this._dummy.updateMatrix();
       this._rainMesh.setMatrixAt(i, this._dummy.matrix);
     }
-    this._rainMesh.instanceMatrix.needsUpdate = true;
+    if (activeRain > 0) this._rainMesh.instanceMatrix.needsUpdate = true;
+
+    // Continuous micro bounce droplets & mist on nearby umbrellas, awnings, & vehicle roofs
+    if (!this._isPlayerIndoor && rain > 0.1) {
+      this._surfaceBounceAccum += dt * rain * 24;
+      while (this._surfaceBounceAccum >= 1) {
+        this._surfaceBounceAccum -= 1;
+        if (this._nearbyVehicles.length > 0 && Math.random() < 0.5) {
+          const v = this._nearbyVehicles[Math.floor(Math.random() * this._nearbyVehicles.length)];
+          const lx = (Math.random() - 0.5) * 2 * v.halfW * 0.85;
+          const lz = (Math.random() - 0.5) * 2 * v.halfL * 0.85;
+          const c = Math.cos(v.yaw);
+          const s = Math.sin(v.yaw);
+          this._spawnBounceSplash(
+            v.x + lx * c - lz * s,
+            v.roofY,
+            v.z + lx * s + lz * c,
+            Math.sign(lx) * 0.3,
+            Math.sign(lz) * 0.2,
+            true
+          );
+        } else if (this._nearbyUmbrellas.length > 0) {
+          const u = this._nearbyUmbrellas[Math.floor(Math.random() * this._nearbyUmbrellas.length)];
+          const ang = Math.random() * Math.PI * 2;
+          const r = Math.random() * u.radius * 0.85;
+          const ux = u.x + Math.cos(ang) * r;
+          const uz = u.z + Math.sin(ang) * r;
+          const uy = u.y + 0.12 - (r / u.radius) * 0.26;
+          this._spawnBounceSplash(ux, uy, uz, Math.cos(ang) * 0.5, Math.sin(ang) * 0.5, true);
+        } else if (this._nearbyBoxes.length > 0) {
+          const b = this._nearbyBoxes[Math.floor(Math.random() * this._nearbyBoxes.length)];
+          if (b.kind === 'awning') {
+            const ax = lerp(b.minX, b.maxX, Math.random());
+            const az = lerp(b.minZ, b.maxZ, Math.random());
+            this._spawnBounceSplash(ax, b.maxY, az, 0.25, 0, true);
+          }
+        }
+      }
+    }
 
     for (let i = 0; i < activeSplashes; i++) {
       const s = this._splashParticles[i];
@@ -1097,17 +1479,25 @@ export class WeatherTimeSystem {
         s.age = 0;
         s.x = (Math.random() - 0.5) * 72;
         s.z = (Math.random() - 0.5) * 72;
-        s.y = this._sampleSplashSurfaceY(focusPos.x + s.x, focusPos.z + s.z, baseFocusY);
+        const wx = focusPos.x + s.x;
+        const wz = focusPos.z + s.z;
+        const hit = this._checkRainSurfaceHit(wx, baseFocusY + 0.2, wz);
+        if (hit) {
+          // Occlude ground splash under roofs/interiors or place on top of awning/roof
+          s.y = hit.kind === 'interior' ? -999 : hit.hitY + 0.03;
+        } else {
+          s.y = this._sampleSplashSurfaceY(wx, wz, baseFocusY);
+        }
       }
       const normAge = clamp(s.age / s.life, 0, 1);
-      const scale = (0.3 + normAge * 1.45) * s.maxScale;
+      const scale = s.y < -50 ? 0 : (0.3 + normAge * 1.45) * s.maxScale;
       this._dummy.position.set(focusPos.x + s.x, s.y, focusPos.z + s.z);
       this._dummy.rotation.set(0, 0, 0);
       this._dummy.scale.set(scale, 1, scale);
       this._dummy.updateMatrix();
       this._splashMesh.setMatrixAt(i, this._dummy.matrix);
     }
-    this._splashMesh.instanceMatrix.needsUpdate = true;
+    if (activeSplashes > 0) this._splashMesh.instanceMatrix.needsUpdate = true;
   }
 
   _updateDynamicSceneLights(elapsed) {
@@ -1183,6 +1573,20 @@ export class WeatherTimeSystem {
     this._updatePrecipitation(dt, elapsed, safeFocus, camera);
     this._updateDynamicSceneLights(elapsed);
 
+    // Update AudioManager continuous ambience bed (ocean surf, wind, rain & indoor occlusion)
+    const am = this.audioManager || (typeof window !== 'undefined' ? window.__audioManager : null);
+    if (am?.updateAmbience) {
+      const distToOcean = Math.max(0, 68 - safeFocus.x);
+      const oceanProximity = clamp(1.0 - distToOcean / 190, 0.08, 1.0);
+      am.updateAmbience({
+        rainIntensity: this.weatherMix.rainIntensity,
+        windStrength: this.weatherMix.windStrength,
+        oceanProximity,
+        indoorOcclusion: this._isPlayerIndoor ? 1.0 : 0.0,
+        elapsed,
+      });
+    }
+
     const storm = this.weatherMix.stormFactor;
     const overcastTone = this._tmpColorA.set('#1f2636');
     const fogStormTone = this._tmpColorB.set('#222a3a');
@@ -1237,24 +1641,21 @@ export class WeatherTimeSystem {
     if (this._onKeyDown) {
       window.removeEventListener('keydown', this._onKeyDown);
     }
-    window.removeEventListener('pointerdown', this._onPointerDown);
-    this.thunderAudio.dispose();
 
-    if (this._rainMesh) {
-      this._rainMesh.geometry.dispose();
-      this._rainMesh.material.dispose();
-      this.scene.remove(this._rainMesh);
+    for (const mesh of [
+      this._rainMesh,
+      this._splashMesh,
+      this._dustMesh,
+      this._bounceDropMesh,
+      this._bounceMistMesh,
+    ]) {
+      if (mesh) {
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+        this.scene.remove(mesh);
+      }
     }
-    if (this._splashMesh) {
-      this._splashMesh.geometry.dispose();
-      this._splashMesh.material.dispose();
-      this.scene.remove(this._splashMesh);
-    }
-    if (this._dustMesh) {
-      this._dustMesh.geometry.dispose();
-      this._dustMesh.material.dispose();
-      this.scene.remove(this._dustMesh);
-    }
+
     for (const bg of this._boltPool) {
       bg.traverse((m) => {
         if (m.geometry) m.geometry.dispose();

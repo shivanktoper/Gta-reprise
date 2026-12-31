@@ -1,6 +1,6 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
   loadPbrTextureSet,
@@ -85,6 +85,74 @@ function buildInstanced(geo, mat, matrices, { castShadow = false, receiveShadow 
   return mesh;
 }
 
+function normalizeAssetUrl(rawFile) {
+  const clean = String(rawFile || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith('/')) return clean;
+  if (clean.startsWith('models/')) return `/${clean}`;
+  return `/models/${clean}`;
+}
+
+function parseManifestEntries(manifest) {
+  const assets = manifest?.assets || manifest;
+  if (!assets || typeof assets !== 'object') return [];
+  const rawList = Array.isArray(assets)
+    ? assets
+    : Object.entries(assets).map(([key, val]) =>
+        typeof val === 'string' ? { key, file: val } : { key, ...val }
+      );
+  return rawList
+    .map((entry) => {
+      const file = entry.file || entry.url || entry.path || '';
+      const role = String(
+        entry.role || entry.category || entry.key || entry.name || ''
+      ).toLowerCase();
+      return {
+        ...entry,
+        role,
+        url: normalizeAssetUrl(file),
+      };
+    })
+    .filter((entry) => Boolean(entry.url));
+}
+
+function extractGltfParts(rootScene, targetSize, alignBottom = true) {
+  rootScene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(rootScene);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const scale = Math.min(
+    targetSize.x / Math.max(size.x, 0.001),
+    targetSize.y / Math.max(size.y, 0.001),
+    targetSize.z / Math.max(size.z, 0.001)
+  );
+
+  const offset = new THREE.Vector3(
+    -center.x * scale,
+    alignBottom ? -box.min.y * scale : -center.y * scale,
+    -center.z * scale
+  );
+  const rootTransform = new THREE.Matrix4().compose(
+    offset,
+    new THREE.Quaternion(),
+    new THREE.Vector3(scale, scale, scale)
+  );
+
+  const parts = [];
+  rootScene.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    const geom = node.geometry.clone();
+    const localMat = new THREE.Matrix4().multiplyMatrices(rootTransform, node.matrixWorld);
+    geom.applyMatrix4(localMat);
+    const mat = Array.isArray(node.material)
+      ? node.material.map((m) => m.clone())
+      : node.material?.clone() || new THREE.MeshStandardMaterial({ color: '#cccccc' });
+    parts.push({ geometry: geom, material: mat });
+  });
+  return parts;
+}
+
 function createMeadowBladeTextures() {
   const w = 128;
   const h = 128;
@@ -137,16 +205,36 @@ function createMeadowBladeTextures() {
   return { map, alphaMap };
 }
 
+function createWaterfallMistTexture() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(235, 248, 255, 0.58)');
+  grad.addColorStop(0.5, 'rgba(210, 238, 250, 0.24)');
+  grad.addColorStop(1, 'rgba(200, 230, 250, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /**
- * Manages the connected 2,400m x 2,400m 5-Region Leonida Open World:
+ * Manages the connected 4,000m Horizon / 2,400m Playable 5-Region Leonida Open World:
  * 1. Vice Beachfront & Ocean Drive South Extension (bridging z=125..320 into Redrock)
  * 2. Downtown Vice Extensions (rooftop helipads, cranes, MacArthur Causeway Bridge & Island)
- * 3. Starlight Luxury Residence Hills (winding hill roads, retaining walls w/ colliders, rotated mansions,
- *    dense wind-swept hillside grass meadows)
- * 4. Mount Leonida Pine & Canyon Range (heightfield peaks, canyon river w/ Beer-Lambert shader, suspension bridge, tower, pines)
- * 5. Redrock Mojave Desert & Route 66 Outpost (full X: [-1200..1200], Z: [280..1200] coverage, saguaros, arches, Route 66, Airstrip)
- * + Spatial chunk culling via _cullableGroups so updateChunkCulling() actively culls distant chunks for 50-60 FPS
- * + True Atlantic/Bay seabed depth & sealed northApron/Bay seam + full Cannon-es body cleanup on dispose()
+ * 3. Starlight Luxury Residence Hills (winding hill roads, retaining walls w/ colliders, rotated mansions
+ *    with real recessed swimmable infinity pools, dense wind-swept hillside grass meadows)
+ * 4. Mount Leonida Pine & Canyon Range (heightfield peaks, switchbacks to both peaks, multi-tier waterfall w/ mist,
+ *    enterable summit Fire Lookout tower, canyon river, grounded suspension bridge piers)
+ * 5. Redrock Mojave Desert & Route 66 Outpost (exact nz=57 heightfield at z=280 eliminating 4.2m cliff seam,
+ *    sandstone arches & hoodoos, roadside motel, stunt ramps, dust devils, tumbleweeds, parked hangar aircraft)
+ * + Cleanly cut guardrails at all 8 highway intersections & trail entries
+ * + Bounding-box distance culling for MacArthurCausewayGroup, riverMesh, and spatial chunks
+ * + Runtime /models/asset-manifest.json GLB hydration reading `file` and `role` with leading `/`
  */
 export class RegionManager {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null } = {}) {
@@ -157,6 +245,7 @@ export class RegionManager {
     this._physicsBodies = [];
     this._cullableGroups = [];
     this._meadowTimeUniform = { value: 0 };
+    this._disposed = false;
 
     this.group = new THREE.Group();
     this.group.name = 'Leonida5RegionWorld';
@@ -175,7 +264,21 @@ export class RegionManager {
     this.neonMaterials = [];
     this.windsock = null;
     this.cranes = [];
+    this._craneHydrationSlots = [];
+    this._broadleafTransforms = [];
+    this._fernTransforms = [];
+    this._benchTransforms = [];
+    this._hydratedDisposables = [];
+
     this.canyonWaterNormal = null;
+    this.waterfallMat = null;
+    this.waterfallMistSprites = [];
+    this.dustDevils = [];
+    this.tumbleweeds = [];
+    this._mansionPools = [];
+    this._desertRamps = [];
+    this._fireLookout = { x: -885, z: -945, baseY: 54.0, deckY: 66.0 };
+
     this.causewayDeckY = 10.5;
     this.suspensionBridgeY = 21.5;
 
@@ -200,6 +303,7 @@ export class RegionManager {
       { ax: -600, az: 110, bx: -580, bz: 265, w: 10, ya: 16.5, yb: 13.5 },
     ];
 
+    // Switchback trails climbing both Mount Leonida peaks (West Lookout Peak + East Summit Peak)
     this._mountainTrailSegments = [
       { ax: -520, az: -480, bx: -500, bz: -620, w: 8.5, ya: 0, yb: 9.5 },
       { ax: -500, az: -620, bx: -635, bz: -665, w: 8.5, ya: 9.5, yb: 16.5 },
@@ -207,6 +311,11 @@ export class RegionManager {
       { ax: -765, az: -740, bx: -875, bz: -765, w: 8.5, ya: 21.5, yb: 30.0 },
       { ax: -875, az: -765, bx: -775, bz: -875, w: 8.5, ya: 30.0, yb: 44.0 },
       { ax: -775, az: -875, bx: -885, bz: -945, w: 9.5, ya: 44.0, yb: 54.0 },
+      { ax: -885, az: -945, bx: -960, bz: -960, w: 8.5, ya: 54.0, yb: 72.0 },
+      // East Peak switchback spur from (-635, -665) up to (-560, -920)
+      { ax: -635, az: -665, bx: -495, bz: -760, w: 8.0, ya: 16.5, yb: 30.0 },
+      { ax: -495, az: -760, bx: -610, bz: -835, w: 8.0, ya: 30.0, yb: 46.0 },
+      { ax: -610, az: -835, bx: -560, bz: -920, w: 8.5, ya: 46.0, yb: 64.0 },
     ];
 
     this._desertTrailSegments = [
@@ -223,14 +332,17 @@ export class RegionManager {
       { x: -705, z: -45, rInner: 26, rOuter: 44, y: 12.5 },
       { x: -455, z: 205, rInner: 26, rOuter: 44, y: 11.0 },
       { x: -885, z: -945, rInner: 26, rOuter: 48, y: 54.0 },
+      { x: -960, z: -960, rInner: 22, rOuter: 44, y: 72.0 },
+      { x: -560, z: -920, rInner: 24, rOuter: 46, y: 64.0 },
       { x: -460, z: 820, rInner: 175, rOuter: 215, y: 0.4 },
-      { x: 80, z: 640, rInner: 48, rOuter: 76, y: 0.0 },
+      { x: 104, z: 668, rInner: 64, rOuter: 92, y: 0.0 },
     ];
 
     this._disposables = [];
 
     this._buildTextures();
     this._buildSculptedRegionsTerrain();
+    this._buildTransitional4000mSkirt();
     this._buildHighwayLoopAndConnectors();
     this._buildDowntownRooftopsAndCauseway();
     this._buildStarlightHillsRegion();
@@ -242,6 +354,8 @@ export class RegionManager {
     if (typeof window !== 'undefined') {
       window.__regionManager = this;
     }
+
+    this._hydrateFromRuntimeManifest();
   }
 
   _addBody(body) {
@@ -251,9 +365,27 @@ export class RegionManager {
     return body;
   }
 
-  _registerCullable(obj, x, z) {
+  _registerCullable(obj, x, z, bounds = null) {
     if (!obj) return;
-    this._cullableGroups.push({ obj, x, z });
+    let minX = x;
+    let maxX = x;
+    let minZ = z;
+    let maxZ = z;
+    if (bounds) {
+      minX = bounds.minX;
+      maxX = bounds.maxX;
+      minZ = bounds.minZ;
+      maxZ = bounds.maxZ;
+    } else {
+      const box = new THREE.Box3().setFromObject(obj);
+      if (!box.isEmpty()) {
+        minX = box.min.x;
+        maxX = box.max.x;
+        minZ = box.min.z;
+        maxZ = box.max.z;
+      }
+    }
+    this._cullableGroups.push({ obj, x, z, minX, maxX, minZ, maxZ });
   }
 
   updateChunkCulling(focusPos, radiusSq) {
@@ -262,8 +394,10 @@ export class RegionManager {
     const fz = focusPos.z;
     for (let i = 0; i < this._cullableGroups.length; i++) {
       const g = this._cullableGroups[i];
-      const dx = g.x - fx;
-      const dz = g.z - fz;
+      const nx = fx < g.minX ? g.minX : fx > g.maxX ? g.maxX : fx;
+      const nz = fz < g.minZ ? g.minZ : fz > g.maxZ ? g.maxZ : fz;
+      const dx = nx - fx;
+      const dz = nz - fz;
       g.obj.visible = dx * dx + dz * dz <= radiusSq;
     }
   }
@@ -348,17 +482,20 @@ export class RegionManager {
   }
 
   _buildTextures() {
-    this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 18, 90);
-    this.concreteTex = loadPbrTextureSet('concrete', this.maxAnisotropy, 10, 10);
-    this.stuccoTex = loadPbrTextureSet('stucco', this.maxAnisotropy, 4, 4);
-    this.marbleTex = loadPbrTextureSet('marble', this.maxAnisotropy, 8, 8);
-    this.woodTex = loadPbrTextureSet('wood_planks', this.maxAnisotropy, 6, 36);
-    this.grassTex = loadPbrTextureSet('grass', this.maxAnisotropy, 44, 44);
-    this.sandTex = loadPbrTextureSet('sand', this.maxAnisotropy, 56, 34);
+    this.asphaltTex = loadPbrTextureSet('stage11/asphalt_02', this.maxAnisotropy, 18, 90);
+    this.concreteTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 10, 10);
+    this.stuccoTex = loadPbrTextureSet('ultra/art_deco_stucco', this.maxAnisotropy, 4, 4);
+    this.marbleTex = loadPbrTextureSet('ultra/coral_limestone', this.maxAnisotropy, 8, 8);
+    this.woodTex = loadPbrTextureSet('stage11/wood_planks', this.maxAnisotropy, 6, 36);
+    this.grassTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 44, 44);
+    this.sandTex = loadPbrTextureSet('stage11/beach_sand', this.maxAnisotropy, 56, 34);
+    this.canyonRockTex = loadPbrTextureSet('ultra/canyon_rock', this.maxAnisotropy, 36, 36);
     this.meadowBladeTex = createMeadowBladeTextures();
+    this.mistTex = createWaterfallMistTexture();
     this.canyonWaterNormal = createWaterNormalMap();
     this.canyonWaterNormal.repeat.set(8, 34);
     this.canyonWaterNormal.needsUpdate = true;
+    this._disposables.push(this.mistTex, this.canyonWaterNormal);
     this.mansionWinTex = createFacadeWindowTextures({
       cols: 6,
       rows: 2,
@@ -368,21 +505,17 @@ export class RegionManager {
   }
 
   getTerrainHeight(x, z) {
-    // True Atlantic/Bay seabed depth east of shoreline/harbor (z < 280)
     if (x > 54 && z < -125) {
       return Math.max(-4.0, -0.24 - (x - 54) * 0.16);
     }
     if (x > WORLD.waterlineX - 3.0 && z >= -125 && z < 280) {
       return Math.max(-4.2, -0.22 - (x - (WORLD.waterlineX - 3.0)) * 0.18);
     }
-    if (x >= -330 && x <= 190 && z >= -320 && z <= 335) {
-      return 0.0;
-    }
 
     let rawH = 0.0;
 
-    if (x < -290 && z < -260) {
-      const mWeight = smoothstep(-290, -410, x) * smoothstep(-260, -390, z);
+    if (x < -335 && z < -260) {
+      const mWeight = smoothstep(-335, -455, x) * smoothstep(-260, -395, z);
       const peak1 = 84 * Math.exp(-((x + 960) ** 2 + (z + 960) ** 2) / (2 * 185 * 185));
       const peak2 = 66 * Math.exp(-((x + 560) ** 2 + (z + 920) ** 2) / (2 * 165 * 165));
       const peak3 = 52 * Math.exp(-((x + 885) ** 2 + (z + 945) ** 2) / (2 * 130 * 130));
@@ -399,19 +532,21 @@ export class RegionManager {
       rawH += mtn * mWeight;
     }
 
-    if (x < -290 && z >= -320 && z <= 460) {
+    // Starlight Hills starts smoothly west of x = -335 and blends cleanly across z = 280..440 (zero 4.2m cliff seam!)
+    if (x < -335 && z >= -320 && z <= 440) {
       const hWeight =
-        smoothstep(-290, -400, x) *
+        smoothstep(-335, -445, x) *
         smoothstep(-320, -210, z) *
-        (1.0 - smoothstep(330, 460, z));
+        (1.0 - smoothstep(280, 440, z));
       const roll =
         16.5 * fbm2D((x + 900) * 0.0042, (z + 400) * 0.0042, 3) +
         9.0 * Math.exp(-((x + 600) ** 2 + (z - 110) ** 2) / (2 * 180 * 180));
       rawH += roll * hWeight;
     }
 
+    // Redrock Desert starts smoothly south of z = 280 (and z = 335 in the urban east corridor)
     if (z > 280) {
-      const dWeight = smoothstep(280, 410, z);
+      const urbanMask = x >= -335 && x <= 190 ? smoothstep(335, 440, z) : smoothstep(280, 430, z);
       const dunes =
         5.8 * Math.sin(x * 0.018 + z * 0.011) * 0.5 +
         7.5 * fbm2D((x + 1200) * 0.0055, (z + 400) * 0.0055, 4);
@@ -426,7 +561,7 @@ export class RegionManager {
       const mesa3 =
         20 *
         smoothstep(115, 58, Math.hypot(x - 760, z - 940));
-      rawH += (Math.max(0, dunes) + mesa1 + mesa2 + mesa3) * dWeight;
+      rawH += (Math.max(0, dunes) + mesa1 + mesa2 + mesa3) * urbanMask;
     }
 
     for (let i = 0; i < this._padFlattens.length; i++) {
@@ -505,16 +640,18 @@ export class RegionManager {
       },
     });
 
+    // Exact nz = 57 at physStep = 16 -> maxZ = 280 + 57 * 16 = 1192 so iz = 57 hits z = 280 EXACTLY!
     this._createTerrainTile({
       name: 'RedrockDesertTerrain',
       minX: -1200,
       maxX: 1200,
       minZ: 280,
-      maxZ: 1200,
+      maxZ: 1192,
       segX: 160,
       segZ: 86,
       physStep: 16,
-      texture: this.sandTex,
+      forceNz: 57,
+      texture: this.canyonRockTex,
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.016, z * 0.016, 2);
         if (y > 9.5) {
@@ -526,7 +663,21 @@ export class RegionManager {
       },
     });
 
-    // Sealed X [-300..58], Z [-1200..-280] matching BiscayneNorthernBay (west edge x = 54) and eastOceanNorth (x = 56)
+    // 8m southern perimeter border strip (z: 1192..1200)
+    const desertEdgeStrip = new THREE.Mesh(
+      new THREE.PlaneGeometry(2400, 12),
+      new THREE.MeshStandardMaterial({
+        map: this.canyonRockTex.map,
+        normalMap: this.canyonRockTex.normalMap,
+        color: '#b86842',
+        roughness: 0.94,
+      })
+    );
+    desertEdgeStrip.rotation.x = -Math.PI / 2;
+    desertEdgeStrip.position.set(0, 0.0, 1196);
+    desertEdgeStrip.receiveShadow = true;
+    this.group.add(desertEdgeStrip);
+
     const northApron = new THREE.Mesh(
       new THREE.PlaneGeometry(358, 920),
       new THREE.MeshStandardMaterial({
@@ -550,7 +701,51 @@ export class RegionManager {
     this._addBody(northFlatBody);
   }
 
-  _createTerrainTile({ name, minX, maxX, minZ, maxZ, segX, segZ, physStep, texture, colorFn }) {
+  /**
+   * Seamless 4,000m Horizon Transitional Skirt (-2000..2000) surrounding the 2,400m playable terrain
+   * so mountains, rolling hills, redrock dunes, and horizon sea blend organically without cliff edges.
+   */
+  _buildTransitional4000mSkirt() {
+    const skirtMatDesert = new THREE.MeshStandardMaterial({
+      map: this.sandTex.map,
+      color: '#a86440',
+      roughness: 0.95,
+    });
+    const skirtMatMtn = new THREE.MeshStandardMaterial({
+      map: this.grassTex.map,
+      color: '#304b36',
+      roughness: 0.94,
+    });
+
+    const addSkirt = (cx, cz, w, d, mat, baseH = 0) => {
+      const geo = new THREE.PlaneGeometry(w, d, 24, 16);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const wx = cx + pos.getX(i);
+        const wz = cz + pos.getZ(i);
+        const edgeFade = smoothstep(1180, 1480, Math.max(Math.abs(wx), Math.abs(wz)));
+        const h = baseH * edgeFade + fbm2D(wx * 0.004, wz * 0.004, 3) * baseH * 0.65 * edgeFade;
+        pos.setY(i, h);
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(cx, -0.1, cz);
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+      this._disposables.push(geo);
+    };
+
+    // South Redrock 4000m horizon (z: 1200..2000, x: -2000..2000)
+    addSkirt(0, 1600, 4000, 800, skirtMatDesert, 18);
+    // West Mountain & Hill 4000m horizon (x: -2000..-1200, z: -2000..1200)
+    addSkirt(-1600, -400, 800, 3200, skirtMatMtn, 54);
+    // North Mountain 4000m horizon (z: -2000..-1200, x: -1200..1200)
+    addSkirt(0, -1600, 2400, 800, skirtMatMtn, 46);
+    this._disposables.push(skirtMatDesert, skirtMatMtn);
+  }
+
+  _createTerrainTile({ name, minX, maxX, minZ, maxZ, segX, segZ, physStep, forceNz = null, texture, colorFn }) {
     const width = maxX - minX;
     const depth = maxZ - minZ;
     const geo = new THREE.PlaneGeometry(width, depth, segX, segZ);
@@ -591,7 +786,7 @@ export class RegionManager {
     this._disposables.push(geo, mat);
 
     const nx = Math.round(width / physStep);
-    const nz = Math.round(depth / physStep);
+    const nz = forceNz !== null ? forceNz : Math.round(depth / physStep);
     const matrix = [];
     for (let ix = 0; ix <= nx; ix++) {
       const col = [];
@@ -609,6 +804,65 @@ export class RegionManager {
     hfBody.position.set(minX, 0, maxZ);
     hfBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
     this._addBody(hfBody);
+  }
+
+  /**
+   * Computes unblocked sub-intervals [t0, t1] along a highway guardrail side
+   * so all 8 highway intersections, MacArthur Causeway, Route 66 Outpost,
+   * Desert Airstrip, Starlight Hills, and Mount Leonida trail exits are completely open.
+   */
+  _computeOpenGuardrailRanges(seg, side, openings) {
+    const dx = seg.bx - seg.ax;
+    const dz = seg.bz - seg.az;
+    const len = Math.hypot(dx, dz);
+    if (len < 12) return [];
+    const dirX = dx / len;
+    const dirZ = dz / len;
+    const nx = Math.cos(Math.atan2(dx, dz));
+    const nz = -Math.sin(Math.atan2(dx, dz));
+    const halfW = seg.w * 0.5 + 0.65;
+
+    const gaps = [
+      [0, 14],
+      [len - 14, len],
+    ];
+
+    for (const op of openings) {
+      const proj = (op.x - seg.ax) * dirX + (op.z - seg.az) * dirZ;
+      if (proj < -16 || proj > len + 16) continue;
+      const perp = (op.x - seg.ax) * nx + (op.z - seg.az) * nz;
+      const sideSign = side;
+      const distToSide = Math.abs(perp - sideSign * halfW);
+      if (op.bothSides || distToSide < 22 || Math.sign(perp) === sideSign || Math.abs(perp) < 12) {
+        const halfGap = op.halfGap || 14;
+        gaps.push([proj - halfGap, proj + halfGap]);
+      }
+    }
+
+    gaps.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const g of gaps) {
+      const clamped = [Math.max(0, g[0]), Math.min(len, g[1])];
+      if (clamped[1] <= clamped[0]) continue;
+      if (!merged.length || clamped[0] > merged[merged.length - 1][1]) {
+        merged.push(clamped);
+      } else {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], clamped[1]);
+      }
+    }
+
+    const ranges = [];
+    let cursor = 0;
+    for (const [g0, g1] of merged) {
+      if (g0 - cursor > 8) {
+        ranges.push([cursor, g0]);
+      }
+      cursor = Math.max(cursor, g1);
+    }
+    if (len - cursor > 8) {
+      ranges.push([cursor, len]);
+    }
+    return ranges;
   }
 
   _buildHighwayLoopAndConnectors() {
@@ -643,6 +897,27 @@ export class RegionManager {
     const poleMatrices = [];
     const lampHeadMatrices = [];
     const dummy = new THREE.Object3D();
+
+    // All 8 Highway Exits / Intersections + Route 66 Outpost + Airstrip + Mountain + Starlight + Causeway openings
+    const highwayOpenings = [
+      { x: -820, z: -480, halfGap: 18, bothSides: true },
+      { x: -145, z: -480, halfGap: 18, bothSides: true },
+      { x: -520, z: -480, halfGap: 16, bothSides: true }, // Mount Leonida trail entry
+      { x: -820, z: 55, halfGap: 16, bothSides: true },   // Starlight Hills entry
+      { x: -820, z: 640, halfGap: 18, bothSides: true },
+      { x: -460, z: 640, halfGap: 18, bothSides: true },  // Desert Airstrip entry
+      { x: -145, z: 640, halfGap: 18, bothSides: true },
+      { x: 80, z: 640, halfGap: 24, bothSides: true },    // Route 66 Outpost entry
+      { x: 560, z: 640, halfGap: 18, bothSides: true },
+      { x: 560, z: 320, halfGap: 18, bothSides: true },
+      { x: 0, z: 320, halfGap: 18, bothSides: true },
+      { x: -145, z: -310, halfGap: 18, bothSides: true }, // MacArthur Causeway entry
+      { x: -145, z: -270, halfGap: 16, bothSides: true },
+      { x: -145, z: 270, halfGap: 16, bothSides: true },
+      { x: 0, z: 125, halfGap: 16, bothSides: true },
+      { x: 0, z: -140, halfGap: 16, bothSides: true },
+      { x: 0, z: -125, halfGap: 16, bothSides: true },
+    ];
 
     const buildRoadStrip = (seg, isHighway = true, dirtMat = null) => {
       const dx = seg.bx - seg.ax;
@@ -693,6 +968,8 @@ export class RegionManager {
         const midY = (seg.ya + seg.yb) * 0.5 + 0.065;
         const nx = Math.cos(yaw);
         const nz = -Math.sin(yaw);
+        const dirX = dx / len;
+        const dirZ = dz / len;
 
         dummy.rotation.order = 'YXZ';
         dummy.rotation.set(-Math.PI / 2 - pitch, yaw, 0);
@@ -723,36 +1000,43 @@ export class RegionManager {
 
         if (isHighway) {
           for (const side of [-1, 1]) {
-            const rx = midX + nx * side * (halfW + 0.65);
-            const rz = midZ + nz * side * (halfW + 0.65);
-            const ry = midY + 0.55;
+            const ranges = this._computeOpenGuardrailRanges(seg, side, highwayOpenings);
+            for (const [d0, d1] of ranges) {
+              const subLen = d1 - d0;
+              const subMidD = (d0 + d1) * 0.5;
+              const tMid = subMidD / len;
+              const rx = seg.ax + dirX * subMidD + nx * side * (halfW + 0.65);
+              const rz = seg.az + dirZ * subMidD + nz * side * (halfW + 0.65);
+              const ry = THREE.MathUtils.lerp(seg.ya, seg.yb, tMid) + 0.615;
 
-            dummy.rotation.order = 'YXZ';
-            dummy.rotation.set(-pitch, yaw, 0);
-            dummy.position.set(rx, ry, rz);
-            dummy.scale.set(1, 1, len);
-            dummy.updateMatrix();
-            railBeamMatrices.push(dummy.matrix.clone());
-
-            const railBody = new CANNON.Body({ mass: 0 });
-            railBody.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 0.45, len * 0.5)));
-            railBody.position.set(rx, ry, rz);
-            railBody.quaternion.setFromEuler(-pitch, yaw, 0, 'YXZ');
-            this._addBody(railBody);
-
-            this._registerRotatedBoxCollider(rx, rz, 0.22, len * 0.5, yaw);
-
-            const postSteps = Math.max(2, Math.floor(len / 18));
-            for (let p = 0; p <= postSteps; p++) {
-              const pt = p / postSteps;
-              const px = THREE.MathUtils.lerp(seg.ax, seg.bx, pt) + nx * side * (halfW + 0.72);
-              const pz = THREE.MathUtils.lerp(seg.az, seg.bz, pt) + nz * side * (halfW + 0.72);
-              const py = THREE.MathUtils.lerp(seg.ya, seg.yb, pt);
-              dummy.position.set(px, py + 0.4, pz);
-              dummy.rotation.set(0, yaw, 0);
-              dummy.scale.set(1, 1, 1);
+              dummy.rotation.order = 'YXZ';
+              dummy.rotation.set(-pitch, yaw, 0);
+              dummy.position.set(rx, ry, rz);
+              dummy.scale.set(1, 1, subLen);
               dummy.updateMatrix();
-              railPostMatrices.push(dummy.matrix.clone());
+              railBeamMatrices.push(dummy.matrix.clone());
+
+              const railBody = new CANNON.Body({ mass: 0 });
+              railBody.addShape(new CANNON.Box(new CANNON.Vec3(0.16, 0.45, subLen * 0.5)));
+              railBody.position.set(rx, ry, rz);
+              railBody.quaternion.setFromEuler(-pitch, yaw, 0, 'YXZ');
+              this._addBody(railBody);
+
+              this._registerRotatedBoxCollider(rx, rz, 0.22, subLen * 0.5, yaw);
+
+              const postSteps = Math.max(2, Math.floor(subLen / 18));
+              for (let p = 0; p <= postSteps; p++) {
+                const pd = d0 + (subLen * p) / postSteps;
+                const pt = pd / len;
+                const px = seg.ax + dirX * pd + nx * side * (halfW + 0.72);
+                const pz = seg.az + dirZ * pd + nz * side * (halfW + 0.72);
+                const py = THREE.MathUtils.lerp(seg.ya, seg.yb, pt);
+                dummy.position.set(px, py + 0.4, pz);
+                dummy.rotation.set(0, yaw, 0);
+                dummy.scale.set(1, 1, 1);
+                dummy.updateMatrix();
+                railPostMatrices.push(dummy.matrix.clone());
+              }
             }
           }
 
@@ -914,9 +1198,11 @@ export class RegionManager {
     ];
     for (const cs of craneSites) {
       const craneGrp = new THREE.Group();
+      const proceduralVisual = new THREE.Group();
+
       const mast = new THREE.Mesh(new THREE.BoxGeometry(1.4, 18, 1.4), craneMat);
       mast.position.set(cs.x + 5, cs.y + 9, cs.z - 5);
-      craneGrp.add(mast);
+      proceduralVisual.add(mast);
 
       const jibGroup = new THREE.Group();
       jibGroup.position.set(cs.x + 5, cs.y + 18, cs.z - 5);
@@ -930,10 +1216,23 @@ export class RegionManager {
       );
       warnLight.position.set(17.8, 0.8, 0);
       jibGroup.add(jib, counter, warnLight);
-      craneGrp.add(jibGroup);
+      proceduralVisual.add(jibGroup);
+      craneGrp.add(proceduralVisual);
+
       this.group.add(craneGrp);
       this.cranes.push(jibGroup);
-      this._registerCullable(craneGrp, cs.x, cs.z);
+      this._craneHydrationSlots.push({
+        group: craneGrp,
+        proceduralVisual,
+        pos: new THREE.Vector3(cs.x + 5, cs.y, cs.z - 5),
+        targetSize: new THREE.Vector3(28, 22, 6),
+      });
+      this._registerCullable(craneGrp, cs.x, cs.z, {
+        minX: cs.x - 16,
+        maxX: cs.x + 26,
+        minZ: cs.z - 16,
+        maxZ: cs.z + 16,
+      });
     }
 
     const bridgeZ = -310;
@@ -1095,7 +1394,13 @@ export class RegionManager {
     this._addBody(islandBody);
 
     this.group.add(causewayGrp);
-    this._registerCullable(causewayGrp, 140, bridgeZ);
+    // Bounding-box culling across full span [-145..452] x [-354..-266] so Causeway never pops out early
+    this._registerCullable(causewayGrp, 140, bridgeZ, {
+      minX: -145,
+      maxX: 452,
+      minZ: bridgeZ - 44,
+      maxZ: bridgeZ + 44,
+    });
   }
 
   _buildStarlightHillsRegion() {
@@ -1116,6 +1421,10 @@ export class RegionManager {
       color: '#ece4da',
       roughness: 0.45,
     });
+    const poolTileMat = new THREE.MeshStandardMaterial({
+      color: '#1b6d82',
+      roughness: 0.3,
+    });
     const glassMat = new THREE.MeshPhysicalMaterial({
       map: this.mansionWinTex.map,
       emissiveMap: this.mansionWinTex.emissiveMap,
@@ -1126,11 +1435,14 @@ export class RegionManager {
       clearcoat: 0.92,
     });
     const poolWaterMat = new THREE.MeshPhysicalMaterial({
-      color: '#20e2f0',
-      emissive: '#0c88a6',
-      emissiveIntensity: 0.48,
-      roughness: 0.08,
+      color: '#1cd8eb',
+      emissive: '#0a7a96',
+      emissiveIntensity: 0.38,
+      roughness: 0.06,
+      metalness: 0.1,
       clearcoat: 0.95,
+      transparent: true,
+      opacity: 0.86,
     });
     const hedgeMat = new THREE.MeshStandardMaterial({ color: '#275b32', roughness: 0.9 });
     const retainingMat = new THREE.MeshStandardMaterial({
@@ -1178,11 +1490,56 @@ export class RegionManager {
       grp.rotation.y = m.yaw;
       const s = m.scale;
 
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(28 * s, 1.4, 24 * s), marbleMat);
-      deck.position.y = 0.2;
-      deck.receiveShadow = true;
-      deck.castShadow = true;
-      grp.add(deck);
+      // Split terrace deck around a real recessed infinity pool cavity (pool area: lx [4.5..13.9]*s, lz [-7.8..-1.8]*s)
+      const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(18.5 * s, 1.4, 24 * s), marbleMat);
+      mainDeck.position.set(-4.75 * s, 0.2, 0);
+      mainDeck.receiveShadow = true;
+      mainDeck.castShadow = true;
+      grp.add(mainDeck);
+
+      const poolSouthDeck = new THREE.Mesh(new THREE.BoxGeometry(9.5 * s, 1.4, 10.2 * s), marbleMat);
+      poolSouthDeck.position.set(9.25 * s, 0.2, 6.9 * s);
+      poolSouthDeck.receiveShadow = true;
+      grp.add(poolSouthDeck);
+
+      const poolNorthDeck = new THREE.Mesh(new THREE.BoxGeometry(9.5 * s, 1.4, 4.2 * s), marbleMat);
+      poolNorthDeck.position.set(9.25 * s, 0.2, -9.9 * s);
+      poolNorthDeck.receiveShadow = true;
+      grp.add(poolNorthDeck);
+
+      // Real recessed swimmable infinity pool basin (floor at m.y - 0.95, water surface at m.y + 0.72)
+      const poolBasinFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4 * s, 0.25, 6.0 * s), poolTileMat);
+      poolBasinFloor.position.set(9.2 * s, -0.95, -4.8 * s);
+      poolBasinFloor.receiveShadow = true;
+      grp.add(poolBasinFloor);
+
+      // Infinity spill wall on outer east edge + side walls
+      const spillWall = new THREE.Mesh(new THREE.BoxGeometry(0.35 * s, 1.65, 6.0 * s), marbleMat);
+      spillWall.position.set(13.95 * s, -0.1, -4.8 * s);
+      grp.add(spillWall);
+
+      for (const pwz of [-7.75 * s, -1.85 * s]) {
+        const sideWall = new THREE.Mesh(new THREE.BoxGeometry(9.4 * s, 1.75, 0.35 * s), marbleMat);
+        sideWall.position.set(9.2 * s, -0.02, pwz);
+        grp.add(sideWall);
+      }
+
+      const poolWater = new THREE.Mesh(new THREE.PlaneGeometry(9.1 * s, 5.7 * s), poolWaterMat);
+      poolWater.rotation.x = -Math.PI / 2;
+      poolWater.position.set(9.2 * s, 0.72, -4.8 * s);
+      grp.add(poolWater);
+
+      this._mansionPools.push({
+        cx: m.x,
+        cz: m.z,
+        yaw: m.yaw,
+        localCenterX: 9.2 * s,
+        localCenterZ: -4.8 * s,
+        halfW: 4.55 * s,
+        halfD: 2.85 * s,
+        floorY: m.y - 0.82,
+        waterY: m.y + 0.72,
+      });
 
       const wing1 = new THREE.Mesh(new THREE.BoxGeometry(16 * s, 4.6 * s, 12 * s), stuccoMat);
       wing1.position.set(-4 * s, 0.9 + 2.3 * s, -2 * s);
@@ -1203,13 +1560,6 @@ export class RegionManager {
       const soffit = new THREE.Mesh(new THREE.BoxGeometry(18.6 * s, 0.35, 11.6 * s), darkWoodMat);
       soffit.position.set(-1 * s, 0.9 + 4.4 * s, -0.5 * s);
       grp.add(soffit);
-
-      const poolRim = new THREE.Mesh(new THREE.BoxGeometry(9.6 * s, 1.2, 6.2 * s), marbleMat);
-      poolRim.position.set(9.2 * s, 0.3, -4.8 * s);
-      grp.add(poolRim);
-      const poolWater = new THREE.Mesh(new THREE.BoxGeometry(8.8 * s, 0.9, 5.4 * s), poolWaterMat);
-      poolWater.position.set(9.2 * s, 0.5, -4.8 * s);
-      grp.add(poolWater);
 
       for (const hz of [-10.8 * s, 10.8 * s]) {
         const hedge = new THREE.Mesh(new THREE.BoxGeometry(22 * s, 1.3, 1.15), hedgeMat);
@@ -1259,11 +1609,16 @@ export class RegionManager {
         this._addBody(b);
       };
 
-      addRotatedBox(0, 0.2, 0, 14 * s, 0.7, 12 * s);
+      // Physics slabs matching recessed pool opening so players can swim into the pool
+      addRotatedBox(-4.75 * s, 0.2, 0, 9.25 * s, 0.7, 12 * s);
+      addRotatedBox(9.25 * s, 0.2, 6.9 * s, 4.75 * s, 0.7, 5.1 * s);
+      addRotatedBox(9.25 * s, 0.2, -9.9 * s, 4.75 * s, 0.7, 2.1 * s);
+      addRotatedBox(9.2 * s, -0.95, -4.8 * s, 4.7 * s, 0.14, 3.0 * s);
+      addRotatedBox(13.95 * s, -0.1, -4.8 * s, 0.18 * s, 0.82, 3.0 * s);
       addRotatedBox(-4 * s, 0.9 + 2.3 * s, -2 * s, 8 * s, 2.3 * s, 6 * s);
       addRotatedBox(3.5 * s, 0.9 + 2.05 * s, 2.5 * s, 6.75 * s, 2.05 * s, 4.75 * s);
       addRotatedBox(-1 * s, 0.9 + 6.4 * s, -0.5 * s, 9 * s, 2.0 * s, 5.5 * s);
-      this._registerRotatedBoxCollider(m.x, m.z, 12 * s, 10 * s, m.yaw);
+      this._registerRotatedBoxCollider(m.x - 4 * s * cosY, m.z + 4 * s * sinY, 8 * s, 6 * s, m.yaw);
     }
 
     this._scatterHillsideFoliage();
@@ -1277,7 +1632,6 @@ export class RegionManager {
     const crownGeo = new THREE.ConeGeometry(1.75, 4.4, 8);
     const crownMat = new THREE.MeshStandardMaterial({ color: '#2b6136', roughness: 0.85 });
 
-    // Spatial 2x2 chunking across Starlight Hills so updateChunkCulling culls far hills cleanly
     const chunks = new Map();
     const dummy = new THREE.Object3D();
 
@@ -1304,6 +1658,14 @@ export class RegionManager {
       dummy.position.set(tx, ty + 5.8 * sc, tz);
       dummy.updateMatrix();
       ch.crowns.push(dummy.matrix.clone());
+
+      if (i % 4 === 0) {
+        dummy.position.set(tx, ty, tz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        this._broadleafTransforms.push(dummy.matrix.clone());
+      }
     }
 
     for (const ch of chunks.values()) {
@@ -1317,10 +1679,6 @@ export class RegionManager {
     }
   }
 
-  /**
-   * Dense wind-swept crossed grass blade tufts across Starlight Hills & Mount Leonida foothills
-   * with vertex wind animation and spatial chunk culling for 50-60 FPS.
-   */
   _buildHillsideGrassMeadows() {
     const rand = mulberry32(4812);
     const pA = new THREE.PlaneGeometry(1.15, 0.88);
@@ -1411,6 +1769,10 @@ export class RegionManager {
       dummy.scale.set(0.85 + rand() * 0.8, 0.75 + rand() * 0.75, 0.85 + rand() * 0.8);
       dummy.updateMatrix();
       chunks.get(key).matrices.push(dummy.matrix.clone());
+
+      if (i % 18 === 0) {
+        this._fernTransforms.push(dummy.matrix.clone());
+      }
     }
 
     for (const ch of chunks.values()) {
@@ -1448,10 +1810,20 @@ export class RegionManager {
           opacity: 0.92,
         });
     const riverMesh = new THREE.Mesh(riverGeo, riverMat);
+    riverMesh.name = 'LeonidaCanyonRiver';
     riverMesh.position.set(0, -0.45, -840);
     riverMesh.receiveShadow = true;
     this.group.add(riverMesh);
-    this._registerCullable(riverMesh, -725, -840);
+    // Bounding-box distance culling across entire canyon river span
+    this._registerCullable(riverMesh, -725, -840, {
+      minX: -782,
+      maxX: -668,
+      minZ: -1155,
+      maxZ: -525,
+    });
+
+    // Multi-Tier Cascading Mountain Waterfall flowing into Canyon River + Animated Mist Plume
+    this._buildMountainWaterfall(-665, -885);
 
     const bridgeCenterX = -725;
     const bridgeZ = -740;
@@ -1463,6 +1835,12 @@ export class RegionManager {
       normalMap: this.woodTex.normalMap,
       color: '#7c5334',
       roughness: 0.85,
+    });
+    const stoneFootMat = new THREE.MeshStandardMaterial({
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
+      color: '#6b6761',
+      roughness: 0.9,
     });
     const cableMat = new THREE.MeshStandardMaterial({ color: '#3a424d', roughness: 0.4, metalness: 0.82 });
 
@@ -1487,6 +1865,7 @@ export class RegionManager {
     deckBody.position.set(bridgeCenterX, bridgeY - 0.25, bridgeZ);
     this._addBody(deckBody);
 
+    // Ground both West & East canyon suspension bridge piers all the way into the canyon floor
     for (const towerX of [bridgeCenterX - 28, bridgeCenterX + 28]) {
       for (const sideZ of [-3.6, 3.6]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.65, 11.5, 0.65), timberMat);
@@ -1498,9 +1877,18 @@ export class RegionManager {
       crossBeam.position.set(towerX, bridgeY + 10.2, bridgeZ);
       bridgeGrp.add(crossBeam);
 
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, 18, 8.0), timberMat);
-      pier.position.set(towerX, bridgeY - 9.0, bridgeZ);
+      const terrainBedY = this.getTerrainHeight(towerX, bridgeZ);
+      const baseBottomY = Math.min(-3.2, terrainBedY - 2.0);
+      const pierHeight = bridgeY - baseBottomY;
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(2.6, pierHeight, 8.2), stoneFootMat);
+      pier.position.set(towerX, baseBottomY + pierHeight * 0.5, bridgeZ);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
       bridgeGrp.add(pier);
+
+      const footing = new THREE.Mesh(new THREE.BoxGeometry(4.0, 2.2, 9.6), stoneFootMat);
+      footing.position.set(towerX, baseBottomY + 1.1, bridgeZ);
+      bridgeGrp.add(footing);
     }
 
     for (const sideZ of [-3.55, 3.55]) {
@@ -1534,47 +1922,15 @@ export class RegionManager {
       this._addBody(rCol);
     }
     this.group.add(bridgeGrp);
-    this._registerCullable(bridgeGrp, bridgeCenterX, bridgeZ);
+    this._registerCullable(bridgeGrp, bridgeCenterX, bridgeZ, {
+      minX: bridgeCenterX - 45,
+      maxX: bridgeCenterX + 45,
+      minZ: bridgeZ - 10,
+      maxZ: bridgeZ + 10,
+    });
 
-    const tx = -885;
-    const tz = -945;
-    const ty = 54.0;
-    const tower = new THREE.Group();
-    tower.position.set(tx, ty, tz);
-    for (const lx of [-2.4, 2.4]) {
-      for (const lz of [-2.4, 2.4]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.4, 12, 0.4), timberMat);
-        leg.position.set(lx, 6, lz);
-        leg.castShadow = true;
-        tower.add(leg);
-      }
-    }
-    const obsDeck = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.45, 8.2), timberMat);
-    obsDeck.position.y = 12.0;
-    obsDeck.castShadow = true;
-    tower.add(obsDeck);
-
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.2, 5.2), timberMat);
-    cabin.position.y = 13.8;
-    cabin.castShadow = true;
-    tower.add(cabin);
-
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(4.4, 2.2, 4), new THREE.MeshStandardMaterial({ color: '#39523f', roughness: 0.7 }));
-    roof.position.y = 16.5;
-    roof.rotation.y = Math.PI / 4;
-    tower.add(roof);
-
-    const towerBeacon = new THREE.PointLight('#ffba66', 18, 36, 1.5);
-    towerBeacon.position.set(0, 14.2, 0);
-    tower.add(towerBeacon);
-    this.group.add(tower);
-    this._registerCullable(tower, tx, tz);
-    this._registerBoxCollider(tx, tz, 3.0, 3.0);
-
-    const towerBody = new CANNON.Body({ mass: 0 });
-    towerBody.addShape(new CANNON.Box(new CANNON.Vec3(3.0, 8.0, 3.0)));
-    towerBody.position.set(tx, ty + 8.0, tz);
-    this._addBody(towerBody);
+    // Enterable Summit Fire Lookout Tower at (-885, 54, -945) with climbable staircase, catwalk & open cabin
+    this._buildEnterableFireLookout(timberMat, stoneFootMat);
 
     const rand = mulberry32(7171);
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 6.4, 7);
@@ -1655,6 +2011,232 @@ export class RegionManager {
     }
   }
 
+  _buildMountainWaterfall(wx, wz) {
+    const wfGroup = new THREE.Group();
+    wfGroup.name = 'MountLeonidaWaterfall';
+
+    const rockMat = new THREE.MeshStandardMaterial({
+      map: this.canyonRockTex.map,
+      normalMap: this.canyonRockTex.normalMap,
+      color: '#5c5b59',
+      roughness: 0.92,
+    });
+
+    this.waterfallMat = new THREE.MeshPhysicalMaterial({
+      color: '#7be3f5',
+      emissive: '#1e6e82',
+      emissiveIntensity: 0.32,
+      roughness: 0.14,
+      metalness: 0.06,
+      normalMap: this.canyonWaterNormal,
+      normalScale: new THREE.Vector2(1.2, 1.2),
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+    });
+
+    const foamPoolMat = new THREE.MeshBasicMaterial({
+      color: '#d9f6ff',
+      transparent: true,
+      opacity: 0.62,
+    });
+
+    // Three cascading cliff shelves dropping from x = -665 (y=24) down into canyon river at x = -715 (y=-0.4)
+    const tiers = [
+      { ax: wx + 12, ay: 22.5, bx: wx - 2, by: 13.5, w: 9.0 },
+      { ax: wx - 2, ay: 13.5, bx: wx - 18, by: 5.5, w: 11.5 },
+      { ax: wx - 18, ay: 5.5, bx: wx - 42, by: -0.45, w: 14.5 },
+    ];
+
+    for (let i = 0; i < tiers.length; i++) {
+      const t = tiers[i];
+      const dx = t.bx - t.ax;
+      const dy = t.by - t.ay;
+      const len = Math.hypot(dx, dy);
+      const slope = Math.atan2(dy, Math.abs(dx));
+
+      const chute = new THREE.Mesh(new THREE.PlaneGeometry(len, t.w, 6, 4), this.waterfallMat);
+      chute.position.set((t.ax + t.bx) * 0.5, (t.ay + t.by) * 0.5, wz);
+      chute.rotation.order = 'YXZ';
+      chute.rotation.x = -Math.PI / 2;
+      chute.rotation.y = 0;
+      chute.rotation.z = 0;
+      // Rotate chute around Z to pitch down toward -X
+      const holder = new THREE.Group();
+      holder.position.set((t.ax + t.bx) * 0.5, (t.ay + t.by) * 0.5, wz);
+      holder.rotation.z = -slope;
+      chute.position.set(0, 0, 0);
+      holder.add(chute);
+      wfGroup.add(holder);
+
+      // Ledge rocks & frothy plunge pool
+      const ledge = new THREE.Mesh(new THREE.CylinderGeometry(t.w * 0.55, t.w * 0.7, 2.8, 9), rockMat);
+      ledge.position.set(t.bx, t.by - 1.2, wz);
+      ledge.castShadow = true;
+      ledge.receiveShadow = true;
+      wfGroup.add(ledge);
+
+      const poolFoam = new THREE.Mesh(new THREE.CircleGeometry(t.w * 0.58, 16), foamPoolMat);
+      poolFoam.rotation.x = -Math.PI / 2;
+      poolFoam.position.set(t.bx - 1.5, t.by + 0.22, wz);
+      wfGroup.add(poolFoam);
+    }
+
+    // Animated rising mist sprites at plunge base
+    for (let m = 0; m < 10; m++) {
+      const spMat = new THREE.SpriteMaterial({
+        map: this.mistTex,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(spMat);
+      const bx = wx - 38 + (m % 3) * 4.5;
+      const bz = wz + ((m % 5) - 2) * 3.2;
+      sprite.position.set(bx, 0.8 + (m % 4) * 1.1, bz);
+      sprite.scale.set(7.5, 5.5, 1);
+      wfGroup.add(sprite);
+      this.waterfallMistSprites.push({ sprite, baseX: bx, baseY: 0.6, baseZ: bz, phase: m * 0.65 });
+    }
+
+    this.group.add(wfGroup);
+    this._registerCullable(wfGroup, wx - 16, wz, {
+      minX: wx - 55,
+      maxX: wx + 25,
+      minZ: wz - 22,
+      maxZ: wz + 22,
+    });
+  }
+
+  _buildEnterableFireLookout(timberMat, stoneFootMat) {
+    const { x: tx, z: tz, baseY: ty, deckY } = this._fireLookout;
+    const tower = new THREE.Group();
+    tower.name = 'MountLeonidaFireLookout';
+    tower.position.set(tx, ty, tz);
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: this.woodTex.map,
+      normalMap: this.woodTex.normalMap,
+      color: '#6e492e',
+      roughness: 0.8,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#9ee8ff',
+      roughness: 0.08,
+      transparent: true,
+      opacity: 0.36,
+      clearcoat: 0.9,
+    });
+
+    // Concrete foundation pad
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.6, 9.6), stoneFootMat);
+    pad.position.y = 0.2;
+    pad.receiveShadow = true;
+    tower.add(pad);
+
+    // 4 Corner Support Legs (leaving interior stairs and cabin completely open)
+    for (const lx of [-3.2, 3.2]) {
+      for (const lz of [-3.2, 3.2]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 12.2, 0.45), timberMat);
+        leg.position.set(lx, 6.1, lz);
+        leg.castShadow = true;
+        tower.add(leg);
+
+        const legBody = new CANNON.Body({ mass: 0 });
+        legBody.addShape(new CANNON.Box(new CANNON.Vec3(0.24, 6.1, 0.24)));
+        legBody.position.set(tx + lx, ty + 6.1, tz + lz);
+        this._addBody(legBody);
+      }
+    }
+
+    // Climbable Wooden Exterior Staircase along East side (lx = +4.4, rising from lz = +5.2 up to lz = -4.2, y = 0 -> 12.0)
+    const stairRise = deckY - ty;
+    const stairRun = 9.4;
+    const stairSteps = 22;
+    for (let s = 0; s < stairSteps; s++) {
+      const f = (s + 0.5) / stairSteps;
+      const step = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.16, 0.52), floorMat);
+      step.position.set(4.4, f * stairRise, 5.2 - f * stairRun);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      tower.add(step);
+    }
+    const stairHyp = Math.hypot(stairRun, stairRise);
+    const stairPitch = Math.atan2(stairRise, stairRun);
+    const stairBody = new CANNON.Body({ mass: 0 });
+    stairBody.addShape(new CANNON.Box(new CANNON.Vec3(0.95, 0.18, stairHyp * 0.5)));
+    stairBody.position.set(tx + 4.4, ty + stairRise * 0.5 - 0.16, tz + 0.5);
+    stairBody.quaternion.setFromEuler(stairPitch, 0, 0);
+    this._addBody(stairBody);
+
+    // Observation Deck & Catwalk (y = 12.0)
+    const obsDeck = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.42, 10.6), floorMat);
+    obsDeck.position.y = 12.0 - 0.21;
+    obsDeck.castShadow = true;
+    obsDeck.receiveShadow = true;
+    tower.add(obsDeck);
+
+    const deckBody = new CANNON.Body({ mass: 0 });
+    deckBody.addShape(new CANNON.Box(new CANNON.Vec3(5.3, 0.21, 5.3)));
+    deckBody.position.set(tx, deckY - 0.21, tz);
+    this._addBody(deckBody);
+
+    // Catwalk Safety Railings (with open entry gap at East stair top lx = 4.4, lz = -4.2..-2.4)
+    const addDeckRail = (lx, lz, w, d) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(w, 1.05, d), timberMat);
+      rail.position.set(lx, 12.52, lz);
+      rail.castShadow = true;
+      tower.add(rail);
+    };
+    addDeckRail(0, 5.1, 10.4, 0.14);
+    addDeckRail(-5.1, 0, 0.14, 10.4);
+    addDeckRail(0, -5.1, 8.2, 0.14);
+    addDeckRail(5.1, 1.4, 0.14, 7.2);
+
+    // Enterable Observation Cabin (walls with open doorway on East side lz = [-1.1..1.1] + wrap-around windows)
+    const cabH = 3.2;
+    const addCabWall = (lx, lz, w, d, h = cabH, mat = timberMat) => {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      wall.position.set(lx, 12.0 + h * 0.5, lz);
+      wall.castShadow = true;
+      tower.add(wall);
+    };
+    // Lower waist walls
+    addCabWall(0, -2.8, 5.6, 0.22, 1.15);
+    addCabWall(0, 2.8, 5.6, 0.22, 1.15);
+    addCabWall(-2.8, 0, 0.22, 5.6, 1.15);
+    // East wall split around doorway
+    addCabWall(2.8, -1.9, 0.22, 1.8, cabH);
+    addCabWall(2.8, 1.9, 0.22, 1.8, cabH);
+    // Panorama observation glass windows
+    addCabWall(0, -2.8, 5.2, 0.08, 1.8, glassMat);
+    addCabWall(0, 2.8, 5.2, 0.08, 1.8, glassMat);
+    addCabWall(-2.8, 0, 0.08, 5.2, 1.8, glassMat);
+
+    // Interior Fire-Spotter Map Table & Radio Desk
+    const mapTable = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.9, 1.5), timberMat);
+    mapTable.position.set(-0.3, 12.45, 0);
+    tower.add(mapTable);
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(5.2, 2.4, 4), new THREE.MeshStandardMaterial({ color: '#39523f', roughness: 0.7 }));
+    roof.position.y = 16.4;
+    roof.rotation.y = Math.PI / 4;
+    roof.castShadow = true;
+    tower.add(roof);
+
+    const towerBeacon = new THREE.PointLight('#ffba66', 18, 36, 1.5);
+    towerBeacon.position.set(0, 14.2, 0);
+    tower.add(towerBeacon);
+
+    this.group.add(tower);
+    this._registerCullable(tower, tx, tz, {
+      minX: tx - 8,
+      maxX: tx + 8,
+      minZ: tz - 8,
+      maxZ: tz + 8,
+    });
+  }
+
   _buildRedrockDesertRegion() {
     const rand = mulberry32(6666);
 
@@ -1714,40 +2296,172 @@ export class RegionManager {
       this._registerCullable(grp, ch.cx, ch.cz);
     }
 
+    // Sculpted Sandstone Rock Arches & Stepped Hoodoo Strata
     const archMat = new THREE.MeshStandardMaterial({
-      map: this.sandTex.map,
-      normalMap: this.sandTex.normalMap,
-      color: '#a84f30',
+      map: this.canyonRockTex.map,
+      normalMap: this.canyonRockTex.normalMap,
+      color: '#b05435',
       roughness: 0.92,
     });
     const archSpots = [
       { x: 240, z: 880, rotY: 0.25, scale: 1.15 },
       { x: -190, z: 905, rotY: -0.35, scale: 1.0 },
+      { x: -580, z: 510, rotY: 0.55, scale: 1.25 },
     ];
     for (const as of archSpots) {
       const ay = this.getTerrainHeight(as.x, as.z);
+      const archGrp = new THREE.Group();
+      archGrp.position.set(as.x, ay - 0.8, as.z);
+      archGrp.rotation.y = as.rotY;
+
       const archGeo = new THREE.TorusGeometry(13.5 * as.scale, 2.8 * as.scale, 9, 22, Math.PI);
       const arch = new THREE.Mesh(archGeo, archMat);
-      arch.position.set(as.x, ay - 0.8, as.z);
-      arch.rotation.y = as.rotY;
       arch.castShadow = true;
       arch.receiveShadow = true;
-      this.group.add(arch);
-      this._registerCullable(arch, as.x, as.z);
+      archGrp.add(arch);
 
       for (const side of [-1, 1]) {
+        const plinth = new THREE.Mesh(new THREE.CylinderGeometry(3.4 * as.scale, 4.8 * as.scale, 4.2, 8), archMat);
+        plinth.position.set(side * 13.5 * as.scale, 1.8, 0);
+        plinth.castShadow = true;
+        archGrp.add(plinth);
+
         const px = as.x + Math.cos(as.rotY) * side * 13.5 * as.scale;
         const pz = as.z - Math.sin(as.rotY) * side * 13.5 * as.scale;
         const pBody = new CANNON.Body({ mass: 0 });
-        pBody.addShape(new CANNON.Cylinder(2.9 * as.scale, 3.3 * as.scale, 10, 8));
+        pBody.addShape(new CANNON.Cylinder(3.2 * as.scale, 4.2 * as.scale, 10, 8));
         pBody.position.set(px, ay + 4.5, pz);
         this._addBody(pBody);
-        this.obstacles.push({ x: px, z: pz, radius: 3.3 * as.scale });
+        this.obstacles.push({ x: px, z: pz, radius: 3.6 * as.scale });
       }
+      this.group.add(archGrp);
+      this._registerCullable(archGrp, as.x, as.z);
     }
 
+    // Desert Stunt Ramps (with chevron stripes, Cannon-es collision, & ground sampling)
+    this._buildDesertStuntRamp(-280, 725, 0.25);
+    this._buildDesertStuntRamp(215, 760, -0.4);
+
+    // Swirling Dust Devils & Rolling Tumbleweeds
+    this._buildDustDevilsAndTumbleweeds();
+
     this._buildRoute66Outpost(80, 674);
+    this._buildRoute66Motel(136, 680);
     this._buildDesertAirstrip(-460, 820);
+  }
+
+  _buildDesertStuntRamp(rx, rz, rotY) {
+    const ry = this.getTerrainHeight(rx, rz);
+    const len = 14.0;
+    const width = 6.2;
+    const rise = 3.2;
+    const pitch = Math.atan2(rise, len);
+    const hyp = Math.hypot(len, rise);
+
+    const rampGrp = new THREE.Group();
+    rampGrp.position.set(rx, ry, rz);
+    rampGrp.rotation.y = rotY;
+
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: this.woodTex.map,
+      color: '#9c6c3b',
+      roughness: 0.78,
+    });
+    const hazardMat = new THREE.MeshBasicMaterial({ color: '#ffbe2b' });
+
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(width, 0.36, hyp), deckMat);
+    deck.position.set(0, rise * 0.5 - 0.18 * Math.cos(pitch), 0);
+    deck.rotation.x = pitch;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    rampGrp.add(deck);
+
+    for (const sx of [-width * 0.44, width * 0.44]) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.4, hyp), hazardMat);
+      stripe.position.set(sx, rise * 0.5 - 0.16, 0);
+      stripe.rotation.x = pitch;
+      rampGrp.add(stripe);
+    }
+
+    const support = new THREE.Mesh(new THREE.BoxGeometry(width - 0.4, rise, 1.4), deckMat);
+    support.position.set(0, rise * 0.5, -len * 0.45);
+    support.castShadow = true;
+    rampGrp.add(support);
+
+    this.group.add(rampGrp);
+    this._registerCullable(rampGrp, rx, rz);
+
+    const rampBody = new CANNON.Body({ mass: 0 });
+    rampBody.addShape(new CANNON.Box(new CANNON.Vec3(width * 0.5, 0.18, hyp * 0.5)));
+    rampBody.position.set(rx, ry + rise * 0.5 - 0.18 * Math.cos(pitch), rz);
+    rampBody.quaternion.setFromEuler(pitch, rotY, 0, 'YXZ');
+    this._addBody(rampBody);
+
+    this._desertRamps.push({ x: rx, z: rz, y: ry, rotY, halfW: width * 0.5, halfL: len * 0.5, rise });
+  }
+
+  _buildDustDevilsAndTumbleweeds() {
+    const rand = mulberry32(9901);
+    const dustMat = new THREE.MeshBasicMaterial({
+      color: '#d99e72',
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this._disposables.push(dustMat);
+
+    const devilCenters = [
+      { x: -160, z: 780 },
+      { x: 180, z: 860 },
+      { x: -640, z: 740 },
+    ];
+    for (let i = 0; i < devilCenters.length; i++) {
+      const dc = devilCenters[i];
+      const devil = new THREE.Group();
+      for (let r = 0; r < 6; r++) {
+        const ring = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.6 + r * 0.75, 0.9 + r * 0.65, 2.2, 12, 1, true),
+          dustMat
+        );
+        ring.position.y = 1.1 + r * 2.0;
+        devil.add(ring);
+      }
+      const gy = this.getTerrainHeight(dc.x, dc.z);
+      devil.position.set(dc.x, gy, dc.z);
+      this.group.add(devil);
+      this.dustDevils.push({
+        group: devil,
+        cx: dc.x,
+        cz: dc.z,
+        radius: 36 + i * 14,
+        phase: i * 2.1,
+      });
+    }
+
+    const tumbleMat = new THREE.MeshStandardMaterial({
+      color: '#8f6f46',
+      roughness: 0.96,
+      wireframe: true,
+    });
+    const tumbleGeo = new THREE.IcosahedronGeometry(0.55, 1);
+    this._disposables.push(tumbleMat, tumbleGeo);
+
+    for (let i = 0; i < 10; i++) {
+      const tw = new THREE.Mesh(tumbleGeo, tumbleMat);
+      tw.castShadow = true;
+      const sx = -720 + rand() * 1200;
+      const sz = 440 + rand() * 520;
+      tw.position.set(sx, this.getTerrainHeight(sx, sz) + 0.55, sz);
+      this.group.add(tw);
+      this.tumbleweeds.push({
+        mesh: tw,
+        anchorX: sx,
+        anchorZ: sz,
+        phase: rand() * Math.PI * 2,
+        speed: 3.5 + rand() * 2.5,
+      });
+    }
   }
 
   _buildRoute66Outpost(ox, oz) {
@@ -1885,6 +2599,165 @@ export class RegionManager {
     this._registerCullable(outpost, ox, oz);
   }
 
+  _buildRoute66Motel(mx, mz) {
+    const motel = new THREE.Group();
+    motel.name = 'Route66StarlightMotel';
+    motel.position.set(mx, 0, mz);
+
+    const concreteMat = new THREE.MeshStandardMaterial({
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
+      color: '#b8ac9c',
+      roughness: 0.86,
+    });
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: this.stuccoTex.map,
+      normalMap: this.stuccoTex.normalMap,
+      color: '#edd4b8',
+      roughness: 0.8,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#3b8b9c', roughness: 0.6 });
+    const doorMat = new THREE.MeshStandardMaterial({ color: '#d9483b', roughness: 0.55 });
+    const postMat = new THREE.MeshStandardMaterial({ color: '#efe7dc', roughness: 0.6 });
+
+    const lot = new THREE.Mesh(new THREE.BoxGeometry(36, 0.12, 24), concreteMat);
+    lot.position.y = 0.06;
+    lot.receiveShadow = true;
+    motel.add(lot);
+
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(28, 3.8, 7.2), wallMat);
+    wing.position.set(0, 1.9, 5.5);
+    wing.castShadow = true;
+    wing.receiveShadow = true;
+    motel.add(wing);
+
+    const overhang = new THREE.Mesh(new THREE.BoxGeometry(29.2, 0.32, 9.8), roofMat);
+    overhang.position.set(0, 3.9, 4.3);
+    overhang.castShadow = true;
+    motel.add(overhang);
+
+    for (let dx = -10.5; dx <= 10.5; dx += 4.2) {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.2, 0.12), doorMat);
+      door.position.set(dx, 1.15, 1.88);
+      motel.add(door);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 3.8, 6), postMat);
+      post.position.set(dx + 2.1, 1.9, -0.3);
+      post.castShadow = true;
+      motel.add(post);
+    }
+
+    const motelSignTex = createNeonSignTexture('STARLIGHT MOTEL', {
+      subtext: 'VACANCY · AIR COOLED',
+      color: '#ff4eb8',
+      accentColor: '#3cf2ff',
+    });
+    const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 7.2, 8), postMat);
+    signPole.position.set(-14, 3.6, -7.5);
+    motel.add(signPole);
+
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(6.6, 2.5, 0.4),
+      [
+        roofMat, roofMat, roofMat, roofMat,
+        new THREE.MeshBasicMaterial({ map: motelSignTex }),
+        new THREE.MeshBasicMaterial({ map: motelSignTex }),
+      ]
+    );
+    signBoard.position.set(-14, 6.8, -7.5);
+    motel.add(signBoard);
+
+    this.group.add(motel);
+    this._registerCullable(motel, mx, mz);
+
+    const mBody = new CANNON.Body({ mass: 0 });
+    mBody.addShape(new CANNON.Box(new CANNON.Vec3(14, 2.0, 3.6)));
+    mBody.position.set(mx, 2.0, mz + 5.5);
+    this._addBody(mBody);
+    this._registerBoxCollider(mx, mz + 5.5, 14, 3.6);
+  }
+
+  _buildParkedAircraft(px, py, pz, yaw, bodyColor, accentColor) {
+    const plane = new THREE.Group();
+    plane.position.set(px, py, pz);
+    plane.rotation.y = yaw;
+
+    const fuseMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.35, metalness: 0.25 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.35 });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: '#1b2c3b', roughness: 0.08, clearcoat: 0.9 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: '#181a1e', roughness: 0.85 });
+    const propMat = new THREE.MeshStandardMaterial({ color: '#2b303a', roughness: 0.3, metalness: 0.82 });
+
+    // Fuselage & nose cowling
+    const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 6.8, 12), fuseMat);
+    fuselage.rotation.x = Math.PI / 2;
+    fuselage.position.set(0, 1.45, 0);
+    fuselage.castShadow = true;
+    plane.add(fuselage);
+
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.68, 1.5, 12), stripeMat);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 1.45, 4.15);
+    nose.castShadow = true;
+    plane.add(nose);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.65, 2.2), glassMat);
+    canopy.position.set(0, 1.98, 1.1);
+    plane.add(canopy);
+
+    // High-mount swept bush wings + struts
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.16, 1.85), fuseMat);
+    wing.position.set(0, 2.38, 0.75);
+    wing.castShadow = true;
+    plane.add(wing);
+
+    const wingTipL = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.18, 1.88), stripeMat);
+    wingTipL.position.set(-5.6, 2.38, 0.75);
+    const wingTipR = wingTipL.clone();
+    wingTipR.position.x = 5.6;
+    plane.add(wingTipL, wingTipR);
+
+    for (const sx of [-1, 1]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.55, 6), propMat);
+      strut.rotation.z = sx * 0.75;
+      strut.position.set(sx * 1.45, 1.78, 0.75);
+      plane.add(strut);
+    }
+
+    // Tail fin & horizontal stabilizer
+    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.65, 1.25), stripeMat);
+    vFin.position.set(0, 2.25, -3.1);
+    vFin.castShadow = true;
+    const hStab = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.12, 0.95), fuseMat);
+    hStab.position.set(0, 1.58, -3.15);
+    plane.add(vFin, hStab);
+
+    // Propeller blades
+    const propA = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.16, 0.05), propMat);
+    propA.position.set(0, 1.45, 4.95);
+    const propB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.3, 0.05), propMat);
+    propB.position.set(0, 1.45, 4.95);
+    plane.add(propA, propB);
+
+    // Tricycle landing gear
+    const gearCoords = [
+      [0, 0.35, 3.0],
+      [-1.15, 0.35, -0.35],
+      [1.15, 0.35, -0.35],
+    ];
+    for (const [gx, gy, gz] of gearCoords) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.0, 6), propMat);
+      leg.position.set(gx, gy + 0.45, gz);
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), tireMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(gx, gy, gz);
+      wheel.castShadow = true;
+      plane.add(leg, wheel);
+    }
+
+    return plane;
+  }
+
   _buildDesertAirstrip(ax, az) {
     const airstrip = new THREE.Group();
     airstrip.position.set(ax, 0.4, az);
@@ -1928,7 +2801,7 @@ export class RegionManager {
     const runwayMarkings = buildInstanced(dashGeo, stripeMat, markingMatrices);
     if (runwayMarkings) airstrip.add(runwayMarkings);
 
-    for (const hx of [-65, -20]) {
+    for (const [idx, hx] of [-65, -20].entries()) {
       const hz = -36;
       const hangar = new THREE.Group();
       hangar.position.set(hx, 0, hz);
@@ -1947,6 +2820,23 @@ export class RegionManager {
       hangar.add(wallL, wallR, roof);
       airstrip.add(hangar);
 
+      // Parked aircraft inside each hangar (facing south toward runway)
+      const parkedPlane = this._buildParkedAircraft(
+        hx,
+        0.16,
+        hz + 1.5,
+        0,
+        idx === 0 ? '#f2ece4' : '#d6e3eb',
+        idx === 0 ? '#d9483b' : '#2579a8'
+      );
+      airstrip.add(parkedPlane);
+
+      const pBody = new CANNON.Body({ mass: 0 });
+      pBody.addShape(new CANNON.Box(new CANNON.Vec3(5.6, 1.4, 3.8)));
+      pBody.position.set(ax + hx, 1.5, az + hz + 1.5);
+      this._addBody(pBody);
+      this._registerBoxCollider(ax + hx, az + hz + 1.5, 5.6, 3.8);
+
       for (const sx of [-12, 12]) {
         const wBody = new CANNON.Body({ mass: 0 });
         wBody.addShape(new CANNON.Box(new CANNON.Vec3(0.55, 4.5, 14)));
@@ -1955,6 +2845,11 @@ export class RegionManager {
         this._registerBoxCollider(ax + hx + sx, az + hz, 0.6, 14);
       }
     }
+
+    // Additional bush plane parked on tarmac apron
+    const apronPlane = this._buildParkedAircraft(24, 0.16, -24, Math.PI * 0.35, '#f2d98d', '#b83232');
+    airstrip.add(apronPlane);
+    this._registerBoxCollider(ax + 24, az - 24, 4.8, 4.8);
 
     const ctrlTower = new THREE.Mesh(new THREE.BoxGeometry(6.5, 14, 6.5), rustMat);
     ctrlTower.position.set(42, 7, -34);
@@ -2058,7 +2953,153 @@ export class RegionManager {
     makeWall(b.minX - 2, 12, 0, 2, 24, 1220);
   }
 
-  sampleGroundHeight(x, z) {
+  _trackHydratedPart(part) {
+    this._hydratedDisposables.push(part.geometry);
+    const mats = Array.isArray(part.material) ? part.material : [part.material];
+    for (const m of mats) {
+      this._hydratedDisposables.push(m);
+      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
+        if (m[key]) this._hydratedDisposables.push(m[key]);
+      }
+    }
+  }
+
+  _spawnInstancedGltf(parts, transforms, { castShadow = true, receiveShadow = true } = {}) {
+    if (!parts.length || !transforms.length) return;
+    for (const part of parts) {
+      this._trackHydratedPart(part);
+      const inst = buildInstanced(part.geometry, part.material, transforms, { castShadow, receiveShadow });
+      if (inst) {
+        this.group.add(inst);
+      }
+    }
+  }
+
+  /**
+   * Hydrates cranes, broadleaf trees, fern clusters, and benches across the 5 regions
+   * from /models/asset-manifest.json reading `file` and `role` with leading `/`.
+   */
+  async _hydrateFromRuntimeManifest() {
+    if (typeof fetch !== 'function') return;
+    try {
+      const res = await fetch('/models/asset-manifest.json');
+      if (!res.ok) return;
+      const manifest = await res.json();
+      const entries = parseManifestEntries(manifest);
+      if (!entries.length || this._disposed) return;
+
+      const loader = new GLTFLoader();
+      const findEntry = (regex) => entries.find((e) => regex.test(e.role) || regex.test(e.url.toLowerCase()));
+      const loadOnce = async (entry) => {
+        if (!entry) return null;
+        try {
+          const gltf = await loader.loadAsync(entry.url);
+          if (this._disposed || !gltf?.scene) return null;
+          return gltf.scene;
+        } catch {
+          return null;
+        }
+      };
+
+      const [craneScene, broadleafScene, fernScene] = await Promise.all([
+        loadOnce(findEntry(/crane|tower-crane/)),
+        loadOnce(findEntry(/broadleaf|oak/)),
+        loadOnce(findEntry(/fern|undergrowth/)),
+      ]);
+
+      if (this._disposed) return;
+
+      if (craneScene && this._craneHydrationSlots.length) {
+        const box = new THREE.Box3().setFromObject(craneScene);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+
+        for (const slot of this._craneHydrationSlots) {
+          const clone = craneScene.clone(true);
+          const scale = Math.min(
+            slot.targetSize.x / Math.max(size.x, 0.01),
+            slot.targetSize.y / Math.max(size.y, 0.01)
+          );
+          clone.scale.setScalar(scale);
+          clone.position.set(
+            slot.pos.x - center.x * scale,
+            slot.pos.y - box.min.y * scale,
+            slot.pos.z - center.z * scale
+          );
+          clone.traverse((c) => {
+            if (c.isMesh) {
+              c.castShadow = true;
+              c.receiveShadow = true;
+              if (c.geometry) this._hydratedDisposables.push(c.geometry);
+              const mats = Array.isArray(c.material) ? c.material : [c.material];
+              mats.forEach((m) => m && this._hydratedDisposables.push(m));
+            }
+          });
+          slot.proceduralVisual.visible = false;
+          slot.group.add(clone);
+        }
+      }
+
+      if (broadleafScene && this._broadleafTransforms.length) {
+        const parts = extractGltfParts(broadleafScene, new THREE.Vector3(6.8, 8.8, 6.8), true);
+        this._spawnInstancedGltf(parts, this._broadleafTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      if (fernScene && this._fernTransforms.length) {
+        const parts = extractGltfParts(fernScene, new THREE.Vector3(1.6, 1.0, 1.6), true);
+        this._spawnInstancedGltf(parts, this._fernTransforms, { castShadow: false, receiveShadow: true });
+      }
+    } catch {
+      // Optional runtime manifest absent or empty; detailed procedural assets remain active
+    }
+  }
+
+  sampleGroundHeight(x, z, currentY = 0.5) {
+    // Fire Lookout Tower staircase, catwalk & enterable cabin floor
+    const fl = this._fireLookout;
+    if (x >= fl.x - 5.4 && x <= fl.x + 5.4 && z >= fl.z - 5.4 && z <= fl.z + 5.4) {
+      const lx = x - fl.x;
+      const lz = z - fl.z;
+      if (lx >= 3.4 && lx <= 5.4 && lz >= -4.2 && lz <= 5.2 && currentY < fl.deckY - 0.6) {
+        const t = THREE.MathUtils.clamp((5.2 - lz) / 9.4, 0, 1);
+        return fl.baseY + t * (fl.deckY - fl.baseY);
+      }
+      if (currentY >= fl.deckY - 1.5) {
+        return fl.deckY;
+      }
+      return fl.baseY + 0.5;
+    }
+
+    // Starlight Hills Recessed Swimmable Infinity Pools
+    for (const pool of this._mansionPools) {
+      const cosY = Math.cos(-pool.yaw);
+      const sinY = Math.sin(-pool.yaw);
+      const dx = x - pool.cx;
+      const dz = z - pool.cz;
+      const lx = dx * cosY + dz * sinY;
+      const lz = -dx * sinY + dz * cosY;
+      if (
+        Math.abs(lx - pool.localCenterX) <= pool.halfW &&
+        Math.abs(lz - pool.localCenterZ) <= pool.halfD
+      ) {
+        return pool.floorY;
+      }
+    }
+
+    // Desert Stunt Ramps
+    for (const ramp of this._desertRamps) {
+      const cosY = Math.cos(-ramp.rotY);
+      const sinY = Math.sin(-ramp.rotY);
+      const dx = x - ramp.x;
+      const dz = z - ramp.z;
+      const lx = dx * cosY + dz * sinY;
+      const lz = -dx * sinY + dz * cosY;
+      if (Math.abs(lx) <= ramp.halfW && Math.abs(lz) <= ramp.halfL) {
+        const t = THREE.MathUtils.clamp((lz + ramp.halfL) / (ramp.halfL * 2), 0, 1);
+        return ramp.y + t * ramp.rise;
+      }
+    }
+
     if (z >= -318.3 && z <= -301.7) {
       if (x >= -145 && x < -35) {
         return ((x + 145) / 110) * this.causewayDeckY;
@@ -2091,6 +3132,7 @@ export class RegionManager {
     if (Math.hypot(x + 600, z - 110) < 55) return 'SAFEHOUSE MANSION';
     if (Math.hypot(x + 460, z - 820) < 195) return 'DESERT AIRSTRIP';
     if (Math.hypot(x - 80, z - 665) < 55) return 'ROUTE 66 OUTPOST';
+    if (Math.hypot(x - 136, z - 680) < 42) return 'STARLIGHT MOTEL';
     if (x < -330 && z < -290) {
       if (Math.hypot(x + 725, z + 740) < 95) return 'LEONIDA CANYON';
       return 'MT. LEONIDA';
@@ -2103,10 +3145,39 @@ export class RegionManager {
   }
 
   update(dt, elapsed) {
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this._meadowTimeUniform.value = elapsed;
+
     if (this.canyonWaterNormal) {
       this.canyonWaterNormal.offset.y = -(elapsed * 0.14) % 1;
     }
+    for (const sp of this.waterfallMistSprites) {
+      const cycle = (elapsed * 0.45 + sp.phase) % 1;
+      sp.sprite.position.y = sp.baseY + cycle * 4.8;
+      sp.sprite.position.x = sp.baseX - cycle * 3.5;
+      sp.sprite.material.opacity = Math.sin(cycle * Math.PI) * 0.5;
+      const sc = 5.5 + cycle * 4.2;
+      sp.sprite.scale.set(sc, sc * 0.72, 1);
+    }
+
+    for (const dd of this.dustDevils) {
+      const ang = elapsed * 0.25 + dd.phase;
+      const nx = dd.cx + Math.cos(ang) * dd.radius;
+      const nz = dd.cz + Math.sin(ang * 0.8) * dd.radius;
+      dd.group.position.set(nx, this.getTerrainHeight(nx, nz), nz);
+      dd.group.rotation.y = elapsed * 5.2;
+    }
+
+    for (const tw of this.tumbleweeds) {
+      const ang = elapsed * 0.42 + tw.phase;
+      const tx = tw.anchorX + Math.sin(ang) * 28;
+      const tz = tw.anchorZ + Math.cos(ang * 0.7) * 22;
+      const bounce = Math.abs(Math.sin(elapsed * tw.speed + tw.phase)) * 0.55;
+      tw.mesh.position.set(tx, this.getTerrainHeight(tx, tz) + 0.55 + bounce, tz);
+      tw.mesh.rotation.x += safeDt * tw.speed;
+      tw.mesh.rotation.z += safeDt * tw.speed * 0.7;
+    }
+
     if (this.windsock) {
       this.windsock.rotation.y = Math.sin(elapsed * 2.2) * 0.25;
       this.windsock.rotation.z = -Math.PI / 2 + Math.sin(elapsed * 3.8) * 0.12;
@@ -2117,12 +3188,15 @@ export class RegionManager {
   }
 
   dispose() {
+    this._disposed = true;
     for (const body of this._physicsBodies) {
       this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
     for (const d of this._disposables) d.dispose?.();
     this._disposables.length = 0;
+    for (const hd of this._hydratedDisposables) hd.dispose?.();
+    this._hydratedDisposables.length = 0;
     if (this.meadowBladeTex) {
       this.meadowBladeTex.map?.dispose?.();
       this.meadowBladeTex.alphaMap?.dispose?.();

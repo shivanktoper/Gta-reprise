@@ -2,18 +2,133 @@ import * as THREE from 'three';
 
 const localPbrLoader = new THREE.TextureLoader();
 
-/** Loads a verified local Poly Haven PBR image triplet with repeatable UVs. */
+/**
+ * Registry of all 30 2K (2048x2048) Poly Haven PBR maps across
+ * public/textures/stage11/ (15 maps / 5 sets) and public/textures/ultra/ (15 maps / 5 sets).
+ * Each set provides 3 maps: albedo, normal, and roughness.
+ */
+export const STAGE11_PBR_SETS = [
+  'stage11/asphalt_02',
+  'stage11/brick_wall_001',
+  'stage11/concrete_floor_02',
+  'stage11/wood_planks',
+  'stage11/beach_sand',
+];
+
+export const ULTRA_PBR_SETS = [
+  'ultra/coral_limestone',
+  'ultra/art_deco_stucco',
+  'ultra/terrazzo_plaza',
+  'ultra/weathered_teak',
+  'ultra/canyon_rock',
+];
+
+export const ALL_2K_PBR_PREFIXES = [...STAGE11_PBR_SETS, ...ULTRA_PBR_SETS];
+
+export const ALL_2K_PBR_MAPS = ALL_2K_PBR_PREFIXES.flatMap((prefix) => [
+  `/textures/${prefix}_albedo.jpg`,
+  `/textures/${prefix}_normal.jpg`,
+  `/textures/${prefix}_roughness.jpg`,
+]);
+
+const _pbrBaseTextureCache = new Map();
+const _activeProceduralCanvases = new WeakSet();
+
+function normalizePbrPrefix(prefix) {
+  let clean = String(prefix || '').trim();
+  clean = clean.replace(/^\/?textures\//i, '').replace(/^\/+/, '');
+  return clean;
+}
+
+function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
+  let base = _pbrBaseTextureCache.get(url);
+  if (!base) {
+    base = localPbrLoader.load(
+      url,
+      (tex) => {
+        tex.needsUpdate = true;
+      },
+      undefined,
+      () => {
+        // Fallback: if stage11/ or ultra/ path is missing, try flat /textures/<name>_<suffix>.jpg
+        const flatUrl = url.replace(/\/textures\/(?:stage11|ultra)\//i, '/textures/');
+        if (flatUrl !== url && typeof Image !== 'undefined') {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            base.image = img;
+            base.needsUpdate = true;
+          };
+          img.src = flatUrl;
+        }
+      }
+    );
+    base.wrapS = THREE.RepeatWrapping;
+    base.wrapT = THREE.RepeatWrapping;
+    base.generateMipmaps = true;
+    base.minFilter = THREE.LinearMipmapLinearFilter;
+    base.magFilter = THREE.LinearFilter;
+    base.anisotropy = maxAnisotropy;
+    if (isColor) {
+      base.colorSpace = THREE.SRGBColorSpace;
+    }
+    _pbrBaseTextureCache.set(url, base);
+  }
+  return base;
+}
+
+/**
+ * Loads a verified local 2K Poly Haven PBR image triplet (albedo, normal, roughness)
+ * from /textures/stage11/, /textures/ultra/, or /textures/ with shared base image caching
+ * and independent UV repeat wrappers.
+ */
 export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeatY = 1) {
+  const cleanPrefix = normalizePbrPrefix(prefix);
   const load = (suffix, color = false) => {
-    const texture = localPbrLoader.load(`/textures/${prefix}_${suffix}.jpg`);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(repeatX, repeatY);
-    texture.anisotropy = maxAnisotropy;
-    if (color) texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
+    const url = `/textures/${cleanPrefix}_${suffix}.jpg`;
+    const base = getOrLoadBasePbrTexture(url, color, maxAnisotropy);
+    const tex = base.clone();
+    tex.image = base.image;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = maxAnisotropy;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    if (color) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
   };
-  return { map: load('albedo', true), normalMap: load('normal'), roughnessMap: load('roughness') };
+
+  return {
+    map: load('albedo', true),
+    normalMap: load('normal', false),
+    roughnessMap: load('roughness', false),
+  };
+}
+
+/**
+ * Preloads all 30 2K Poly Haven PBR maps (stage11 + ultra) into the shared GPU texture cache.
+ */
+export function preload2KPbrTextureSets(maxAnisotropy = 8) {
+  const sets = {};
+  for (const prefix of ALL_2K_PBR_PREFIXES) {
+    sets[prefix] = loadPbrTextureSet(prefix, maxAnisotropy, 1, 1);
+  }
+  return sets;
+}
+
+/**
+ * Releases cloned PBR texture instances created by loadPbrTextureSet or procedural helpers.
+ */
+export function disposePbrTextureSet(set) {
+  if (!set) return;
+  for (const key of ['map', 'normalMap', 'roughnessMap', 'emissiveMap', 'puddleMaskMap']) {
+    if (set[key] && typeof set[key].dispose === 'function') {
+      set[key].dispose();
+    }
+  }
 }
 
 /**
@@ -156,6 +271,103 @@ function createRainRipples(size, count, seed) {
     }
   }
   return field;
+}
+
+/**
+ * Async separable toroidal Gaussian smoothing for puddle elevation/mask maps.
+ * Yields between horizontal/vertical passes so startup frame times stay smooth,
+ * and guards against textures already disposed before completion.
+ */
+export async function _smoothPuddleMaps(puddleCanvas, puddleTex, passes = 2) {
+  if (!puddleCanvas || !puddleTex) return;
+  const ctx = puddleCanvas.getContext('2d');
+  if (!ctx) return;
+
+  const size = puddleCanvas.width;
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+  const len = size * size;
+  let rSrc = new Float32Array(len);
+  let gSrc = new Float32Array(len);
+  let rDst = new Float32Array(len);
+  let gDst = new Float32Array(len);
+
+  for (let i = 0; i < len; i++) {
+    rSrc[i] = data[i * 4];
+    gSrc[i] = data[i * 4 + 1];
+  }
+
+  const nextFrame = () =>
+    new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
+
+  for (let p = 0; p < passes; p++) {
+    await nextFrame();
+    if (!_activeProceduralCanvases.has(puddleCanvas)) return;
+
+    // Horizontal 5-tap separable pass (toroidal wrap)
+    for (let y = 0; y < size; y++) {
+      const row = y * size;
+      for (let x = 0; x < size; x++) {
+        const xm2 = (x - 2 + size) % size;
+        const xm1 = (x - 1 + size) % size;
+        const xp1 = (x + 1) % size;
+        const xp2 = (x + 2) % size;
+        rDst[row + x] =
+          rSrc[row + xm2] * 0.1 +
+          rSrc[row + xm1] * 0.2 +
+          rSrc[row + x] * 0.4 +
+          rSrc[row + xp1] * 0.2 +
+          rSrc[row + xp2] * 0.1;
+        gDst[row + x] =
+          gSrc[row + xm2] * 0.1 +
+          gSrc[row + xm1] * 0.2 +
+          gSrc[row + x] * 0.4 +
+          gSrc[row + xp1] * 0.2 +
+          gSrc[row + xp2] * 0.1;
+      }
+    }
+
+    await nextFrame();
+    if (!_activeProceduralCanvases.has(puddleCanvas)) return;
+
+    // Vertical 5-tap separable pass (toroidal wrap)
+    for (let y = 0; y < size; y++) {
+      const ym2 = ((y - 2 + size) % size) * size;
+      const ym1 = ((y - 1 + size) % size) * size;
+      const y0 = y * size;
+      const yp1 = ((y + 1) % size) * size;
+      const yp2 = ((y + 2) % size) * size;
+      for (let x = 0; x < size; x++) {
+        rSrc[y0 + x] =
+          rDst[ym2 + x] * 0.1 +
+          rDst[ym1 + x] * 0.2 +
+          rDst[y0 + x] * 0.4 +
+          rDst[yp1 + x] * 0.2 +
+          rDst[yp2 + x] * 0.1;
+        gSrc[y0 + x] =
+          gDst[ym2 + x] * 0.1 +
+          gDst[ym1 + x] * 0.2 +
+          gDst[y0 + x] * 0.4 +
+          gDst[yp1 + x] * 0.2 +
+          gDst[yp2 + x] * 0.1;
+      }
+    }
+  }
+
+  if (!_activeProceduralCanvases.has(puddleCanvas)) return;
+
+  for (let i = 0; i < len; i++) {
+    data[i * 4] = Math.round(Math.max(0, Math.min(255, rSrc[i])));
+    data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, gSrc[i])));
+  }
+  ctx.putImageData(img, 0, 0);
+  puddleTex.needsUpdate = true;
 }
 
 /**
@@ -315,6 +527,14 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   const normalMap = heightToNormalTexture(heights, size, 4.4, 1, 14);
   normalMap.anisotropy = maxAnisotropy;
 
+  _activeProceduralCanvases.add(puddleC);
+  const origDispose = puddleMaskMap.dispose.bind(puddleMaskMap);
+  puddleMaskMap.dispose = () => {
+    _activeProceduralCanvases.delete(puddleC);
+    origDispose();
+  };
+  _smoothPuddleMaps(puddleC, puddleMaskMap, 2).catch(() => {});
+
   return { map, roughnessMap, normalMap, puddleMaskMap };
 }
 
@@ -322,6 +542,12 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
  * Injects Rockstar RAGE-style real-time surface wetness, expanding flood puddles,
  * porous albedo darkening, and animated raindrop ripple normals into any MeshStandardMaterial
  * (or MeshPhysicalMaterial) driven by `WeatherTimeSystem.sharedUniforms`.
+ *
+ * Fixes all 3 GLSL bugs:
+ * 1) Never references `roughnessFactor` before `#include <roughnessmap_fragment>` declares it.
+ * 2) Guards `uv` with `#ifdef USE_UV` and uses `geometryNormal` instead of `vNormal` (safe with flatShading),
+ *    plus handles `#ifdef USE_INSTANCING` in world-position calculation.
+ * 3) Replaces undefined `smoothstep(0.14, 0.0, x)` (`edge0 > edge1`) with `1.0 - smoothstep(0.0, 0.14, x)`.
  *
  * @param {THREE.MeshStandardMaterial} material
  * @param {{ uWetness: { value: number }, uRainIntensity: { value: number }, uTime: { value: number } }} sharedUniforms
@@ -331,7 +557,10 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
   if (!material || !sharedUniforms) return material;
 
   material.userData.wetnessUniforms = sharedUniforms;
-  material.customProgramCacheKey = () => (puddleMaskMap ? 'vc_dynamic_wet_masked' : 'vc_dynamic_wet');
+  const repeatVec = puddleMaskMap?.repeat
+    ? puddleMaskMap.repeat.clone()
+    : new THREE.Vector2(1, 14);
+  material.customProgramCacheKey = () => (puddleMaskMap ? 'vc_dynamic_wet_masked_v2' : 'vc_dynamic_wet_v2');
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = sharedUniforms.uWetness;
@@ -339,6 +568,7 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.uniforms.uPuddleMask = { value: puddleMaskMap };
     shader.uniforms.uHasPuddleMask = { value: puddleMaskMap ? 1.0 : 0.0 };
+    shader.uniforms.uPuddleRepeat = { value: repeatVec };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -353,8 +583,16 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         '#include <worldpos_vertex>',
         /* glsl */ `
         #include <worldpos_vertex>
-        vWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vWetUv = uv;
+        vec4 vcWetLocal = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          vcWetLocal = instanceMatrix * vcWetLocal;
+        #endif
+        vWetWorldPos = (modelMatrix * vcWetLocal).xyz;
+        #ifdef USE_UV
+          vWetUv = uv;
+        #else
+          vWetUv = vec2(0.0);
+        #endif
         `
       );
 
@@ -368,6 +606,7 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         uniform float uTime;
         uniform sampler2D uPuddleMask;
         uniform float uHasPuddleMask;
+        uniform vec2 uPuddleRepeat;
         varying vec3 vWetWorldPos;
         varying vec2 vWetUv;
 
@@ -390,7 +629,7 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
               float dist = length(center);
               float radius = phase * 0.62;
               float ring = dist - radius;
-              float mask = smoothstep(0.14, 0.0, abs(ring)) * (1.0 - phase) * smoothstep(0.85, 0.98, rnd);
+              float mask = (1.0 - smoothstep(0.0, 0.14, abs(ring))) * (1.0 - phase) * smoothstep(0.85, 0.98, rnd);
               if (dist > 0.0001) {
                 grad += (center / dist) * sin(ring * 42.0) * mask;
               }
@@ -406,8 +645,8 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         #include <color_fragment>
         float vcWet = clamp(uWetness, 0.0, 1.0);
         float vcElev = uHasPuddleMask > 0.5
-          ? texture2D(uPuddleMask, vWetUv * vec2(1.0, 14.0)).r
-          : clamp(roughnessFactor, 0.0, 1.0);
+          ? texture2D(uPuddleMask, vWetUv * uPuddleRepeat).r
+          : clamp(roughness, 0.0, 1.0);
         float vcWaterLevel = mix(-0.08, 1.08, vcWet);
         float vcPuddleMask = smoothstep(vcWaterLevel - 0.16, vcWaterLevel + 0.06, 1.0 - vcElev);
         float vcDampMask = clamp(vcWet * 1.35, 0.0, 1.0);
@@ -431,7 +670,7 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         /* glsl */ `
         #include <normal_fragment_maps>
         // Flatten micro-stone normals inside flooded puddles & add animated raindrop rings
-        normal = normalize(mix(normal, normalize(vNormal), vcPuddleMask * 0.92));
+        normal = normalize(mix(normal, normalize(geometryNormal), vcPuddleMask * 0.92));
         if (uRainIntensity > 0.04 && vcPuddleMask > 0.08) {
           vec2 ripGrad = vcRainRippleGradient(vWetWorldPos.xz, uTime) * uRainIntensity * vcPuddleMask * 0.42;
           normal = normalize(normal + vec3(ripGrad.x, 0.0, ripGrad.y));

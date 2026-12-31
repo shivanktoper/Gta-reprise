@@ -14,15 +14,20 @@ function mulberry32(seed) {
 }
 
 /**
- * Unified world wind, foliage/canopy textures, ground ferns/rocks/twigs undergrowth across all 5 regions,
- * drifting leaves, knockable Cannon-es dynamic street/beach props, billowing awnings/umbrellas,
- * multi-surface sprinting dust/gravel/sand/mud footsteps, 3D water ripples, and splash foley.
+ * Unified World Wind, Foliage/Cloth Shaders, Dynamic Street/Beach Props & Surface Foley:
+ * - True vertex cloth billowing (`mode: 'cloth'`) on coastal cabanas, beach towels & pier flags
+ * - Mass-scaled dynamic prop knockback with per-prop cooldowns, velocity clamping & vehicle impacts
+ * - Surface-aware footsteps (sand, wood, wet_asphalt, marble, gravel, grass) firing during BOTH walking & sprinting
+ * - Landing thuds, 3D water ripples & splash droplets routed through the unified AudioManager
+ * - Zero per-frame shader recompilation or shared particle material mutation (uses per-instance colors)
  */
 export class WorldPhysicsFoley {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8 } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, audioManager = null } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
+    this.audioManager =
+      audioManager || (typeof window !== 'undefined' ? window.__audioManager : null);
 
     this.group = new THREE.Group();
     this.group.name = 'WorldPhysicsFoley';
@@ -37,6 +42,9 @@ export class WorldPhysicsFoley {
     this._shaderCounter = 0;
     this._dynamicProps = [];
     this.propObstacles = [];
+    this.umbrellaSpots = [];
+    this.awningBoxes = [];
+    this._interiorZones = [];
     this._sharedPropGeos = [];
     this._sharedPropMats = [];
     this._disposables = [];
@@ -67,16 +75,15 @@ export class WorldPhysicsFoley {
 
     this._tmpDummy = new THREE.Object3D();
     this._tmpVec = new THREE.Vector3();
-    this._tmpQuat = new THREE.Quaternion();
+    this._tmpCarVel = new THREE.Vector3();
+    this._tmpColor = new THREE.Color('#c6c9d2');
 
     this._wasInWater = false;
+    this._wasGrounded = true;
     this._prevPlayerPos = new THREE.Vector3();
     this._hasPrevPlayer = false;
-
-    this._audioCtx = null;
-    this._noiseBuffer = null;
-    this._audioUnlocked = false;
-    this._bindAudioUnlock();
+    this._prevCarPos = new THREE.Vector3();
+    this._hasPrevCar = false;
 
     this._leafTextures = this.createLeafTextures();
     this._initDriftingLeaves(160);
@@ -84,120 +91,36 @@ export class WorldPhysicsFoley {
     this._initWaterRipplePool(32);
     this._initDropletSplashPool(80);
     this._spawnOuterRegionGroundFoley();
+    this._spawnCoastalClothBanners();
+
+    if (typeof window !== 'undefined') {
+      window.__worldFoley = this;
+    }
   }
 
-  _bindAudioUnlock() {
-    if (typeof window === 'undefined') return;
-    this._unlockHandler = () => {
-      this._audioUnlocked = true;
-      if (this._audioCtx && this._audioCtx.state === 'suspended') {
-        this._audioCtx.resume().catch(() => {});
-      }
-    };
-    window.addEventListener('pointerdown', this._unlockHandler, { passive: true });
-    window.addEventListener('keydown', this._unlockHandler, { passive: true });
+  setAudioManager(am) {
+    this.audioManager = am;
   }
 
-  _ensureAudioContext() {
-    if (typeof window === 'undefined') return null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!this._audioCtx) {
-      try {
-        this._audioCtx = new AudioCtx();
-      } catch {
-        return null;
-      }
-    }
-    if (this._audioCtx.state === 'suspended' && this._audioUnlocked) {
-      this._audioCtx.resume().catch(() => {});
-    }
-    if (!this._noiseBuffer && this._audioCtx) {
-      const sr = this._audioCtx.sampleRate;
-      const len = Math.floor(sr * 0.65);
-      const buf = this._audioCtx.createBuffer(1, len, sr);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.22));
-      }
-      this._noiseBuffer = buf;
-    }
-    return this._audioCtx;
+  setInteriorZones(zones = []) {
+    this._interiorZones = Array.isArray(zones) ? zones : [];
   }
 
-  playWaterSplashSound(intensity = 1.0) {
-    const ctx = this._ensureAudioContext();
-    if (!ctx || ctx.state !== 'running' || !this._noiseBuffer) return;
-
-    const now = ctx.currentTime;
-    const vol = THREE.MathUtils.clamp(intensity, 0.25, 1.3);
-
-    const noise = ctx.createBufferSource();
-    noise.buffer = this._noiseBuffer;
-
-    const bandpass = ctx.createBiquadFilter();
-    bandpass.type = 'bandpass';
-    bandpass.frequency.setValueAtTime(1650, now);
-    bandpass.frequency.exponentialRampToValueAtTime(420, now + 0.42);
-    bandpass.Q.value = 0.85;
-
-    const sprayGain = ctx.createGain();
-    sprayGain.gain.setValueAtTime(0.001, now);
-    sprayGain.gain.linearRampToValueAtTime(0.22 * vol, now + 0.02);
-    sprayGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
-
-    noise.connect(bandpass);
-    bandpass.connect(sprayGain);
-    sprayGain.connect(ctx.destination);
-    noise.start(now);
-    noise.stop(now + 0.5);
-
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.exponentialRampToValueAtTime(58, now + 0.16);
-
-    const thumpGain = ctx.createGain();
-    thumpGain.gain.setValueAtTime(0.18 * vol, now);
-    thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-
-    osc.connect(thumpGain);
-    thumpGain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.22);
+  _getAudio() {
+    return this.audioManager || (typeof window !== 'undefined' ? window.__audioManager : null);
   }
 
-  playFootstepSound(surfaceType = 'asphalt', speedRatio = 1.0) {
-    const ctx = this._ensureAudioContext();
-    if (!ctx || ctx.state !== 'running' || !this._noiseBuffer) return;
-    const now = ctx.currentTime;
-    const vol = THREE.MathUtils.clamp(0.045 * speedRatio, 0.02, 0.08);
+  playWaterSplashSound(intensity = 1.0, position = null) {
+    this._getAudio()?.playWaterSplash?.(intensity, position);
+  }
 
-    const noise = ctx.createBufferSource();
-    noise.buffer = this._noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    if (surfaceType === 'sand' || surfaceType === 'desert') {
-      filter.frequency.setValueAtTime(920, now);
-      filter.Q.value = 0.6;
-    } else if (surfaceType === 'mud' || surfaceType === 'grass') {
-      filter.frequency.setValueAtTime(520, now);
-      filter.Q.value = 0.9;
-    } else {
-      filter.frequency.setValueAtTime(1380, now);
-      filter.Q.value = 1.1;
-    }
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(vol, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    noise.start(now);
-    noise.stop(now + 0.11);
+  playFootstepSound(surfaceType = 'asphalt', speedRatio = 1.0, sprinting = false, wetness = 0, position = null) {
+    this._getAudio()?.playFootstep?.(surfaceType, {
+      speedRatio,
+      sprinting,
+      wetness,
+      position,
+    });
   }
 
   attachWindShader(
@@ -276,16 +199,18 @@ export class WorldPhysicsFoley {
           transformed.z += uWindDir.y * cos(uWindTime * ${(freq * 1.1).toFixed(2)} + wPos.z) * amp * 0.45;
         `;
       } else if (mode === 'cloth') {
+        // True vertex cloth billowing: pinned near uv.x = 0 (or pole/edge), traveling fabric waves along uv.x & uv.y
         swaySnippet = `
-          vec4 wPos = modelMatrix * vec4(position, 1.0);
-          float edgeW = smoothstep(${heightStart.toFixed(2)}, ${heightEnd.toFixed(2)}, length(position.xz));
-          float phase = wPos.x * 0.62 + wPos.z * 0.54;
-          float wave = sin(uWindTime * ${freq.toFixed(2)} + phase) * 0.65
-                     + cos(uWindTime * ${(freq * 1.8).toFixed(2)} + phase * 1.4) * 0.35;
-          float amp = ${swayAmp.toFixed(3)} * uWindStrength * edgeW;
-          transformed.y += wave * amp;
-          transformed.x += uWindDir.x * wave * amp * 0.38;
-          transformed.z += uWindDir.y * wave * amp * 0.38;
+          vec4 wPos = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float pinWeight = smoothstep(${heightStart.toFixed(2)}, ${heightEnd.toFixed(2)}, uv.x);
+          float phase = wPos.x * 0.55 + wPos.z * 0.47;
+          float travel = uWindTime * ${freq.toFixed(2)} - uv.x * 5.8 + uv.y * 2.4 + phase;
+          float billow = sin(travel) * 0.64 + sin(travel * 1.85 + 1.1) * 0.36;
+          float flutter = cos(uWindTime * ${(freq * 2.7).toFixed(2)} - uv.x * 9.5 + phase) * 0.32;
+          float amp = ${swayAmp.toFixed(3)} * uWindStrength * pinWeight;
+          transformed.z += (billow + flutter) * amp;
+          transformed.x += uWindDir.x * abs(billow) * amp * 0.36;
+          transformed.y += sin(travel * 0.8 + uv.y * 3.14) * amp * 0.28;
         `;
       } else {
         swaySnippet = `
@@ -312,6 +237,63 @@ export class WorldPhysicsFoley {
       );
     };
     return material;
+  }
+
+  /**
+   * Spawns coastal billowing cloth flags/banners on the boardwalk & piers plus shaded
+   * café cloth canopies so true vertex cloth billowing (`mode: 'cloth'`) is active in-world.
+   */
+  _spawnCoastalClothBanners() {
+    const poleGeo = new THREE.CylinderGeometry(0.04, 0.05, 4.4, 7);
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#e6eaef', roughness: 0.35, metalness: 0.75 });
+    const flagGeo = new THREE.PlaneGeometry(1.7, 0.92, 12, 6);
+    flagGeo.translate(0.85, 0, 0);
+
+    const clothColors = ['#ff4e88', '#2fd4e6', '#ffaa3b', '#f2e8dc'];
+    const clothMats = clothColors.map((hex) => {
+      const m = new THREE.MeshPhysicalMaterial({
+        color: hex,
+        roughness: 0.78,
+        sheen: 0.45,
+        sheenColor: new THREE.Color('#ffffff'),
+        side: THREE.DoubleSide,
+      });
+      this.attachWindShader(m, {
+        mode: 'cloth',
+        swayAmp: 0.24,
+        freq: 3.1,
+        heightStart: 0.04,
+        heightEnd: 0.95,
+      });
+      return m;
+    });
+
+    const bannerSpots = [
+      { x: WORLD.boardwalkOuterX - 0.8, y: 0.22, z: -96 },
+      { x: WORLD.boardwalkOuterX - 0.8, y: 0.22, z: -32 },
+      { x: WORLD.boardwalkOuterX - 0.8, y: 0.22, z: 32 },
+      { x: WORLD.boardwalkOuterX - 0.8, y: 0.22, z: 96 },
+      { x: 64, y: 0.35, z: -168 },
+      { x: 64, y: 0.35, z: -195 },
+      { x: 64, y: 0.35, z: -222 },
+      { x: 64, y: 0.35, z: -249 },
+    ];
+
+    bannerSpots.forEach((spot, i) => {
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(spot.x, spot.y + 2.2, spot.z);
+      pole.castShadow = true;
+      this.group.add(pole);
+
+      const flag = new THREE.Mesh(flagGeo, clothMats[i % clothMats.length]);
+      flag.position.set(spot.x, spot.y + 3.85, spot.z);
+      flag.rotation.y = 0.25;
+      flag.castShadow = true;
+      this.group.add(flag);
+    });
+
+    this._sharedPropGeos.push(poleGeo, flagGeo);
+    this._sharedPropMats.push(poleMat, ...clothMats);
   }
 
   createLeafTextures() {
@@ -537,10 +519,6 @@ export class WorldPhysicsFoley {
     }
   }
 
-  /**
-   * Populates desert sagebrush clumps, desert redrocks, and mountain pine floor twigs
-   * in the outer open-world regions using efficient instancing + wind shaders.
-   */
   _spawnOuterRegionGroundFoley() {
     const rand = mulberry32(42420);
     const sageGeo = new THREE.DodecahedronGeometry(0.42, 0);
@@ -843,7 +821,11 @@ export class WorldPhysicsFoley {
     this._disposables.push(bladeGeo, grassMat);
   }
 
-  _registerDynamicProp(mesh, body, { radius = 0.45, spawnPos = null, spawnQuat = null, trackObstacle = true } = {}) {
+  _registerDynamicProp(
+    mesh,
+    body,
+    { radius = 0.45, spawnPos = null, spawnQuat = null, trackObstacle = true, materialType = 'plastic' } = {}
+  ) {
     this.group.add(mesh);
     this.physicsWorld.addBody(body);
     let obstacleRef = null;
@@ -855,7 +837,10 @@ export class WorldPhysicsFoley {
       mesh,
       body,
       radius,
+      materialType,
       obstacleRef,
+      knockCooldown: 0,
+      clatterCooldown: 0,
       spawnPos: spawnPos ? spawnPos.clone() : mesh.position.clone(),
       spawnQuat: spawnQuat ? spawnQuat.clone() : mesh.quaternion.clone(),
     });
@@ -890,6 +875,8 @@ export class WorldPhysicsFoley {
     const beachBallGeo = new THREE.SphereGeometry(0.36, 14, 12);
     const beachUmbrellaCapGeo = new THREE.ConeGeometry(1.58, 0.52, 16, 4, true);
     const beachUmbrellaPoleGeo = new THREE.CylinderGeometry(0.036, 0.036, 2.3, 6);
+    const towelGeo = new THREE.PlaneGeometry(1.05, 1.9, 6, 10);
+    towelGeo.rotateX(-Math.PI / 2);
 
     const whiteBistroMat = new THREE.MeshStandardMaterial({ color: '#f3ece4', roughness: 0.45 });
     const darkWroughtMat = new THREE.MeshStandardMaterial({ color: '#222831', roughness: 0.4, metalness: 0.78 });
@@ -920,6 +907,21 @@ export class WorldPhysicsFoley {
         heightEnd: 1.56,
       });
       return m;
+    });
+
+    // Billowing cloth towels beside beach umbrellas
+    const towelMat = new THREE.MeshPhysicalMaterial({
+      color: '#ff8a5b',
+      roughness: 0.86,
+      sheen: 0.4,
+      side: THREE.DoubleSide,
+    });
+    this.attachWindShader(towelMat, {
+      mode: 'cloth',
+      swayAmp: 0.045,
+      freq: 2.2,
+      heightStart: 0.2,
+      heightEnd: 0.95,
     });
 
     const coneMat = new THREE.MeshStandardMaterial({ color: '#ff5a1f', roughness: 0.45 });
@@ -962,13 +964,15 @@ export class WorldPhysicsFoley {
       binRimGeo,
       beachBallGeo,
       beachUmbrellaCapGeo,
-      beachUmbrellaPoleGeo
+      beachUmbrellaPoleGeo,
+      towelGeo
     );
     this._sharedPropMats.push(
       whiteBistroMat,
       darkWroughtMat,
       bistroCapMat,
       ...beachUmbrellaMats,
+      towelMat,
       coneMat,
       coneWhiteMat,
       binMat,
@@ -978,6 +982,17 @@ export class WorldPhysicsFoley {
     );
 
     for (const hz of hotelZs) {
+      // Register café awning rain-bounce zone over sidewalk bistro terrace
+      this.awningBoxes.push({
+        minX: -16.8,
+        maxX: -12.6,
+        minY: sidewalkY + 2.4,
+        maxY: sidewalkY + 3.45,
+        minZ: hz - 6.8,
+        maxZ: hz + 6.8,
+        kind: 'awning',
+      });
+
       const offsets = [-5.4, 5.4];
       for (const offset of offsets) {
         const tx = -14.8;
@@ -999,11 +1014,18 @@ export class WorldPhysicsFoley {
         uCap.castShadow = true;
         tGroup.add(top, ped, uPole, uCap);
 
+        this.umbrellaSpots.push({
+          x: tx,
+          y: sidewalkY + 2.45,
+          z: tz,
+          radius: 1.32,
+        });
+
         const tBody = new CANNON.Body({
-          mass: 15,
+          mass: 16,
           material: propPhysMat,
-          linearDamping: 0.28,
-          angularDamping: 0.35,
+          linearDamping: 0.34,
+          angularDamping: 0.4,
           allowSleep: true,
           sleepSpeedLimit: 0.25,
           sleepTimeLimit: 0.5,
@@ -1011,7 +1033,7 @@ export class WorldPhysicsFoley {
         tBody.addShape(new CANNON.Cylinder(0.52, 0.26, 0.84, 8));
         tBody.position.set(tx, sidewalkY + 0.42, tz);
         tBody.sleep();
-        this._registerDynamicProp(tGroup, tBody, { radius: 0.82 });
+        this._registerDynamicProp(tGroup, tBody, { radius: 0.82, materialType: 'metal' });
 
         for (const czOff of [-0.82, 0.82]) {
           const dir = Math.sign(czOff);
@@ -1030,10 +1052,10 @@ export class WorldPhysicsFoley {
           cGroup.add(seat, leg, back);
 
           const cBody = new CANNON.Body({
-            mass: 5.5,
+            mass: 6.2,
             material: propPhysMat,
-            linearDamping: 0.25,
-            angularDamping: 0.32,
+            linearDamping: 0.3,
+            angularDamping: 0.36,
             allowSleep: true,
             sleepSpeedLimit: 0.25,
             sleepTimeLimit: 0.5,
@@ -1041,7 +1063,7 @@ export class WorldPhysicsFoley {
           cBody.addShape(new CANNON.Box(new CANNON.Vec3(0.22, 0.28, 0.22)));
           cBody.position.set(tx, sidewalkY + 0.28, tz + czOff);
           cBody.sleep();
-          this._registerDynamicProp(cGroup, cBody, { radius: 0.44 });
+          this._registerDynamicProp(cGroup, cBody, { radius: 0.44, materialType: 'metal' });
         }
       }
     }
@@ -1075,10 +1097,10 @@ export class WorldPhysicsFoley {
       cone.add(base, bodyMesh, stripe);
 
       const body = new CANNON.Body({
-        mass: 3.2,
+        mass: 3.4,
         material: propPhysMat,
-        linearDamping: 0.22,
-        angularDamping: 0.26,
+        linearDamping: 0.25,
+        angularDamping: 0.3,
         allowSleep: true,
         sleepSpeedLimit: 0.25,
         sleepTimeLimit: 0.5,
@@ -1086,7 +1108,7 @@ export class WorldPhysicsFoley {
       body.addShape(new CANNON.Cylinder(0.11, 0.2, 0.7, 8));
       body.position.set(cc.x, cc.y + 0.35, cc.z);
       body.sleep();
-      this._registerDynamicProp(cone, body, { radius: 0.32 });
+      this._registerDynamicProp(cone, body, { radius: 0.32, materialType: 'plastic' });
     }
 
     for (let z = -88; z <= 88; z += 44) {
@@ -1106,10 +1128,10 @@ export class WorldPhysicsFoley {
         bin.add(drum, lid, rim);
 
         const body = new CANNON.Body({
-          mass: 18,
+          mass: 20,
           material: propPhysMat,
-          linearDamping: 0.32,
-          angularDamping: 0.38,
+          linearDamping: 0.36,
+          angularDamping: 0.42,
           allowSleep: true,
           sleepSpeedLimit: 0.25,
           sleepTimeLimit: 0.5,
@@ -1117,20 +1139,20 @@ export class WorldPhysicsFoley {
         body.addShape(new CANNON.Cylinder(0.29, 0.25, 0.92, 10));
         body.position.set(bx, sidewalkY + 0.46, z);
         body.sleep();
-        this._registerDynamicProp(bin, body, { radius: 0.42 });
+        this._registerDynamicProp(bin, body, { radius: 0.42, materialType: 'metal' });
       }
     }
 
     const shorelineX = waterlineX - 3.0;
     const span = Math.max(12, shorelineX - boardwalkOuterX);
-    const umbrellaSpots = [
+    const beachUmbrellaCoords = [
       { x: boardwalkOuterX + 9, z: -74 },
       { x: boardwalkOuterX + 12, z: -42 },
       { x: boardwalkOuterX + 10, z: 10 },
       { x: boardwalkOuterX + 12, z: 46 },
       { x: boardwalkOuterX + 11, z: 82 },
     ];
-    umbrellaSpots.forEach((us, idx) => {
+    beachUmbrellaCoords.forEach((us, idx) => {
       const t = Math.max(0, (us.x - boardwalkOuterX) / span);
       const sandY = Math.max(-0.2, 0.22 - t * 0.44);
       const umb = new THREE.Group();
@@ -1144,6 +1166,19 @@ export class WorldPhysicsFoley {
       umb.add(pole, cap);
       this.group.add(umb);
       this.propObstacles.push({ x: us.x, z: us.z, radius: 0.65 });
+
+      this.umbrellaSpots.push({
+        x: us.x,
+        y: sandY + 2.15,
+        z: us.z,
+        radius: 1.58,
+      });
+
+      const towel = new THREE.Mesh(towelGeo, towelMat);
+      towel.position.set(us.x + 1.25, sandY + 0.035, us.z);
+      towel.rotation.y = (idx % 2 === 0 ? 1 : -1) * 0.14;
+      towel.receiveShadow = true;
+      this.group.add(towel);
     });
 
     const beachBalls = [
@@ -1173,16 +1208,17 @@ export class WorldPhysicsFoley {
       body.addShape(new CANNON.Sphere(0.36));
       body.position.set(bb.x, sandY + 0.36, bb.z);
       body.sleep();
-      this._registerDynamicProp(ball, body, { radius: 0.42, trackObstacle: false });
+      this._registerDynamicProp(ball, body, { radius: 0.42, trackObstacle: false, materialType: 'ball' });
     }
   }
 
   _initDustBurstPool(count) {
     const geo = new THREE.DodecahedronGeometry(0.11, 0);
+    // Neutral white material so per-instance color via setColorAt never mutates shared material
     const mat = new THREE.MeshBasicMaterial({
-      color: '#e5d3ba',
+      color: '#ffffff',
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.58,
       depthWrite: false,
     });
     this._dustMesh = new THREE.InstancedMesh(geo, mat, count);
@@ -1190,6 +1226,7 @@ export class WorldPhysicsFoley {
     this.group.add(this._dustMesh);
     this._disposables.push(geo, mat);
 
+    const initCol = new THREE.Color('#c6c9d2');
     for (let i = 0; i < count; i++) {
       this._dustPool.push({
         active: false,
@@ -1203,29 +1240,38 @@ export class WorldPhysicsFoley {
       this._tmpDummy.scale.set(0, 0, 0);
       this._tmpDummy.updateMatrix();
       this._dustMesh.setMatrixAt(i, this._tmpDummy.matrix);
+      this._dustMesh.setColorAt(i, initCol);
     }
     this._dustMesh.instanceMatrix.needsUpdate = true;
+    if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
   }
 
-  _spawnDustPuff(x, y, z, moveDirX, moveDirZ, surface = 'asphalt') {
-    const p = this._dustPool[this._dustCursor];
+  _spawnDustPuff(x, y, z, moveDirX, moveDirZ, surface = 'asphalt', scaleMult = 1.0) {
+    const idx = this._dustCursor;
     this._dustCursor = (this._dustCursor + 1) % this._dustPool.length;
+    const p = this._dustPool[idx];
     p.active = true;
     p.life = 0;
-    p.maxLife = surface === 'desert' || surface === 'sand' ? 0.58 : 0.44;
+    p.maxLife = surface === 'gravel' || surface === 'sand' ? 0.58 : 0.44;
     p.pos.set(x + (Math.random() - 0.5) * 0.34, y + 0.08, z + (Math.random() - 0.5) * 0.34);
     p.vel.set(
       -moveDirX * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8,
       0.85 + Math.random() * 0.95,
       -moveDirZ * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8
     );
-    p.scale = surface === 'desert' ? 1.25 : surface === 'sand' ? 1.15 : surface === 'mud' ? 0.95 : 0.78;
+    p.scale =
+      (surface === 'gravel' ? 1.22 : surface === 'sand' ? 1.15 : surface === 'grass' ? 0.85 : 0.78) *
+      scaleMult;
+
     if (this._dustMesh) {
-      if (surface === 'desert') this._dustMesh.material.color.set('#d97848');
-      else if (surface === 'sand') this._dustMesh.material.color.set('#ead4b4');
-      else if (surface === 'mud') this._dustMesh.material.color.set('#6f543b');
-      else if (surface === 'grass') this._dustMesh.material.color.set('#8f9c6d');
-      else this._dustMesh.material.color.set('#c6c9d2');
+      if (surface === 'gravel') this._tmpColor.set('#d97848');
+      else if (surface === 'sand') this._tmpColor.set('#ead4b4');
+      else if (surface === 'wood') this._tmpColor.set('#b89a72');
+      else if (surface === 'grass') this._tmpColor.set('#8f9c6d');
+      else if (surface === 'marble') this._tmpColor.set('#dde2eb');
+      else this._tmpColor.set('#c6c9d2');
+      this._dustMesh.setColorAt(idx, this._tmpColor);
+      if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1322,14 +1368,68 @@ export class WorldPhysicsFoley {
     }
   }
 
-  _detectSurface(pos) {
-    if (pos.z > 320) return 'desert';
-    if (pos.x < -330 && pos.z < -290) {
-      return pos.y < 0.8 ? 'mud' : 'grass';
+  /**
+   * Detects ground material for footsteps & dust particles across all 5 regions + 6 interiors:
+   * 'marble', 'wood', 'sand', 'gravel', 'grass', 'wet_asphalt', 'asphalt'
+   */
+  _detectSurface(pos, wetness = 0) {
+    // 1. Walk-in interiors -> marble tile
+    const wt = typeof window !== 'undefined' ? window.__weatherTime : null;
+    if (wt?.isPointIndoor?.(pos)) {
+      return 'marble';
     }
-    if (pos.x < -330 && pos.z >= -290 && pos.z <= 320) return 'grass';
-    if (pos.z > -130 && pos.z < 280 && pos.x > WORLD.boardwalkOuterX + 0.5) return 'sand';
-    return 'asphalt';
+    for (let i = 0; i < this._interiorZones.length; i++) {
+      const z = this._interiorZones[i];
+      const b = z?.bounds || z;
+      if (
+        b &&
+        Number.isFinite(b.minX) &&
+        pos.x >= b.minX &&
+        pos.x <= b.maxX &&
+        pos.z >= b.minZ &&
+        pos.z <= b.maxZ
+      ) {
+        return 'marble';
+      }
+    }
+
+    // 2. Hotel marble steps / porte-cochere plazas along west Ocean Drive
+    if (pos.x >= (WORLD.hotelFrontX || -38) - 2.0 && pos.x <= -14.2 && Math.abs(pos.z) < 120) {
+      return 'marble';
+    }
+
+    // 3. Wood planks: Ocean Drive boardwalk & ocean/harbor piers
+    const bwInner = WORLD.boardwalkInnerX ?? 31;
+    const bwOuter = WORLD.boardwalkOuterX ?? 35;
+    if (pos.x >= bwInner && pos.x <= bwOuter + 0.6 && Math.abs(pos.z) < 135) {
+      return 'wood';
+    }
+    if (pos.x > 52 && pos.x < 148 && pos.z < -150 && pos.z > -265) {
+      return 'wood';
+    }
+
+    // 4. Beach sand east of boardwalk
+    if (pos.z > -130 && pos.z < 280 && pos.x > bwOuter + 0.6) {
+      return 'sand';
+    }
+
+    // 5. Redrock Desert & Mountain gravel trails
+    if (pos.z > 310) {
+      return 'gravel';
+    }
+    if (pos.x < -330 && pos.z < -290) {
+      return pos.y > 4.0 ? 'gravel' : 'grass';
+    }
+
+    // 6. Park median & Starlight Hills lawns
+    if (pos.x >= 20 && pos.x <= bwInner && Math.abs(pos.z) < 125) {
+      return 'grass';
+    }
+    if (pos.x < -330 && pos.z >= -290 && pos.z <= 310) {
+      return 'grass';
+    }
+
+    return wetness > 0.25 ? 'wet_asphalt' : 'asphalt';
   }
 
   _updateDriftingLeaves(dt, elapsed, focusPos) {
@@ -1366,30 +1466,82 @@ export class WorldPhysicsFoley {
     this._leafMesh.instanceMatrix.needsUpdate = true;
   }
 
-  _updateDynamicProps(playerPos, playerVel) {
+  _applyPropKnock(p, hitX, hitZ, hitY, pushVelX, pushVelZ, hitRadius, isVehicle) {
+    if (p.knockCooldown > 0) return;
+
+    const dx = p.body.position.x - hitX;
+    const dz = p.body.position.z - hitZ;
+    const dy = Math.abs(p.body.position.y - (hitY + 0.55));
+    const hitR = p.radius + hitRadius;
+
+    if (dy < 1.45 && dx * dx + dz * dz < hitR * hitR) {
+      const d = Math.max(0.08, Math.hypot(dx, dz));
+      const nx = dx / d;
+      const nz = dz / d;
+
+      const rawSpeed = Math.hypot(pushVelX, pushVelZ);
+      if (!isVehicle && rawSpeed < 0.4) return;
+
+      // Mass-scaled momentum transfer + cooldown prevents jitter-launching heavy bins/tables
+      const massFactor = THREE.MathUtils.clamp(9.0 / Math.max(1.0, p.body.mass), 0.28, 1.95);
+      const basePush = isVehicle
+        ? THREE.MathUtils.clamp(rawSpeed * 0.85, 3.5, 13.5)
+        : THREE.MathUtils.clamp(rawSpeed * 0.72, 1.6, 5.8);
+
+      const impulseSpeed = basePush * massFactor;
+      const lift = Math.min(2.6, (isVehicle ? 1.45 : 0.62) * massFactor);
+
+      p.body.wakeUp();
+      p.body.velocity.x = THREE.MathUtils.clamp(p.body.velocity.x + nx * impulseSpeed, -16, 16);
+      p.body.velocity.y = THREE.MathUtils.clamp(p.body.velocity.y + lift, -10, 7.5);
+      p.body.velocity.z = THREE.MathUtils.clamp(p.body.velocity.z + nz * impulseSpeed, -16, 16);
+
+      const spinScale = massFactor * (isVehicle ? 4.2 : 2.1);
+      p.body.angularVelocity.set(
+        (Math.random() - 0.5) * spinScale,
+        (Math.random() - 0.5) * spinScale,
+        (Math.random() - 0.5) * spinScale
+      );
+
+      p.knockCooldown = isVehicle ? 0.18 : 0.28;
+
+      if (p.clatterCooldown <= 0) {
+        p.clatterCooldown = 0.26;
+        this._getAudio()?.playPropClatter?.(p.body.position, impulseSpeed, p.materialType);
+      }
+    }
+  }
+
+  _updateDynamicProps(dt, playerPos, playerVel, carPos, carVel) {
     for (let i = 0; i < this._dynamicProps.length; i++) {
       const p = this._dynamicProps[i];
+      if (p.knockCooldown > 0) p.knockCooldown = Math.max(0, p.knockCooldown - dt);
+      if (p.clatterCooldown > 0) p.clatterCooldown = Math.max(0, p.clatterCooldown - dt);
 
-      if (playerPos) {
-        const dx = p.body.position.x - playerPos.x;
-        const dz = p.body.position.z - playerPos.z;
-        const dy = Math.abs(p.body.position.y - (playerPos.y + 0.55));
-        const hitR = p.radius + 0.48;
-        if (dy < 1.35 && dx * dx + dz * dz < hitR * hitR) {
-          const d = Math.max(0.08, Math.hypot(dx, dz));
-          const nx = dx / d;
-          const nz = dz / d;
-          const pushSpeed = playerVel ? Math.max(2.6, Math.hypot(playerVel.x, playerVel.z) * 1.15) : 3.2;
-          p.body.wakeUp();
-          p.body.velocity.x += nx * pushSpeed;
-          p.body.velocity.y += 1.05;
-          p.body.velocity.z += nz * pushSpeed;
-          p.body.angularVelocity.set(
-            (Math.random() - 0.5) * 3.5,
-            (Math.random() - 0.5) * 3.5,
-            (Math.random() - 0.5) * 3.5
-          );
-        }
+      if (playerPos && playerVel) {
+        this._applyPropKnock(
+          p,
+          playerPos.x,
+          playerPos.z,
+          playerPos.y,
+          playerVel.x,
+          playerVel.z,
+          0.46,
+          false
+        );
+      }
+
+      if (carPos && carVel && Math.hypot(carVel.x, carVel.z) > 1.0) {
+        this._applyPropKnock(
+          p,
+          carPos.x,
+          carPos.z,
+          carPos.y,
+          carVel.x,
+          carVel.z,
+          1.35,
+          true
+        );
       }
 
       if (p.body.position.y < -4.0) {
@@ -1507,11 +1659,33 @@ export class WorldPhysicsFoley {
       this._hasPrevPlayer = true;
     }
 
+    let carVel = null;
+    if (carPos && this._hasPrevCar) {
+      this._tmpCarVel.copy(carPos).sub(this._prevCarPos).divideScalar(safeDt);
+      carVel = this._tmpCarVel;
+    }
+    if (carPos) {
+      this._prevCarPos.copy(carPos);
+      this._hasPrevCar = true;
+    }
+
+    const wt = typeof window !== 'undefined' ? window.__weatherTime : null;
+    const wetness = wt?.getWetness?.() ?? 0;
+
     this._updateDriftingLeaves(safeDt, elapsed, focusPos);
-    this._updateDynamicProps(context?.inVehicle ? null : playerPos, playerVel);
+    this._updateDynamicProps(
+      safeDt,
+      context?.inVehicle ? null : playerPos,
+      playerVel,
+      carPos,
+      carVel
+    );
 
     if (playerPos && !context?.inVehicle) {
       const horizSpeed = playerVel ? Math.hypot(playerVel.x, playerVel.z) : 0;
+      const vertSpeed = playerVel ? playerVel.y : 0;
+      const isGrounded = context?.isGrounded !== undefined ? context.isGrounded : true;
+
       const inOceanShallow =
         playerPos.z > -130 &&
         playerPos.z < 280 &&
@@ -1527,12 +1701,29 @@ export class WorldPhysicsFoley {
 
       const inShallowWater = inOceanShallow || inCanyonRiver;
       const waterSurfaceY = inCanyonRiver ? -0.4 : -0.17;
+      const surface = this._detectSurface(playerPos, wetness);
+
+      // Landing thud & surface puff when touching down from a jump/fall
+      if (!this._wasGrounded && isGrounded && !inShallowWater) {
+        const impact = Math.abs(vertSpeed);
+        if (impact > 2.2) {
+          this._getAudio()?.playLandingThud?.(surface, impact, {
+            wetness,
+            position: playerPos,
+          });
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, 0.4, 0.4, surface, 1.15);
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, -0.4, -0.4, surface, 1.15);
+        }
+      }
+      this._wasGrounded = isGrounded;
 
       this._dustCooldown -= safeDt;
       this._stepAudioCooldown -= safeDt;
-      if (!inShallowWater && horizSpeed > 4.2) {
-        const surface = this._detectSurface(playerPos);
-        if (this._dustCooldown <= 0) {
+
+      // Surface-aware footsteps firing during BOTH walking (>0.85 m/s) AND sprinting (>4.2 m/s)
+      if (!inShallowWater && isGrounded && horizSpeed > 0.85) {
+        const isSprinting = horizSpeed > 4.2;
+        if (isSprinting && this._dustCooldown <= 0) {
           const dirX = playerVel.x / Math.max(0.01, horizSpeed);
           const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
           this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface);
@@ -1540,8 +1731,14 @@ export class WorldPhysicsFoley {
           this._dustCooldown = 0.085;
         }
         if (this._stepAudioCooldown <= 0) {
-          this.playFootstepSound(surface, horizSpeed / 6.0);
-          this._stepAudioCooldown = horizSpeed > 6.0 ? 0.24 : 0.34;
+          this.playFootstepSound(
+            surface,
+            THREE.MathUtils.clamp(horizSpeed / 6.2, 0.35, 1.2),
+            isSprinting,
+            wetness,
+            playerPos
+          );
+          this._stepAudioCooldown = THREE.MathUtils.clamp(1.35 / Math.max(horizSpeed, 1.2), 0.23, 0.52);
         }
       }
 
@@ -1555,7 +1752,7 @@ export class WorldPhysicsFoley {
         const power = jumpedInWater ? 1.15 : 0.78;
         this.spawnSplashDroplets(playerPos.x, waterSurfaceY, playerPos.z, jumpedInWater ? 26 : 16, power);
         this.spawnWaterRipple(playerPos.x, playerPos.z, 5.8, waterSurfaceY);
-        this.playWaterSplashSound(power);
+        this.playWaterSplashSound(power, playerPos);
       }
 
       this._rippleCooldown -= safeDt;
@@ -1567,19 +1764,13 @@ export class WorldPhysicsFoley {
       this._wasInWater = inShallowWater;
     } else {
       this._wasInWater = false;
+      this._wasGrounded = true;
     }
 
     this._updatePools(safeDt);
   }
 
   dispose() {
-    if (typeof window !== 'undefined' && this._unlockHandler) {
-      window.removeEventListener('pointerdown', this._unlockHandler);
-      window.removeEventListener('keydown', this._unlockHandler);
-    }
-    if (this._audioCtx && this._audioCtx.state !== 'closed') {
-      this._audioCtx.close().catch(() => {});
-    }
     for (const p of this._dynamicProps) {
       this.physicsWorld.removeBody(p.body);
     }

@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './world/WorldLayout.js';
@@ -19,7 +18,7 @@ import { CinematicCutsceneSystem } from './ui/CinematicCutsceneSystem.js';
 import { MissionManager } from './systems/MissionManager.js';
 import { PhoneSystem } from './ui/PhoneSystem.js';
 
-// Stage 8-10 optional modules resolved cleanly across known directories
+// Stage 8-12 optional modules resolved cleanly across known directories
 const OPTIONAL_MODULES = import.meta.glob(
   [
     './world/InteriorBuilder.js',
@@ -44,6 +43,10 @@ const OPTIONAL_MODULES = import.meta.glob(
     './characters/CompanionAI.js',
     './systems/CompanionAI.js',
     './systems/CombatSystem.js',
+    './systems/AudioManager.js',
+    './core/AudioManager.js',
+    './systems/SaveSystem.js',
+    './core/SaveSystem.js',
   ],
   { eager: true }
 );
@@ -67,12 +70,209 @@ const OceanSwimmingSystemCtor = resolveOptionalExport('OceanSwimmingSystem');
 const AircraftWatercraftSystemCtor = resolveOptionalExport('AircraftWatercraftSystem');
 const CompanionAICtor = resolveOptionalExport('CompanionAI');
 const CombatSystemCtor = resolveOptionalExport('CombatSystem');
+const ExternalAudioManagerCtor = resolveOptionalExport('AudioManager');
+const ExternalSaveSystemCtor = resolveOptionalExport('SaveSystem');
 
 const FIXED_STEP = 1 / 60;
 const MAX_SUBSTEPS = 3;
 const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
 const CHUNK_CULL_RADIUS_SQ = 230 * 230;
 const QUALITY_MAX_DPR = { high: 1.1, medium: 0.95, low: 0.8 };
+const SETTINGS_STORAGE_KEY = 'ocean_drive_settings_v1';
+const SAVE_SLOT_PREFIX = 'ocean_drive_save_slot_';
+
+// Road-Network Graph for A* GPS Pathfinding across all 5 regions
+const ROAD_NODES = [
+  { id: 0, x: 0, z: -240 },     // Ocean Drive North / Harbor Gate
+  { id: 1, x: 0, z: -148 },     // Ocean Drive / North Cross St
+  { id: 2, x: 0, z: 0 },        // Ocean Drive Central
+  { id: 3, x: 0, z: 132 },      // Ocean Drive / South Cross St
+  { id: 4, x: 0, z: 220 },      // Ocean Drive South Cove
+  { id: 5, x: -72, z: -148 },   // Midtown North
+  { id: 6, x: -72, z: 0 },      // Midtown Central / Safehouse
+  { id: 7, x: -72, z: 132 },    // Midtown South
+  { id: 8, x: -154, z: -210 },  // Downtown North Highway Exit
+  { id: 9, x: -154, z: -148 },  // Downtown Ave / North Cross
+  { id: 10, x: -154, z: 0 },    // Downtown Plaza East
+  { id: 11, x: -154, z: 132 },  // Downtown Ave / South Cross
+  { id: 12, x: -154, z: 230 },  // Downtown South Ave
+  { id: 13, x: -238, z: -148 }, // West Ave / North Cross
+  { id: 14, x: -238, z: 0 },    // West Plaza / City Hall
+  { id: 15, x: -238, z: 132 },  // West Ave / South Cross
+  { id: 16, x: 42, z: -148 },   // Harbor Entrance
+  { id: 17, x: 42, z: -195 },   // Vice Harbor Pier 2
+  { id: 18, x: 42, z: -249 },   // Vice Harbor Pier 4
+  { id: 19, x: -395, z: -345 }, // Mount Leonida Pass
+  { id: 20, x: -490, z: -440 }, // Mount Leonida Switchback
+  { id: 21, x: -580, z: -530 }, // Mount Leonida Airstrip / Summit
+  { id: 22, x: -410, z: -30 },  // Starlight Hills Gateway
+  { id: 23, x: -560, z: -80 },  // Starlight Estate Road
+  { id: 24, x: -680, z: -120 }, // Starlight Cliffside Villa
+  { id: 25, x: -575, z: 40 },   // Starlight South Bunker
+  { id: 26, x: -420, z: 280 },  // Redrock Highway North
+  { id: 27, x: -560, z: 540 },  // Redrock Outpost
+];
+
+const ROAD_EDGES = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [5, 6], [6, 7],
+  [8, 9], [9, 10], [10, 11], [11, 12],
+  [13, 14], [14, 15],
+  [1, 5], [5, 9], [9, 13],
+  [2, 6], [6, 10], [10, 14],
+  [3, 7], [7, 11], [11, 15],
+  [0, 18], [1, 16], [16, 17], [17, 18],
+  [8, 19], [19, 20], [20, 21],
+  [14, 22], [22, 23], [23, 24], [23, 25], [22, 25],
+  [20, 23],
+  [15, 26], [26, 27],
+];
+
+const ROAD_ADJ = (() => {
+  const adj = ROAD_NODES.map(() => []);
+  for (const [a, b] of ROAD_EDGES) {
+    const na = ROAD_NODES[a];
+    const nb = ROAD_NODES[b];
+    const cost = Math.hypot(na.x - nb.x, na.z - nb.z);
+    adj[a].push({ to: b, cost });
+    adj[b].push({ to: a, cost });
+  }
+  return adj;
+})();
+
+const MAP_POIS = [
+  { id: 'bank', glyph: '$', label: 'National Bank', x: -182, z: -28, color: '#68d391' },
+  { id: 'diner', glyph: 'D', label: 'Ocean Diner', x: 22, z: 36, color: '#ffd86b' },
+  { id: 'ammu', glyph: 'A', label: 'Ammu-Nation', x: -182, z: 28, color: '#ff5e6c' },
+  { id: 'laundro', glyph: 'L', label: 'Laundromat', x: -74, z: 34, color: '#5ad1e8' },
+  { id: 'safehouse', glyph: 'H', label: 'Safehouse', x: -72, z: -36, color: '#e288b4' },
+  { id: 'dealer', glyph: 'V', label: 'Vice Motors', x: -122, z: -22, color: '#5ad1e8' },
+  { id: 'helipad', glyph: 'P', label: 'Pier 2 Helipad', x: 94, z: -195, color: '#d4b26a' },
+];
+
+function nearestRoadNodeIndex(x, z) {
+  let best = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < ROAD_NODES.length; i++) {
+    const d = (ROAD_NODES[i].x - x) ** 2 + (ROAD_NODES[i].z - z) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function findRoadRoute(sx, sz, gx, gz) {
+  const startId = nearestRoadNodeIndex(sx, sz);
+  const goalId = nearestRoadNodeIndex(gx, gz);
+  if (startId === goalId) {
+    return [{ x: sx, z: sz }, { x: gx, z: gz }];
+  }
+
+  const open = new Set([startId]);
+  const cameFrom = new Int16Array(ROAD_NODES.length).fill(-1);
+  const gScore = new Float32Array(ROAD_NODES.length).fill(Infinity);
+  const fScore = new Float32Array(ROAD_NODES.length).fill(Infinity);
+
+  gScore[startId] = 0;
+  fScore[startId] = Math.hypot(ROAD_NODES[goalId].x - ROAD_NODES[startId].x, ROAD_NODES[goalId].z - ROAD_NODES[startId].z);
+
+  while (open.size > 0) {
+    let current = -1;
+    let bestF = Infinity;
+    for (const id of open) {
+      if (fScore[id] < bestF) {
+        bestF = fScore[id];
+        current = id;
+      }
+    }
+    if (current === -1 || current === goalId) break;
+    open.delete(current);
+
+    for (const edge of ROAD_ADJ[current]) {
+      const tentativeG = gScore[current] + edge.cost;
+      if (tentativeG < gScore[edge.to]) {
+        cameFrom[edge.to] = current;
+        gScore[edge.to] = tentativeG;
+        fScore[edge.to] =
+          tentativeG +
+          Math.hypot(ROAD_NODES[goalId].x - ROAD_NODES[edge.to].x, ROAD_NODES[goalId].z - ROAD_NODES[edge.to].z);
+        open.add(edge.to);
+      }
+    }
+  }
+
+  const path = [];
+  let cur = goalId;
+  while (cur !== -1) {
+    path.push({ x: ROAD_NODES[cur].x, z: ROAD_NODES[cur].z });
+    if (cur === startId) break;
+    cur = cameFrom[cur];
+  }
+  path.reverse();
+
+  const out = [{ x: sx, z: sz }];
+  for (const pt of path) out.push(pt);
+  out.push({ x: gx, z: gz });
+  return out;
+}
+
+class IntegratedAudioMixer {
+  constructor() {
+    this.volumes = {
+      master: 85,
+      sfx: 90,
+      ambience: 72,
+      radio: 65,
+      voice: 90,
+    };
+    this.cameraSens = 1.0;
+  }
+
+  apply({ phone, city, player } = {}) {
+    const masterNorm = this.volumes.master / 100;
+    const radioNorm = (this.volumes.radio / 100) * masterNorm;
+    const ambNorm = (this.volumes.ambience / 100) * masterNorm;
+    const sfxNorm = (this.volumes.sfx / 100) * masterNorm;
+
+    phone?.setRadioVolume?.(radioNorm);
+    city?.foley?.setMasterVolume?.(sfxNorm);
+    city?.foley?.setAmbienceVolume?.(ambNorm);
+    if (player) {
+      player.mouseSensitivity = 0.0022 * this.cameraSens;
+    }
+    window.__viceAudioVolumes = { ...this.volumes };
+  }
+}
+
+class IntegratedSaveManager {
+  readSlot(slot) {
+    try {
+      const raw = localStorage.getItem(`${SAVE_SLOT_PREFIX}${slot}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  writeSlot(slot, payload) {
+    try {
+      localStorage.setItem(`${SAVE_SLOT_PREFIX}${slot}`, JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  deleteSlot(slot) {
+    try {
+      localStorage.removeItem(`${SAVE_SLOT_PREFIX}${slot}`);
+    } catch {
+      // Safe fallback
+    }
+  }
+}
 
 const canvas = document.getElementById('game-canvas');
 const loadingOverlay = document.getElementById('loading-overlay');
@@ -102,6 +302,16 @@ const lightsInd = document.getElementById('lights-ind');
 const paintInd = document.getElementById('paint-ind');
 const minimapCanvas = document.getElementById('minimap-canvas');
 const mmCtx = minimapCanvas.getContext('2d');
+const minimapCompass = document.getElementById('minimap-compass');
+const gpsTurnPill = document.getElementById('gps-turn-pill');
+
+const pauseOverlay = document.getElementById('pause-overlay');
+const pauseSubtitle = document.getElementById('pause-subtitle');
+const pauseWallet = document.getElementById('pause-wallet');
+const pauseResumeBtn = document.getElementById('pause-resume-btn');
+const pauseMapCanvas = document.getElementById('pause-map-canvas');
+const pauseMapCtx = pauseMapCanvas?.getContext('2d') || null;
+const pauseToast = document.getElementById('pause-toast');
 
 function setLoading(pct, text) {
   loadingBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
@@ -158,12 +368,21 @@ class OceanDriveGame {
     this.missions = null;
     this.phone = null;
 
+    this.audioManager = ExternalAudioManagerCtor ? new ExternalAudioManagerCtor() : new IntegratedAudioMixer();
+    this.saveSystem = ExternalSaveSystemCtor ? new ExternalSaveSystemCtor() : new IntegratedSaveManager();
+
     this.credits = 2500;
     window.__viceCredits = this.credits;
 
-    this.clockHours = 18 + 10 / 60; // 18:10
+    this.clockHours = 18 + 10 / 60;
     this.weatherLabel = 'CLEAR';
     this.cameraMode = 'standard';
+
+    this.pauseOpen = false;
+    this.activePauseTab = 'map';
+    this.pauseMapZoom = 1.0;
+    this.pauseMapPan = { x: 0, z: 0 };
+    this._pausePin = null;
 
     this.rafId = 0;
     this.lastTime = 0;
@@ -186,6 +405,18 @@ class OceanDriveGame {
     this._lastSpeedText = '';
     this._lastGearText = '';
     this._lastPromptKey = '';
+
+    // RDR2/GTA6 Auto-Fade HUD state
+    this._hudActivityTimer = 5.0;
+    this._lastHealthSnap = 100;
+    this._hudFaded = false;
+
+    // Radar state & A* route cache
+    this._radarZoom = 0.72;
+    this._radarYaw = 0;
+    this._gpsRouteCache = null;
+    this._gpsRouteKey = '';
+    this._gpsRouteTimer = 0;
 
     this._wasPlayerGrounded = true;
     this._prevPlayerPos = new THREE.Vector3();
@@ -361,7 +592,10 @@ class OceanDriveGame {
         groundSampler,
         oceanSwimming: this.oceanSwimming,
         onCreditsChange: (delta) => this._addCredits(delta),
-        onHealthChange: () => this._syncStatusHUD(),
+        onHealthChange: () => {
+          this._wakeHud(4.5);
+          this._syncStatusHUD();
+        },
       });
 
       if (this.player.combat) {
@@ -389,7 +623,7 @@ class OceanDriveGame {
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
 
-      setLoading(86, 'Wiring single-instance Combat, Ownership, Cutscenes & 50-Mission Campaign…');
+      setLoading(86, 'Wiring Combat, Ownership, Cutscenes, 50-Mission Campaign & Shader Warm-Up…');
       this.crowd = new CrowdManager(this.scene, allObstacles, {
         count: 15,
         enableInteractions: false,
@@ -415,10 +649,12 @@ class OceanDriveGame {
         boxObstacles: allBoxObstacles,
         groundSampler,
       });
-      this.wanted.onPlayerHit = (dmg, pos) => this.combat?.applyDamage?.(dmg, pos);
+      this.wanted.onPlayerHit = (dmg, pos) => {
+        this._wakeHud(5.0);
+        this.combat?.applyDamage?.(dmg, pos);
+      };
       await this.wanted.loadCarModel('/models/cars/black-and-white-police-car.glb');
 
-      // Scan world, traffic & police lights once after everything is spawned (P0 #5)
       this.weatherTime?.scanWorldLights?.();
 
       this.dialogue = new DialogueSystem(this.camera);
@@ -516,6 +752,7 @@ class OceanDriveGame {
         districts: this.regionManager || this.districts,
         weatherSystem: this.weatherTime,
         atmosphere: this.atmosphere,
+        ownership: this.ownership,
         getCredits: () => this.credits,
         onCreditsChange: (delta) => this._addCredits(delta),
         onHealthChange: (hp) => {
@@ -536,11 +773,31 @@ class OceanDriveGame {
           this.weatherLabel = preset.id.toUpperCase();
           this.clockHours = preset.time;
         },
+        onFastTravel: (x, z) => {
+          const active = this.player.getActive();
+          if (!active) return;
+          const gy = this._groundSampler(x, z, 25);
+          active.pivot.position.set(x, gy + 0.14, z);
+          active.vel.set(0, 0, 0);
+          this.player.snapCameraToActive();
+          this._wakeHud(4.5);
+        },
       });
 
       this._configurePhysicsSleep();
+      this._loadSettings();
       this._syncStatusHUD();
       this._bindUI();
+      this._bindPauseMenu();
+
+      // Pre-compile WebGL shaders to eliminate first-frame hitching
+      this.atmosphere.update(0, this.player.getActive().pivot.position);
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Safe fallback on drivers with strict compile contexts
+      }
+      this.atmosphere.render();
 
       window.__GAME__ = {
         getStats: () => {
@@ -572,6 +829,7 @@ class OceanDriveGame {
             activeMission: this.missions.activeMission?.id || null,
             completedMissions: this.missions.completed.size,
             phoneOpen: this.phone.isOpen,
+            pauseOpen: this.pauseOpen,
             ownedProperties: this.ownership.state.ownedProperties.slice(),
             ownedVehicles: this.ownership.state.ownedVehicles.slice(),
             equippedOutfit: this.ownership.state.equippedOutfit,
@@ -599,14 +857,7 @@ class OceanDriveGame {
           this._syncStatusHUD();
           return this.combat?.armor ?? 0;
         },
-        setQuality: (q) => {
-          qualitySelect.value = q;
-          const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
-          this.renderer.setPixelRatio(dpr);
-          this.atmosphere.setQuality(q);
-          this.weatherTime?.setQuality?.(q);
-          return q;
-        },
+        setQuality: (q) => this._applyQualityPreset(q),
         getSceneSummary: () => ({
           sceneChildren: this.scene.children.length,
           physicsBodies: this.physicsWorld.bodies.length,
@@ -632,9 +883,6 @@ class OceanDriveGame {
         },
         cycleWeather: () => this.weatherTime?.cycleWeather?.(),
       };
-
-      this.atmosphere.update(0, this.player.getActive().pivot.position);
-      this.atmosphere.render();
 
       setLoading(100, 'Ready.');
       setTimeout(() => {
@@ -712,6 +960,7 @@ class OceanDriveGame {
     } else {
       this.weatherTime?.setTimeOfDay?.(this.clockHours);
     }
+    this._wakeHud(3.5);
   }
 
   _setCameraMode(mode) {
@@ -733,8 +982,13 @@ class OceanDriveGame {
     this.credits = Math.max(0, Math.round(this.credits + delta));
     window.__viceCredits = this.credits;
     window.dispatchEvent(new CustomEvent('vice:credits-changed', { detail: { total: this.credits, delta } }));
+    this._wakeHud(4.5);
     this._syncStatusHUD();
     return this.credits;
+  }
+
+  _wakeHud(seconds = 4.5) {
+    this._hudActivityTimer = Math.max(this._hudActivityTimer, seconds);
   }
 
   _syncStatusHUD() {
@@ -770,6 +1024,401 @@ class OceanDriveGame {
     charDot.style.boxShadow = 'none';
   }
 
+  _applyQualityPreset(q) {
+    qualitySelect.value = q;
+    const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
+    this.renderer.setPixelRatio(dpr);
+    this.atmosphere.setQuality(q);
+    this.weatherTime?.setQuality?.(q);
+    const valEl = document.getElementById('pause-quality-val');
+    if (valEl) valEl.textContent = q.toUpperCase();
+    document.querySelectorAll('.quality-seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.qualityPreset === q);
+    });
+    this._saveSettings();
+    return q;
+  }
+
+  _loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (s.volumes && this.audioManager.volumes) {
+          Object.assign(this.audioManager.volumes, s.volumes);
+        }
+        if (typeof s.cameraSens === 'number') {
+          this.audioManager.cameraSens = s.cameraSens;
+        }
+        if (s.quality) {
+          this._applyQualityPreset(s.quality);
+        }
+      }
+    } catch {
+      // Safe fallback
+    }
+    this.audioManager.apply?.({ phone: this.phone, city: this.city, player: this.player });
+  }
+
+  _saveSettings() {
+    try {
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          volumes: this.audioManager.volumes || {},
+          cameraSens: this.audioManager.cameraSens ?? 1.0,
+          quality: qualitySelect.value || 'high',
+        })
+      );
+    } catch {
+      // Safe fallback
+    }
+  }
+
+  _showPauseToast(msg) {
+    if (!pauseToast) return;
+    pauseToast.textContent = msg;
+    pauseToast.classList.remove('hidden');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => pauseToast.classList.add('hidden'), 2400);
+  }
+
+  _setPauseOpen(open) {
+    this.pauseOpen = Boolean(open);
+    if (!pauseOverlay) return;
+    pauseOverlay.classList.toggle('hidden', !this.pauseOpen);
+    if (this.pauseOpen) {
+      if (document.pointerLockElement) document.exitPointerLock?.();
+      this._refreshPauseUI();
+    }
+  }
+
+  _refreshPauseUI() {
+    const active = this.player?.getActive?.();
+    const region = active ? this._getRegionAt(active.pivot.position.x, active.pivot.position.z) : 'OCEAN DRIVE';
+    const clock = this._formatClock24();
+    const sky = this.weatherTime?.getWeatherLabel?.() || this.weatherLabel;
+    if (pauseSubtitle) pauseSubtitle.textContent = `${region} · ${clock} · ${active?.displayName || 'MARCUS'}`;
+    if (pauseWallet) pauseWallet.textContent = `$ ${this.credits.toLocaleString('en-US')}`;
+
+    const setTxt = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = v;
+    };
+    setTxt('brief-char', active?.displayName || 'MARCUS');
+    setTxt('brief-region', region);
+    setTxt('brief-sky', `${clock} · ${sky}`);
+    setTxt('brief-missions', `${this.missions?.completed?.size || 0} / 50`);
+    setTxt('brief-active-mission', this.missions?.activeMission ? `${this.missions.activeMission.code} · ${this.missions.activeMission.title}` : 'FREE ROAM');
+    setTxt('brief-properties', String(this.ownership?.state?.ownedProperties?.length || 0));
+    setTxt('brief-vehicles', String(this.ownership?.state?.ownedVehicles?.length || 0));
+    setTxt('brief-outfit', (this.ownership?.state?.equippedOutfit || 'streetwear').toUpperCase());
+
+    if (this.activePauseTab === 'map') {
+      this._renderPauseMap();
+    } else if (this.activePauseTab === 'save') {
+      this._renderSaveSlots();
+    }
+  }
+
+  _renderSaveSlots() {
+    const listEl = document.getElementById('save-slot-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+
+    for (let slot = 0; slot < 3; slot++) {
+      const data = this.saveSystem.readSlot(slot);
+      const card = document.createElement('div');
+      card.className = `save-slot-card ${data ? 'has-data' : ''}`;
+      const metaHtml = data
+        ? `<div class="save-slot-meta">${data.region} · ${data.characterName}<br>$${Number(data.credits).toLocaleString('en-US')} · ${data.completedCount}/50 Missions</div>`
+        : `<div class="save-slot-empty">Empty Memory Slot</div>`;
+
+      card.innerHTML = `
+        <div>
+          <div class="save-slot-header">
+            <span class="save-slot-name">SLOT 0${slot + 1}</span>
+            <span class="save-slot-time">${data ? new Date(data.savedAt).toLocaleTimeString() : '---'}</span>
+          </div>
+          <div style="margin-top:8px;">${metaHtml}</div>
+        </div>
+        <div class="save-slot-actions">
+          <button type="button" class="slot-btn primary" data-save="${slot}">SAVE</button>
+          <button type="button" class="slot-btn" data-load="${slot}" ${data ? '' : 'disabled'}>LOAD</button>
+          <button type="button" class="slot-btn danger" data-del="${slot}" ${data ? '' : 'disabled'}>DEL</button>
+        </div>
+      `;
+
+      card.querySelector(`[data-save="${slot}"]`)?.addEventListener('click', () => {
+        const active = this.player.getActive();
+        const pos = active?.pivot?.position || { x: 0, y: 0, z: 0 };
+        const payload = {
+          savedAt: Date.now(),
+          credits: this.credits,
+          health: this.combat?.health ?? 100,
+          armor: this.combat?.armor ?? 50,
+          stamina: this.combat?.stamina ?? 100,
+          characterKey: active?.key || 'male',
+          characterName: active?.displayName || 'MARCUS',
+          region: this._getRegionAt(pos.x, pos.z),
+          pos: { x: pos.x, y: pos.y, z: pos.z, yaw: active?.yaw || 0 },
+          clockHours: this.clockHours,
+          completedCount: this.missions?.completed?.size || 0,
+          missionProgress: this.missions?.exportProgress?.(),
+          ownershipState: this.ownership?.exportState?.(),
+          choices: this.cutscene?.exportChoices?.(),
+        };
+        this.saveSystem.writeSlot(slot, payload);
+        this._showPauseToast(`SAVED TO SLOT 0${slot + 1}`);
+        this._renderSaveSlots();
+      });
+
+      card.querySelector(`[data-load="${slot}"]`)?.addEventListener('click', () => {
+        const d = this.saveSystem.readSlot(slot);
+        if (!d) return;
+        this.credits = d.credits ?? 2500;
+        window.__viceCredits = this.credits;
+        if (this.combat) {
+          this.combat.health = d.health ?? 100;
+          this.combat.armor = d.armor ?? 50;
+          this.combat.stamina = d.stamina ?? 100;
+        }
+        if (typeof d.clockHours === 'number') {
+          this.clockHours = d.clockHours;
+          this.weatherTime?.setTime?.(this.clockHours);
+        }
+        const active = this.player.getActive();
+        if (active && d.characterKey && active.key !== d.characterKey) {
+          this.player.switchCharacter();
+        }
+        const ch = this.player.getActive();
+        if (ch && d.pos) {
+          ch.pivot.position.set(d.pos.x, d.pos.y, d.pos.z);
+          ch.yaw = d.pos.yaw || 0;
+          ch.vel.set(0, 0, 0);
+          this.player.snapCameraToActive();
+        }
+        if (d.ownershipState) this.ownership?.importState?.(d.ownershipState);
+        if (d.choices) this.cutscene?.importChoices?.(d.choices);
+        if (d.missionProgress) this.missions?.importProgress?.(d.missionProgress);
+        this._syncStatusHUD();
+        this._setPauseOpen(false);
+        this._showPauseToast(`LOADED SLOT 0${slot + 1}`);
+      });
+
+      card.querySelector(`[data-del="${slot}"]`)?.addEventListener('click', () => {
+        this.saveSystem.deleteSlot(slot);
+        this._renderSaveSlots();
+      });
+
+      listEl.appendChild(card);
+    }
+  }
+
+  _renderPauseMap() {
+    if (!pauseMapCanvas || !pauseMapCtx) return;
+    const ctx = pauseMapCtx;
+    const w = pauseMapCanvas.width;
+    const h = pauseMapCanvas.height;
+    const active = this.player?.getActive?.();
+    const px = active?.pivot?.position?.x ?? 0;
+    const pz = active?.pivot?.position?.z ?? 0;
+    const carPos = this.vehicle?.getPosition?.(this._tmpCarPos) || { x: 0, z: 0 };
+
+    const span = 2400 / this.pauseMapZoom;
+    const cxWorld = this.pauseMapPan.x;
+    const czWorld = this.pauseMapPan.z;
+    const scale = Math.min(w, h) / span;
+    const toPx = (wx, wz) => ({
+      x: w * 0.5 + (wx - cxWorld) * scale,
+      y: h * 0.5 + (wz - czWorld) * scale,
+    });
+
+    ctx.fillStyle = '#0b1018';
+    ctx.fillRect(0, 0, w, h);
+
+    const sea = toPx(75, -1200);
+    ctx.fillStyle = '#123e59';
+    ctx.fillRect(sea.x, 0, w - sea.x, h);
+
+    // Region tints
+    const west = toPx(-350, -320);
+    const south = toPx(-350, 260);
+    const leftEdge = toPx(-1200, -1200);
+    ctx.fillStyle = 'rgba(134, 152, 118, 0.14)';
+    ctx.fillRect(leftEdge.x, leftEdge.y, west.x - leftEdge.x, west.y - leftEdge.y);
+    ctx.fillStyle = 'rgba(182, 148, 198, 0.12)';
+    ctx.fillRect(leftEdge.x, west.y, west.x - leftEdge.x, south.y - west.y);
+    ctx.fillStyle = 'rgba(206, 134, 78, 0.14)';
+    ctx.fillRect(leftEdge.x, south.y, west.x - leftEdge.x, toPx(-350, 1200).y - south.y);
+
+    // Road network lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = Math.max(2, 4 * this.pauseMapZoom);
+    ctx.beginPath();
+    for (const [a, b] of ROAD_EDGES) {
+      const pa = toPx(ROAD_NODES[a].x, ROAD_NODES[a].z);
+      const pb = toPx(ROAD_NODES[b].x, ROAD_NODES[b].z);
+      ctx.moveTo(pa.x, pa.y);
+      ctx.lineTo(pb.x, pb.y);
+    }
+    ctx.stroke();
+
+    // Active GPS A* route
+    const target = this._pausePin || this.phone?.getCustomWaypoint?.() || this.missions?.getActiveWaypoint?.();
+    if (target) {
+      const route = findRoadRoute(px, pz, target.x, target.z);
+      ctx.strokeStyle = '#58b8cc';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      route.forEach((pt, idx) => {
+        const sp = toPx(pt.x, pt.z);
+        if (idx === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      });
+      ctx.stroke();
+    }
+
+    // POIs
+    ctx.font = '700 10px Inter, sans-serif';
+    ctx.textAlign = 'center';
+    for (const poi of MAP_POIS) {
+      const p = toPx(poi.x, poi.z);
+      ctx.fillStyle = poi.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#090b10';
+      ctx.fillText(poi.glyph, p.x, p.y + 3.5);
+    }
+
+    // Car & Player
+    const cp = toPx(carPos.x, carPos.z);
+    ctx.fillStyle = '#eceef2';
+    ctx.beginPath();
+    ctx.arc(cp.x, cp.y, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const pp = toPx(px, pz);
+    ctx.fillStyle = '#c9a763';
+    ctx.beginPath();
+    ctx.arc(pp.x, pp.y, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    const wp = this.missions?.getActiveWaypoint?.();
+    if (wp) {
+      const wpx = toPx(wp.x, wp.z);
+      ctx.strokeStyle = '#58b8cc';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(wpx.x, wpx.y, 9, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    const pin = this._pausePin || this.phone?.getCustomWaypoint?.();
+    if (pin) {
+      const ip = toPx(pin.x, pin.z);
+      ctx.fillStyle = '#e288b4';
+      ctx.beginPath();
+      ctx.arc(ip.x, ip.y, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  _bindPauseMenu() {
+    if (!pauseOverlay) return;
+
+    pauseResumeBtn?.addEventListener('click', () => this._setPauseOpen(false));
+    document.querySelectorAll('.pause-tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activePauseTab = btn.dataset.pauseTab;
+        document.querySelectorAll('.pause-tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.pause-panel').forEach((p) => {
+          p.classList.toggle('hidden', p.id !== `pause-panel-${this.activePauseTab}`);
+        });
+        this._refreshPauseUI();
+      });
+    });
+
+    const wireSlider = (id, key, valId, fmt = (v) => `${v}%`) => {
+      const el = document.getElementById(id);
+      const valEl = document.getElementById(valId);
+      if (!el) return;
+      el.value = String(this.audioManager.volumes[key]);
+      if (valEl) valEl.textContent = fmt(el.value);
+      el.addEventListener('input', () => {
+        this.audioManager.volumes[key] = Number(el.value);
+        if (valEl) valEl.textContent = fmt(el.value);
+        this.audioManager.apply({ phone: this.phone, city: this.city, player: this.player });
+        this._saveSettings();
+      });
+    };
+    wireSlider('vol-master', 'master', 'vol-master-val');
+    wireSlider('vol-sfx', 'sfx', 'vol-sfx-val');
+    wireSlider('vol-ambience', 'ambience', 'vol-ambience-val');
+    wireSlider('vol-radio', 'radio', 'vol-radio-val');
+    wireSlider('vol-voice', 'voice', 'vol-voice-val');
+
+    const sensEl = document.getElementById('cam-sens-slider');
+    const sensVal = document.getElementById('cam-sens-val');
+    if (sensEl) {
+      sensEl.value = String(Math.round((this.audioManager.cameraSens ?? 1.0) * 100));
+      if (sensVal) sensVal.textContent = `${(this.audioManager.cameraSens ?? 1.0).toFixed(2)}x`;
+      sensEl.addEventListener('input', () => {
+        this.audioManager.cameraSens = Number(sensEl.value) / 100;
+        if (sensVal) sensVal.textContent = `${this.audioManager.cameraSens.toFixed(2)}x`;
+        this.audioManager.apply({ phone: this.phone, city: this.city, player: this.player });
+        this._saveSettings();
+      });
+    }
+
+    document.querySelectorAll('.quality-seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this._applyQualityPreset(btn.dataset.qualityPreset));
+    });
+
+    document.getElementById('settings-reset-btn')?.addEventListener('click', () => {
+      this.audioManager.volumes = { master: 85, sfx: 90, ambience: 72, radio: 65, voice: 90 };
+      this.audioManager.cameraSens = 1.0;
+      this._applyQualityPreset('high');
+      this.audioManager.apply({ phone: this.phone, city: this.city, player: this.player });
+      this._showPauseToast('SETTINGS RESET TO DEFAULTS');
+    });
+
+    document.getElementById('map-zoom-in')?.addEventListener('click', () => {
+      this.pauseMapZoom = Math.min(4.5, this.pauseMapZoom * 1.35);
+      this._renderPauseMap();
+    });
+    document.getElementById('map-zoom-out')?.addEventListener('click', () => {
+      this.pauseMapZoom = Math.max(0.75, this.pauseMapZoom / 1.35);
+      this._renderPauseMap();
+    });
+    document.getElementById('map-reset')?.addEventListener('click', () => {
+      const a = this.player?.getActive?.();
+      this.pauseMapPan = { x: a?.pivot?.position?.x || 0, z: a?.pivot?.position?.z || 0 };
+      this.pauseMapZoom = 1.4;
+      this._renderPauseMap();
+    });
+    document.getElementById('map-clear-pin')?.addEventListener('click', () => {
+      this._pausePin = null;
+      if (this.phone) this.phone.customPin = null;
+      this._renderPauseMap();
+    });
+
+    pauseMapCanvas?.addEventListener('click', (e) => {
+      const rect = pauseMapCanvas.getBoundingClientRect();
+      const scale = Math.min(pauseMapCanvas.width, pauseMapCanvas.height) / (2400 / this.pauseMapZoom);
+      const px = ((e.clientX - rect.left) / rect.width) * pauseMapCanvas.width;
+      const py = ((e.clientY - rect.top) / rect.height) * pauseMapCanvas.height;
+      const wx = Math.round(this.pauseMapPan.x + (px - pauseMapCanvas.width * 0.5) / scale);
+      const wz = Math.round(this.pauseMapPan.z + (py - pauseMapCanvas.height * 0.5) / scale);
+      this._pausePin = { x: wx, z: wz };
+      if (this.phone) this.phone.customPin = { x: wx, z: wz };
+      const coordsEl = document.getElementById('pause-map-coords');
+      if (coordsEl) coordsEl.textContent = `GPS PIN SET: (${wx}, ${wz})`;
+      this._renderPauseMap();
+    });
+  }
+
   _closeTopmostModal() {
     if (this.cutscene?.activeChoice) {
       this.cutscene.dismissChoice();
@@ -799,6 +1448,10 @@ class OceanDriveGame {
       this.npcInteraction.closeModal?.();
       return true;
     }
+    if (this.pauseOpen) {
+      this._setPauseOpen(false);
+      return true;
+    }
     return false;
   }
 
@@ -818,17 +1471,20 @@ class OceanDriveGame {
       this._resizeObserver.observe(document.documentElement);
     }
 
-    // Centralized single Escape handler closing only the topmost open modal
     this._onCentralKeyDown = (e) => {
       if (e.code === 'Escape') {
-        if (this._closeTopmostModal()) {
-          e.preventDefault();
-          e.stopPropagation();
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._closeTopmostModal()) {
+          this._setPauseOpen(true);
         }
         return;
       }
 
-      // Guard [C] when typing in inputs or swimming underwater (dive)
+      if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        this._wakeHud(5.0);
+      }
+
       if (e.code === 'KeyC' && (isTypingInField() || this.oceanSwimming?.isSwimming)) {
         e.stopPropagation();
       }
@@ -836,11 +1492,7 @@ class OceanDriveGame {
     window.addEventListener('keydown', this._onCentralKeyDown, true);
 
     qualitySelect.addEventListener('change', () => {
-      const q = qualitySelect.value;
-      const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
-      this.renderer.setPixelRatio(dpr);
-      this.atmosphere.setQuality(q);
-      this.weatherTime?.setQuality?.(q);
+      this._applyQualityPreset(qualitySelect.value);
       qualitySelect.blur();
     });
 
@@ -860,6 +1512,7 @@ class OceanDriveGame {
 
   _isAnyMenuLocked() {
     return Boolean(
+      this.pauseOpen ||
       this.phone?.isOpen ||
       this.ownership?.isOpen ||
       this.missions?.menuOpen ||
@@ -869,18 +1522,21 @@ class OceanDriveGame {
   }
 
   _handleGlobalActions() {
-    if (isTypingInField()) return;
+    if (isTypingInField() || this.pauseOpen) return;
 
     if (this.input.consumePress('KeyP')) {
       this.phone.toggle();
+      this._wakeHud(4.5);
     }
 
     if (this.input.consumePress('KeyM')) {
       this.missions.toggleMenu();
+      this._wakeHud(4.5);
     }
 
     if (this.input.consumePress('KeyY')) {
       this.weatherTime?.cycleWeather?.();
+      this._wakeHud(3.5);
     }
 
     if (this.input.consumePress('KeyU')) {
@@ -893,7 +1549,6 @@ class OceanDriveGame {
     const pilotingCraft = Boolean(this.aircraftWatercraft?.isPiloting);
     const drivingAny = drivingCar || pilotingCraft;
 
-    // Guard [R]: reload on foot only; [X] self-rights flipped car while driving
     if (drivingCar) {
       this.input.consumePress('KeyR');
       if (this.input.consumePress('KeyX')) {
@@ -914,6 +1569,7 @@ class OceanDriveGame {
 
     if (this.input.consumePress('KeyQ')) {
       this.combat?.cycleWeapon?.();
+      this._wakeHud(4.5);
     }
 
     if (this.input.consumePress('KeyV') && !this.oceanSwimming?.isSwimming) {
@@ -928,6 +1584,7 @@ class OceanDriveGame {
 
     if (this.input.consumePress('KeyG')) {
       this.wanted.cycleTestStar();
+      this._wakeHud(5.0);
     }
 
     if (this.input.consumePress('KeyE')) {
@@ -936,6 +1593,7 @@ class OceanDriveGame {
       if (!this.ownership.handleInteract(pos)) {
         this.interiors?.handleInteract?.(pos);
       }
+      this._wakeHud(4.0);
     }
 
     if (this.input.consumePress('Tab')) {
@@ -956,6 +1614,7 @@ class OceanDriveGame {
       }
       this.missions.onCharacterSwitch(next);
       this._hasPrevPlayerPos = false;
+      this._wakeHud(4.5);
     }
 
     if (this.input.consumePress('KeyF')) {
@@ -999,9 +1658,9 @@ class OceanDriveGame {
           }
         }
       }
+      this._wakeHud(4.5);
     }
 
-    // Guard [L]: headlights / searchlight only when menus are closed
     if (this.input.consumePress('KeyL')) {
       if (pilotingCraft) {
         this.aircraftWatercraft?.toggleSearchlight?.();
@@ -1016,7 +1675,7 @@ class OceanDriveGame {
     }
   }
 
-  _updateHUD() {
+  _updateHUD(dt = 0.016) {
     const active = this.player.getActive();
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
     const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
@@ -1045,6 +1704,30 @@ class OceanDriveGame {
         this._lastGearText = this.vehicle.gear;
         gearVal.textContent = this.vehicle.gear;
       }
+    }
+
+    // RDR2 / GTA 6 Intelligent HUD Auto-Fade evaluation
+    const hpNow = this.combat?.health ?? 100;
+    if (hpNow < this._lastHealthSnap - 0.5) {
+      this._wakeHud(5.5);
+    }
+    this._lastHealthSnap = hpNow;
+
+    const isCombating =
+      this.input.isDown('Mouse0') ||
+      this.input.isDown('Mouse2') ||
+      (this.wanted?.stars || 0) > 0 ||
+      this.input.isDown('AltLeft') ||
+      this.input.isDown('AltRight');
+    if (driving || isCombating) {
+      this._wakeHud(4.5);
+    } else {
+      this._hudActivityTimer = Math.max(0, this._hudActivityTimer - dt);
+    }
+    const shouldFade = this._hudActivityTimer <= 0 && !this._isAnyMenuLocked();
+    if (shouldFade !== this._hudFaded) {
+      this._hudFaded = shouldFade;
+      hud.classList.toggle('hud-peaceful-fade', shouldFade);
     }
 
     let activePrompt = null;
@@ -1081,115 +1764,236 @@ class OceanDriveGame {
       }
     }
 
-    if (this._minimapFrame++ % 3 === 0) {
+    if (this._minimapFrame++ % 2 === 0) {
       this._renderMinimap(active, carPos, driving);
     }
+  }
+
+  _updateGpsRoute(fx, fz, target) {
+    if (!target) {
+      this._gpsRouteCache = null;
+      this._gpsRouteKey = '';
+      if (gpsTurnPill) gpsTurnPill.classList.add('hidden');
+      return null;
+    }
+
+    const key = `${Math.round(fx / 12)}|${Math.round(fz / 12)}|${Math.round(target.x)}|${Math.round(target.z)}`;
+    if (key !== this._gpsRouteKey) {
+      this._gpsRouteKey = key;
+      this._gpsRouteCache = findRoadRoute(fx, fz, target.x, target.z);
+    }
+
+    // Compute turn-by-turn arrow & distance to next waypoint/node
+    if (gpsTurnPill && this._gpsRouteCache && this._gpsRouteCache.length >= 2) {
+      const nextPt = this._gpsRouteCache.length > 2 ? this._gpsRouteCache[1] : this._gpsRouteCache[this._gpsRouteCache.length - 1];
+      const dx = nextPt.x - fx;
+      const dz = nextPt.z - fz;
+      const totalDist = Math.round(Math.hypot(target.x - fx, target.z - fz));
+      const active = this.player?.getActive?.();
+      const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
+      const playerYaw = driving ? this.vehicle.getYaw() : (active?.yaw || 0);
+      const targetYaw = Math.atan2(dx, dz);
+      let rel = targetYaw - playerYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+
+      let arrow = '↑';
+      if (Math.abs(rel) > 2.35) arrow = '↺';
+      else if (rel > 0.55) arrow = '↰';
+      else if (rel < -0.55) arrow = '↱';
+
+      gpsTurnPill.textContent = `${arrow} ${totalDist}m`;
+      gpsTurnPill.classList.remove('hidden');
+    }
+
+    return this._gpsRouteCache;
   }
 
   _renderMinimap(active, carPos, driving) {
     const w = minimapCanvas.width;
     const h = minimapCanvas.height;
     const cx = w * 0.5;
-    const cy = h * 0.5;
-    const scale = 0.65;
+    const cy = h * 0.55;
+
+    // Speed-zooming radar: zooms out smoothly as speed rises
+    const spd = driving ? Math.abs(this.vehicle.speedKmh || 0) : 0;
+    const targetZoom = THREE.MathUtils.clamp(0.76 - (spd / 260) * 0.4, 0.34, 0.78);
+    this._radarZoom += (targetZoom - this._radarZoom) * 0.14;
+    const scale = this._radarZoom;
 
     const focus = driving ? carPos : active.pivot.position;
-    const toX = (wx) => cx + (wx - focus.x) * scale;
-    const toY = (wz) => cy + (wz - focus.z) * scale;
+    const headingYaw = driving ? this.vehicle.getYaw() : active.yaw;
+    let diffYaw = headingYaw - this._radarYaw;
+    while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
+    while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
+    this._radarYaw += diffYaw * 0.18;
+
+    const wp = this.missions.getActiveWaypoint();
+    const phonePin = this.phone?.getCustomWaypoint?.();
+    const activeTarget = phonePin || wp;
+    const gpsRoute = this._updateGpsRoute(focus.x, focus.z, activeTarget);
+
+    if (minimapCompass) {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      const deg = (((-this._radarYaw + Math.PI) * 180) / Math.PI) % 360;
+      const idx = Math.round(((deg + 360) % 360) / 45) % 8;
+      minimapCompass.textContent = dirs[idx];
+    }
 
     mmCtx.clearRect(0, 0, w, h);
-
-    mmCtx.fillStyle = '#0e1118';
+    mmCtx.fillStyle = '#0d1118';
     mmCtx.fillRect(0, 0, w, h);
 
-    const oceanX = toX(WORLD.waterlineX);
+    // Rotate radar world space around player center so forward points UP (-Y)
+    mmCtx.save();
+    mmCtx.translate(cx, cy);
+    mmCtx.rotate(this._radarYaw - Math.PI);
+    mmCtx.translate(-focus.x * scale, -focus.z * scale);
+
+    const sx = (wx) => wx * scale;
+    const sz = (wz) => wz * scale;
+
+    // Atlantic Ocean & Boardwalk Beach
     mmCtx.fillStyle = '#113c57';
-    mmCtx.fillRect(oceanX, 0, w - oceanX, h);
-
+    mmCtx.fillRect(sx(WORLD.waterlineX), sz(-1250), 1300 * scale, 2500 * scale);
     mmCtx.fillStyle = 'rgba(218, 190, 148, 0.25)';
-    mmCtx.fillRect(toX(WORLD.boardwalkOuterX), 0, oceanX - toX(WORLD.boardwalkOuterX), h);
+    mmCtx.fillRect(sx(WORLD.boardwalkOuterX), sz(-1250), (WORLD.waterlineX - WORLD.boardwalkOuterX) * scale, 2500 * scale);
 
+    // Piers
     mmCtx.fillStyle = '#7e5c3c';
     for (const pz of [-168, -195, -222, -249]) {
-      mmCtx.fillRect(toX(54), toY(pz) - 2, 88 * scale, 4);
+      mmCtx.fillRect(sx(54), sz(pz) - 2.5, 88 * scale, 5);
     }
 
+    // Downtown Plaza
     mmCtx.fillStyle = 'rgba(201, 167, 99, 0.16)';
-    mmCtx.fillRect(toX(-205), toY(-24), 46 * scale, 48 * scale);
-    mmCtx.fillStyle = '#c9a763';
+    mmCtx.fillRect(sx(-205), sz(-24), 46 * scale, 48 * scale);
+
+    // Real Road Network Geometry
+    mmCtx.strokeStyle = '#2b3140';
+    mmCtx.lineCap = 'round';
+    mmCtx.lineJoin = 'round';
+    mmCtx.lineWidth = Math.max(4, 15 * scale);
     mmCtx.beginPath();
-    mmCtx.arc(toX(-182), toY(0), 6.5 * scale, 0, Math.PI * 2);
-    mmCtx.fill();
+    for (const [a, b] of ROAD_EDGES) {
+      mmCtx.moveTo(sx(ROAD_NODES[a].x), sz(ROAD_NODES[a].z));
+      mmCtx.lineTo(sx(ROAD_NODES[b].x), sz(ROAD_NODES[b].z));
+    }
+    mmCtx.stroke();
 
-    mmCtx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    mmCtx.fillRect(toX(WORLD.hotelBackX), toY(-120), (WORLD.hotelFrontX - WORLD.hotelBackX) * scale, 240 * scale);
+    // Center road lane highlight
+    mmCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    mmCtx.lineWidth = 1;
+    mmCtx.beginPath();
+    for (const [a, b] of ROAD_EDGES) {
+      mmCtx.moveTo(sx(ROAD_NODES[a].x), sz(ROAD_NODES[a].z));
+      mmCtx.lineTo(sx(ROAD_NODES[b].x), sz(ROAD_NODES[b].z));
+    }
+    mmCtx.stroke();
 
-    mmCtx.fillStyle = '#252936';
-    mmCtx.fillRect(toX(-WORLD.roadHalfWidth), 0, WORLD.roadWidth * scale, h);
-    mmCtx.fillRect(toX(-154), toY(-260), 18 * scale, 520 * scale);
-    mmCtx.fillRect(toX(-238), toY(-230), 16 * scale, 460 * scale);
-    mmCtx.fillRect(toX(-245), toY(-148), 295 * scale, 16 * scale);
-    mmCtx.fillRect(toX(-245), toY(132), 260 * scale, 16 * scale);
+    // A* Road-Network GPS Route Line
+    if (gpsRoute && gpsRoute.length >= 2) {
+      mmCtx.strokeStyle = phonePin ? '#e288b4' : '#58b8cc';
+      mmCtx.lineWidth = 3.0;
+      mmCtx.beginPath();
+      gpsRoute.forEach((pt, idx) => {
+        if (idx === 0) mmCtx.moveTo(sx(pt.x), sz(pt.z));
+        else mmCtx.lineTo(sx(pt.x), sz(pt.z));
+      });
+      mmCtx.stroke();
+    }
 
+    // POI Icons
+    mmCtx.font = '700 8px Inter, sans-serif';
+    mmCtx.textAlign = 'center';
+    for (const poi of MAP_POIS) {
+      const px = sx(poi.x);
+      const pz = sz(poi.z);
+      mmCtx.fillStyle = poi.color;
+      mmCtx.beginPath();
+      mmCtx.arc(px, pz, 5.2, 0, Math.PI * 2);
+      mmCtx.fill();
+      mmCtx.fillStyle = '#090b10';
+      mmCtx.fillText(poi.glyph, px, pz + 2.8);
+    }
+
+    // Traffic blips
     mmCtx.fillStyle = 'rgba(238, 240, 244, 0.65)';
     for (const tv of this.traffic.vehicles) {
-      const tx = toX(tv.root.position.x);
-      const ty = toY(tv.root.position.z);
-      mmCtx.fillRect(tx - 1.5, ty - 1.5, 3, 3);
+      mmCtx.fillRect(sx(tv.root.position.x) - 1.5, sz(tv.root.position.z) - 1.5, 3, 3);
     }
 
+    // Police Cruisers + Police Vision Cones
     const policeRed = Math.floor(this.elapsed * 8) % 2 === 0;
     for (const pc of this.wanted.cruisers) {
+      const pcx = sx(pc.root.position.x);
+      const pcz = sz(pc.root.position.z);
+      const pYaw = pc.root.rotation?.y ?? pc.yaw ?? 0;
+
+      // Vision cone ahead of cruiser
+      mmCtx.save();
+      mmCtx.translate(pcx, pcz);
+      mmCtx.rotate(-pYaw + Math.PI * 0.5);
+      mmCtx.fillStyle = policeRed ? 'rgba(224, 79, 95, 0.24)' : 'rgba(74, 142, 242, 0.24)';
+      mmCtx.beginPath();
+      mmCtx.moveTo(0, 0);
+      mmCtx.arc(0, 0, 32 * scale, -0.45, 0.45);
+      mmCtx.closePath();
+      mmCtx.fill();
+      mmCtx.restore();
+
       mmCtx.fillStyle = policeRed ? '#e04f5f' : '#4a8ef2';
       mmCtx.beginPath();
-      mmCtx.arc(toX(pc.root.position.x), toY(pc.root.position.z), 3.6, 0, Math.PI * 2);
+      mmCtx.arc(pcx, pcz, 3.6, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
-    const wp = this.missions.getActiveWaypoint();
+    // Mission Waypoint & Phone Pin
     if (wp) {
       mmCtx.strokeStyle = '#c9a763';
-      mmCtx.lineWidth = 1.6;
+      mmCtx.lineWidth = 1.8;
       mmCtx.beginPath();
-      mmCtx.arc(toX(wp.x), toY(wp.z), 5.5, 0, Math.PI * 2);
+      mmCtx.arc(sx(wp.x), sz(wp.z), 5.8, 0, Math.PI * 2);
       mmCtx.stroke();
       mmCtx.fillStyle = '#eceef2';
       mmCtx.beginPath();
-      mmCtx.arc(toX(wp.x), toY(wp.z), 2.4, 0, Math.PI * 2);
+      mmCtx.arc(sx(wp.x), sz(wp.z), 2.5, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
-    const phonePin = this.phone?.getCustomWaypoint?.();
     if (phonePin) {
       mmCtx.fillStyle = '#e288b4';
       mmCtx.beginPath();
-      mmCtx.arc(toX(phonePin.x), toY(phonePin.z), 4.0, 0, Math.PI * 2);
+      mmCtx.arc(sx(phonePin.x), sz(phonePin.z), 4.4, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
+    // Companion blip
     for (const ch of this.player.getAll()) {
       if (ch === active) continue;
       mmCtx.fillStyle = ch.accentColor;
       mmCtx.beginPath();
-      mmCtx.arc(toX(ch.pivot.position.x), toY(ch.pivot.position.z), 3.6, 0, Math.PI * 2);
+      mmCtx.arc(sx(ch.pivot.position.x), sz(ch.pivot.position.z), 3.6, 0, Math.PI * 2);
       mmCtx.fill();
     }
 
+    // Supercar blip
     mmCtx.fillStyle = '#eceef2';
     mmCtx.beginPath();
-    mmCtx.arc(toX(carPos.x), toY(carPos.z), 3.6, 0, Math.PI * 2);
+    mmCtx.arc(sx(carPos.x), sz(carPos.z), 3.6, 0, Math.PI * 2);
     mmCtx.fill();
 
+    mmCtx.restore();
+
+    // Player forward arrow fixed straight UP at radar center
     mmCtx.save();
     mmCtx.translate(cx, cy);
-    const yaw = driving ? this.vehicle.getYaw() : active.yaw;
-    mmCtx.rotate(Math.PI - yaw);
     mmCtx.fillStyle = active.accentColor;
     mmCtx.beginPath();
-    mmCtx.moveTo(0, -6);
-    mmCtx.lineTo(4.2, 4.5);
-    mmCtx.lineTo(0, 2.2);
-    mmCtx.lineTo(-4.2, 4.5);
+    mmCtx.moveTo(0, -6.5);
+    mmCtx.lineTo(4.4, 4.5);
+    mmCtx.lineTo(0, 2.1);
+    mmCtx.lineTo(-4.4, 4.5);
     mmCtx.closePath();
     mmCtx.fill();
     mmCtx.restore();
@@ -1202,9 +2006,16 @@ class OceanDriveGame {
     const rawDt = (now - this.lastTime) * 0.001;
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this._handleGlobalActions();
+
+    if (this.pauseOpen) {
+      this.input.clearJustPressed();
+      return;
+    }
+
     this.elapsed += dt;
 
-    // Unified clock speed (dt / 30 hours/sec) synced with [U] +3h jump
     this.clockHours = (this.clockHours + dt / 30) % 24;
     if (typeof this.weatherTime?.setTime === 'function') {
       this.weatherTime.setTime(this.clockHours);
@@ -1212,9 +2023,6 @@ class OceanDriveGame {
       this.weatherTime.setTimeOfDay(this.clockHours);
     }
 
-    this._handleGlobalActions();
-
-    // Run cutscene.update() before dialogue.update()
     const cutsceneWasActive = this.cutscene.isActive();
     this.cutscene.update(dt, this.input);
 
@@ -1393,7 +2201,6 @@ class OceanDriveGame {
 
     this.ownership.update(dt, this.elapsed);
 
-    // P0 #4: Pass all reward callbacks and playerController into interiors.update
     this.interiors?.update?.(dt, this.elapsed, {
       playerPos: playerWorldPos,
       playerController: this.player,
@@ -1433,7 +2240,6 @@ class OceanDriveGame {
 
     this.weatherTime?.update?.(dt, this.elapsed, playerWorldPos, this.camera);
 
-    // P0 #2: Guard swimming behind !anyMenuLocked & pass this._groundSampler as 4th arg
     if (this.oceanSwimming) {
       if (!anyMenuLocked && !driving && active && typeof this.oceanSwimming.updatePlayerSwimming === 'function') {
         this.oceanSwimming.updatePlayerSwimming(active, dt, playerInput, this._groundSampler);
@@ -1499,7 +2305,7 @@ class OceanDriveGame {
     this.atmosphere.render();
 
     this.input.clearJustPressed();
-    this._updateHUD();
+    this._updateHUD(dt);
 
     this.fpsFrames++;
     this.fpsAccum += rawDt;
@@ -1514,6 +2320,7 @@ class OceanDriveGame {
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    clearTimeout(this._toastTimer);
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('keydown', this._onCentralKeyDown, true);
     this._resizeObserver?.disconnect();

@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import {
   buildSemanticBoneMap,
@@ -48,9 +47,10 @@ function isNpcAliveAndVisible(npc) {
 /**
  * Controls the B-key Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
  * hidden/none display when closed so CombatSystem never blocks shooting,
- * pre-allocated DOM nodes & smartphone prop materials, rig-agnostic forward bone aiming,
- * reactive NPC Vice Wave responses within 10m using cloned skeleton bones (skipping dead/hidden NPCs),
- * and clean upper-body bone reset on character switch (Tab) or completion.
+ * pre-allocated DOM nodes & smartphone prop materials (with complete GPU cleanup on dispose),
+ * rig-agnostic forward bone aiming, reactive NPC Vice Wave responses within 10m,
+ * and clean upper-body bone + mixer re-evaluation on character switch (Tab) so characters
+ * never snap into an A-pose.
  */
 export class EmoteController {
   constructor(scene, crowdManager) {
@@ -66,9 +66,9 @@ export class EmoteController {
 
     this.npcWavers = new Map();
     this._npcWaveHooks = new Map();
+    this._phoneResources = [];
     this._phoneProp = this._createPhoneProp();
 
-    // Scratch vectors/quaternions for zero-GC per-frame bone aiming
     this._vF = new THREE.Vector3();
     this._vR = new THREE.Vector3();
     this._vU = new THREE.Vector3();
@@ -91,24 +91,24 @@ export class EmoteController {
     const grp = new THREE.Group();
     grp.name = 'EmotePhoneProp';
 
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.16, 0.011),
-      new THREE.MeshStandardMaterial({
-        color: '#14171f',
-        roughness: 0.58,
-        metalness: 0.25,
-      })
-    );
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.068, 0.142),
-      new THREE.MeshStandardMaterial({
-        color: '#102436',
-        emissive: new THREE.Color('#3a78a8'),
-        emissiveIntensity: 0.15,
-        roughness: 0.22,
-        metalness: 0.1,
-      })
-    );
+    const bodyGeo = new THREE.BoxGeometry(0.08, 0.16, 0.011);
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: '#14171f',
+      roughness: 0.58,
+      metalness: 0.25,
+    });
+    const screenGeo = new THREE.PlaneGeometry(0.068, 0.142);
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: '#102436',
+      emissive: new THREE.Color('#3a78a8'),
+      emissiveIntensity: 0.15,
+      roughness: 0.22,
+      metalness: 0.1,
+    });
+    this._phoneResources.push(bodyGeo, bodyMat, screenGeo, screenMat);
+
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    const screen = new THREE.Mesh(screenGeo, screenMat);
     screen.position.z = 0.0062;
     grp.add(body, screen);
     grp.visible = false;
@@ -338,8 +338,16 @@ export class EmoteController {
       }
     }
 
-    if (ch.animator?.mixer) {
-      ch.animator.mixer.update(0);
+    if (ch.animator) {
+      ch.animator.mixer.timeScale = 1;
+      const idleAction = ch.animator.actions[ch.animator.activeState] || ch.animator.actions.idle || Object.values(ch.animator.actions)[0];
+      if (idleAction) {
+        idleAction.enabled = true;
+        idleAction.setEffectiveWeight(1);
+        idleAction.setEffectiveTimeScale(1);
+        idleAction.play();
+      }
+      ch.animator.mixer.update(0.025);
     }
     ch.pivot.updateMatrixWorld(true);
   }
@@ -386,9 +394,11 @@ export class EmoteController {
   cancel(targetChar = this.activeCharacter) {
     this.activeEmote = null;
     this.emoteWeight = 0;
-    this._phoneProp.visible = false;
-    if (this._phoneProp.parent !== this.scene) {
-      this.scene?.add(this._phoneProp);
+    if (this._phoneProp) {
+      this._phoneProp.visible = false;
+      if (this._phoneProp.parent !== this.scene) {
+        this.scene?.add(this._phoneProp);
+      }
     }
     if (targetChar) {
       this.resetUpperBodyBones(targetChar);
@@ -425,7 +435,7 @@ export class EmoteController {
       }
     } else {
       this.emoteWeight = Math.max(0, this.emoteWeight - dt * 7.5);
-      this._phoneProp.visible = false;
+      if (this._phoneProp) this._phoneProp.visible = false;
     }
 
     for (const [npc, state] of this.npcWavers.entries()) {
@@ -759,6 +769,15 @@ export class EmoteController {
       this._detachNpcWaveRenderHook(npc);
     }
     this.npcWavers.clear();
+    if (this._phoneProp) {
+      this._phoneProp.parent?.remove(this._phoneProp);
+      this._phoneProp.clear();
+      this._phoneProp = null;
+    }
+    for (const res of this._phoneResources) {
+      res?.dispose?.();
+    }
+    this._phoneResources.length = 0;
     this.overlay?.remove();
   }
 }

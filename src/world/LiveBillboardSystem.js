@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 export const BILLBOARD_CHANNELS = ['tourism', 'news', 'stocks', 'synthwave', 'stadium', 'cinema'];
 
@@ -12,13 +14,22 @@ const STOCK_SYMBOLS = [
   { sym: 'VCPD', price: '118.50', delta: '+1.9%', up: true },
 ];
 
+function normalizeAssetUrl(rawFile) {
+  const clean = String(rawFile || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (clean.startsWith('/')) return clean;
+  if (clean.startsWith('models/')) return `/${clean}`;
+  return `/models/${clean}`;
+}
+
 /**
- * Dynamic HTML5 Canvas-powered Billboard, Highway Gantry, Stadium Jumbotron,
- * and Downtown Outdoor Cinema + Live Red-Carpet Celebrity Movie Premiere System.
+ * Dynamic HTML5 Canvas-powered High-FPS Video Billboard, Highway Gantry, Stadium Jumbotron,
+ * and Downtown Outdoor Cinema + Live Red-Carpet Rocketbox Celebrity Movie Premiere System.
  * - Uses THREE.LinearFilter with generateMipmaps = false (zero per-frame mipmap regeneration).
- * - Scrolls tickers smoothly via dt.
- * - Mounts Outdoor Cinema & Red-Carpet Premiere cleanly on the EAST side of Downtown Plaza
- *   away from the central fountain (-182, 0, radius 8.45m).
+ * - Mounts active billboards across Ocean Drive, Downtown Vice, and Highway Gantries.
+ * - Upgrades Red-Carpet Celebrities (Scarlett Vega & Dante Sterling) with real Rocketbox formal avatars
+ *   hydrated from /models/asset-manifest.json or /models/avatar_female.glb & /models/avatar_male.glb.
  * - Clamps night emissive gain to 1.05.
  */
 export class LiveBillboardSystem {
@@ -29,10 +40,13 @@ export class LiveBillboardSystem {
     this.channelTextures = new Map();
     this._frameCounter = 0;
     this._internalElapsed = 0;
+    this._disposed = false;
 
     this._premiereGroup = null;
     this._paparazziLights = [];
     this._celebActors = [];
+    this._mixers = [];
+    this._avatarDisposables = [];
 
     for (const ch of BILLBOARD_CHANNELS) {
       const isWide = ch === 'stadium' || ch === 'cinema';
@@ -77,13 +91,14 @@ export class LiveBillboardSystem {
   }
 
   /**
-   * Mounts animated billboards across Ocean Drive, Highway Gantries, Downtown Plaza,
-   * and builds the Downtown Outdoor Cinema + Red-Carpet Celebrity Movie Premiere Event
-   * safely on the EAST side of Downtown Plaza (clear of the central fountain at -182, 0).
+   * Mounts active animated video billboards across Ocean Drive, Downtown, Highways,
+   * and builds the Downtown Outdoor Cinema + Red-Carpet Rocketbox Celebrity Premiere Event
+   * on the EAST side of Downtown Plaza (clear of the central fountain at -182, 0).
    */
   buildDefaultBillboardsAndPremiere() {
     if (this._premiereGroup) return;
 
+    // Ocean Drive & Downtown Boulevard Billboards
     this.createBillboard({
       channel: 'tourism',
       width: 14,
@@ -119,8 +134,45 @@ export class LiveBillboardSystem {
       doubleSided: true,
     });
 
-    // Downtown Outdoor Cinema Screen & Red-Carpet Premiere safely on EAST side of Downtown Plaza
-    // (Fountain center is at x = -182, z = 0, radius = 8.45m -> east edge at x = -173.55)
+    // Highway & Downtown Corridor High-Visibility Video Billboards
+    this.createBillboard({
+      channel: 'stadium',
+      width: 18,
+      height: 9,
+      position: new THREE.Vector3(-145, 14.5, -210),
+      rotationY: 0,
+      doubleSided: true,
+      isGantry: true,
+    });
+    this.createBillboard({
+      channel: 'tourism',
+      width: 18,
+      height: 9,
+      position: new THREE.Vector3(-145, 14.5, 220),
+      rotationY: Math.PI,
+      doubleSided: true,
+      isGantry: true,
+    });
+    this.createBillboard({
+      channel: 'news',
+      width: 16,
+      height: 8,
+      position: new THREE.Vector3(-804, 12.5, -160),
+      rotationY: Math.PI * 0.5,
+      doubleSided: true,
+      isGantry: true,
+    });
+    this.createBillboard({
+      channel: 'stocks',
+      width: 16,
+      height: 8,
+      position: new THREE.Vector3(-340, 12.5, 624),
+      rotationY: 0,
+      doubleSided: true,
+      isGantry: true,
+    });
+
+    // Downtown Outdoor Cinema Screen & Red-Carpet Premiere on EAST side of Downtown Plaza
     this.createBillboard({
       channel: 'cinema',
       width: 16,
@@ -136,7 +188,6 @@ export class LiveBillboardSystem {
     prem.name = 'RedCarpetMoviePremiere';
     const floorY = 0.16;
 
-    // Velvet Red Carpet runner on east side of Plaza (x = -170.5 to -164.5, clear of fountain)
     const carpet = new THREE.Mesh(
       new THREE.BoxGeometry(5.6, 0.04, 13.5),
       new THREE.MeshStandardMaterial({ color: '#b8112d', roughness: 0.85 })
@@ -145,7 +196,6 @@ export class LiveBillboardSystem {
     carpet.receiveShadow = true;
     prem.add(carpet);
 
-    // Gold stanchions flanking the red carpet
     const goldMat = new THREE.MeshStandardMaterial({ color: '#e6c15a', metalness: 0.88, roughness: 0.22 });
     const postGeo = new THREE.CylinderGeometry(0.05, 0.08, 0.95, 10);
     for (let sz = -6.0; sz <= 6.0; sz += 3.0) {
@@ -156,7 +206,6 @@ export class LiveBillboardSystem {
       }
     }
 
-    // Paparazzi camera flashes (PointLights) on the west border of the red carpet
     const camPositions = [
       { x: -170.6, z: -4.0 },
       { x: -170.6, z: 4.0 },
@@ -169,13 +218,18 @@ export class LiveBillboardSystem {
       this._paparazziLights.push({ light: flashLight, cooldown: Math.random() * 1.5 });
     }
 
-    // Stylized Red-Carpet Celebrity Models posing on clear east runner
     const celebConfigs = [
-      { x: -167.5, z: -2.2, suit: '#ff3b84', accent: '#ffd86b' },
-      { x: -167.5, z: 2.2, suit: '#141720', accent: '#ffffff' },
+      { name: 'Scarlett Vega', gender: 'female', x: -167.5, z: -2.2, suit: '#b81b56', accent: '#ffd86b' },
+      { name: 'Dante Sterling', gender: 'male', x: -167.5, z: 2.2, suit: '#141720', accent: '#ffffff' },
     ];
     for (const cfg of celebConfigs) {
-      const star = new THREE.Group();
+      const starSlot = new THREE.Group();
+      starSlot.name = `Celebrity_${cfg.name.replace(/\s+/g, '_')}`;
+      starSlot.position.set(cfg.x, floorY + 0.04, cfg.z);
+      const baseRotY = cfg.z < 0 ? -Math.PI * 0.35 : -Math.PI * 0.65;
+      starSlot.rotation.y = baseRotY;
+
+      const fallbackAvatar = new THREE.Group();
       const suitMat = new THREE.MeshStandardMaterial({ color: cfg.suit, roughness: 0.35, metalness: 0.25 });
       const skinMat = new THREE.MeshStandardMaterial({ color: '#d89d76', roughness: 0.65 });
       const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.24), suitMat);
@@ -187,16 +241,136 @@ export class LiveBillboardSystem {
       const rArm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.12), suitMat);
       rArm.position.set(0.29, 1.32, 0);
       rArm.rotation.z = -2.2;
-      star.add(torso, legs, head, rArm);
-      star.position.set(cfg.x, floorY, cfg.z);
-      star.rotation.y = cfg.z < 0 ? -Math.PI * 0.35 : -Math.PI * 0.65;
-      star.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-      prem.add(star);
-      this._celebActors.push({ star, rArm, baseRotY: star.rotation.y });
+      fallbackAvatar.add(torso, legs, head, rArm);
+      fallbackAvatar.traverse((o) => {
+        if (o.isMesh) o.castShadow = true;
+      });
+      starSlot.add(fallbackAvatar);
+      prem.add(starSlot);
+
+      this._celebActors.push({
+        star: starSlot,
+        fallbackAvatar,
+        rArm,
+        baseRotY,
+        gender: cfg.gender,
+        suit: cfg.suit,
+        accent: cfg.accent,
+        waveBone: null,
+        waveBaseZ: 0,
+      });
     }
 
     this.scene.add(prem);
     this._premiereGroup = prem;
+
+    this._hydrateRocketboxCelebrities();
+  }
+
+  async _hydrateRocketboxCelebrities() {
+    if (!this._celebActors.length || typeof fetch !== 'function') return;
+    try {
+      let femaleUrl = '/models/avatar_female.glb';
+      let maleUrl = '/models/avatar_male.glb';
+
+      try {
+        const res = await fetch('/models/asset-manifest.json');
+        if (res.ok) {
+          const manifest = await res.json();
+          const assets = manifest?.assets || manifest;
+          const entries = Array.isArray(assets)
+            ? assets
+            : Object.entries(assets || {}).map(([key, val]) =>
+                typeof val === 'string' ? { key, file: val } : { key, ...val }
+              );
+          for (const e of entries) {
+            const file = e.file || e.url || e.path || '';
+            const role = String(e.role || e.category || e.key || e.name || '').toLowerCase();
+            if (/female|woman|girl|scarlett/.test(role) && file) {
+              femaleUrl = normalizeAssetUrl(file);
+            } else if (/male|man|dante|suit/.test(role) && !/female/.test(role) && file) {
+              maleUrl = normalizeAssetUrl(file);
+            }
+          }
+        }
+      } catch {
+        // Fallback to standard /models/avatar_*.glb paths
+      }
+
+      const loader = new GLTFLoader();
+      const loadAvatar = async (url) => {
+        try {
+          return await loader.loadAsync(url);
+        } catch {
+          return null;
+        }
+      };
+
+      const [femaleGltf, maleGltf] = await Promise.all([
+        loadAvatar(femaleUrl),
+        loadAvatar(maleUrl),
+      ]);
+
+      if (this._disposed) return;
+
+      for (const actor of this._celebActors) {
+        const gltf = actor.gender === 'female' ? femaleGltf : maleGltf;
+        if (!gltf?.scene) continue;
+
+        const root = skeletonClone(gltf.scene);
+        root.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(root);
+        const height = Math.max(0.1, box.max.y - box.min.y);
+        const targetH = actor.gender === 'female' ? 1.72 : 1.8;
+        const scale = targetH / height;
+        root.scale.setScalar(scale);
+        root.position.set(0, -box.min.y * scale, 0);
+
+        // Apply formal red-carpet gala sheen/tint while preserving avatar facial/skin textures
+        let waveBone = null;
+        root.traverse((node) => {
+          if (node.isBone && /rightarm|r_upperarm|upperarm_r|arm_r/i.test(node.name) && !waveBone) {
+            waveBone = node;
+          }
+          if (node.isMesh) {
+            node.castShadow = true;
+            node.receiveShadow = true;
+            if (node.geometry) this._avatarDisposables.push(node.geometry);
+            const mats = Array.isArray(node.material) ? node.material : [node.material];
+            const clonedMats = mats.map((m) => {
+              if (!m) return m;
+              const cm = m.clone();
+              const mName = String(cm.name || node.name || '').toLowerCase();
+              if (/suit|coat|jacket|dress|torso|cloth|pants|skirt/.test(mName)) {
+                cm.color.lerp(new THREE.Color(actor.suit), 0.55);
+                if (typeof cm.roughness === 'number') cm.roughness = Math.min(cm.roughness, 0.42);
+              }
+              this._avatarDisposables.push(cm);
+              return cm;
+            });
+            node.material = Array.isArray(node.material) ? clonedMats : clonedMats[0];
+          }
+        });
+
+        if (gltf.animations && gltf.animations.length) {
+          const mixer = new THREE.AnimationMixer(root);
+          const idleClip =
+            gltf.animations.find((c) => /idle|wave|pose|stand/i.test(c.name)) ||
+            gltf.animations[0];
+          const action = mixer.clipAction(idleClip);
+          action.play();
+          this._mixers.push(mixer);
+        } else if (waveBone) {
+          actor.waveBone = waveBone;
+          actor.waveBaseZ = waveBone.rotation.z;
+        }
+
+        actor.fallbackAvatar.visible = false;
+        actor.star.add(root);
+      }
+    } catch {
+      // Optional Rocketbox GLB absent; stylized fallback actors remain visible
+    }
   }
 
   createBillboard({
@@ -706,7 +880,8 @@ export class LiveBillboardSystem {
   }
 
   /**
-   * Updates animated canvas textures (~24fps staggered) and Red-Carpet paparazzi flashes.
+   * Updates animated canvas textures (~30fps staggered), Rocketbox celebrity poses/mixers,
+   * and Red-Carpet paparazzi flashes.
    */
   update(dt, elapsed, state = {}) {
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0.016;
@@ -719,6 +894,10 @@ export class LiveBillboardSystem {
 
     for (let i = 0; i < this.screens.length; i++) {
       this.screens[i].material.emissiveIntensity = emissiveGain;
+    }
+
+    for (let i = 0; i < this._mixers.length; i++) {
+      this._mixers[i].update(safeDt);
     }
 
     if (this._premiereGroup) {
@@ -734,14 +913,22 @@ export class LiveBillboardSystem {
       for (let i = 0; i < this._celebActors.length; i++) {
         const c = this._celebActors[i];
         c.star.rotation.y = c.baseRotY + Math.sin(safeElapsed * 1.4 + i) * 0.18;
-        c.rArm.rotation.z = -2.2 + Math.sin(safeElapsed * 5.0 + i) * 0.25;
+        if (c.waveBone) {
+          c.waveBone.rotation.z = c.waveBaseZ - 0.85 + Math.sin(safeElapsed * 4.5 + i) * 0.22;
+        } else if (c.fallbackAvatar.visible) {
+          c.rArm.rotation.z = -2.2 + Math.sin(safeElapsed * 5.0 + i) * 0.25;
+        }
       }
     }
 
+    // Update 3 channels per frame for crisp 30fps+ billboard playback
     const channels = BILLBOARD_CHANNELS;
-    const firstIdx = this._frameCounter % channels.length;
-    const secondIdx = (firstIdx + 2) % channels.length;
-    const toUpdate = [channels[firstIdx], channels[secondIdx]];
+    const offset = (this._frameCounter * 3) % channels.length;
+    const toUpdate = [
+      channels[offset],
+      channels[(offset + 1) % channels.length],
+      channels[(offset + 2) % channels.length],
+    ];
 
     for (const ch of toUpdate) {
       const entry = this.channelTextures.get(ch);
@@ -749,7 +936,7 @@ export class LiveBillboardSystem {
       const stepDt = entry.lastDrawTime >= 0
         ? Math.min(0.15, Math.max(0.016, safeElapsed - entry.lastDrawTime))
         : safeDt;
-      if (safeElapsed - entry.lastDrawTime < 0.042 && entry.lastDrawTime >= 0) continue;
+      if (safeElapsed - entry.lastDrawTime < 0.03 && entry.lastDrawTime >= 0) continue;
       entry.lastDrawTime = safeElapsed;
       entry.lastDt = stepDt;
 
@@ -778,6 +965,7 @@ export class LiveBillboardSystem {
   }
 
   dispose() {
+    this._disposed = true;
     for (const entry of this.channelTextures.values()) {
       entry.texture.dispose();
     }
@@ -786,6 +974,14 @@ export class LiveBillboardSystem {
       s.material.dispose();
     }
     this.screens.length = 0;
+    for (const mixer of this._mixers) {
+      mixer.stopAllAction();
+    }
+    this._mixers.length = 0;
+    for (const ad of this._avatarDisposables) {
+      ad.dispose?.();
+    }
+    this._avatarDisposables.length = 0;
     if (this._premiereGroup) {
       this._premiereGroup.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();

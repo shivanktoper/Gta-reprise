@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import {
   cloneCharacterRig,
@@ -23,10 +22,18 @@ const DEX_PALETTE = {
   stubbleAmount: 0.85,
 };
 
+const COMMAND_OPTIONS = [
+  { id: 'follow', key: '1', label: 'Follow', icon: '🏃', desc: 'Flank & cover hero' },
+  { id: 'hold', key: '2', label: 'Hold Position', icon: '🛑', desc: 'Stand ground & overwatch' },
+  { id: 'attack', key: '3', label: 'Attack Target', icon: '🎯', desc: 'Push & suppress threats' },
+  { id: 'drive_pilot', key: '4', label: 'Drive / Pilot', icon: '🚘', desc: 'Take helm / chauffeur' },
+];
+
 /**
  * Real-Player AI Sidekick Companion ('Lucia', 'Marcus', or 'Dex'):
- * - Coordinates with PlayerController [Tab] character switching without spawning a hidden duplicate Lucia clone
- * - summonDex() spawns the real male Dex Rocketbox model (streetwear_companion_male / male donor)
+ * - Coordinates with PlayerController [Tab] character switching without duplicate Lucia clones
+ *   and cleanly hides carbine on the active hero (no protruding hip rifle)
+ * - Quick Companion Command Menu ([X] / [K] or HUD click): Follow, Hold Position, Attack Target, Drive/Pilot
  * - Preserves full vehicle pitch & roll in cars, flyable helicopters, and speedboats
  * - Fires carbine tracers with LOS checks at hostiles, VCPD cruisers, AND orbiting VCPD helicopters
  * - Revives downed hero (+50 HP restore)
@@ -57,12 +64,19 @@ export class CompanionAI {
     this._baseRigs = [];
     this._playerControllerRef = null;
     this._attachedWeaponMap = new WeakMap();
+    this._weaponResources = [];
+
     this.activeCharacter = 'Marcus';
+    this.commandMode = 'follow'; // 'follow' | 'hold' | 'attack' | 'drive_pilot'
     this.following = true;
+    this.commandMenuOpen = false;
+    this.holdAnchor = new THREE.Vector3();
+
     this.reviving = false;
     this.reviveTimer = 0;
     this.reviveCooldown = 0;
     this.fireCooldown = 0;
+    this._autoPilotCruiseAngle = 0;
 
     this.tracers = [];
     this._tracerGeo = new THREE.CylinderGeometry(0.024, 0.024, 1.35, 6);
@@ -78,42 +92,70 @@ export class CompanionAI {
 
     this._hudEl = null;
     this._toastEl = null;
+    this._cmdOverlay = null;
+    this._cmdButtons = [];
     this._toastTimer = 0;
 
     this._buildHUD();
+    this._buildCommandMenu();
 
     this._onKeyDown = (e) => {
       if (e.repeat) return;
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__playerSwimming)) return;
-      if (e.code === 'KeyC') {
-        this.toggleFollow();
+
+      if (e.code === 'KeyX' || e.code === 'KeyK') {
+        this.toggleCommandMenu();
+        return;
+      }
+
+      if (this.commandMenuOpen) {
+        if (e.code === 'Escape') {
+          this.setCommandMenuOpen(false);
+          return;
+        }
+        for (const opt of COMMAND_OPTIONS) {
+          if (e.code === `Digit${opt.key}`) {
+            this.setCommand(opt.id);
+            this.setCommandMenuOpen(false);
+            return;
+          }
+        }
       }
     };
 
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.__companionAI = this;
     }
   }
 
   _buildHUD() {
     if (typeof document === 'undefined') return;
-    const badge = document.createElement('div');
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.tabIndex = -1;
     badge.style.cssText = [
       'position:fixed',
       'left:clamp(8px, 1.8vw, 20px)',
       'top:52px',
       'padding:4px 10px',
       'border-radius:6px',
-      'background:rgba(10,12,16,0.56)',
+      'background:rgba(10,12,16,0.58)',
       'backdrop-filter:blur(12px)',
-      'border:1px solid rgba(255,255,255,0.08)',
-      'color:rgba(238,240,244,0.88)',
+      'border:1px solid rgba(255,255,255,0.1)',
+      'color:rgba(238,240,244,0.92)',
       'font:600 9px/1.25 "Inter","Segoe UI",system-ui,sans-serif',
       'letter-spacing:0.08em',
       'text-transform:uppercase',
-      'pointer-events:none',
+      'cursor:pointer',
+      'outline:none',
       'z-index:22',
     ].join(';');
+    badge.addEventListener('click', () => {
+      badge.blur();
+      this.toggleCommandMenu();
+    });
     document.body.appendChild(badge);
     this._hudEl = badge;
     this._refreshHUD();
@@ -126,7 +168,7 @@ export class CompanionAI {
       'transform:translateX(-50%)',
       'padding:8px 16px',
       'border-radius:999px',
-      'background:rgba(10,14,24,0.86)',
+      'background:rgba(10,14,24,0.88)',
       'border:1px solid rgba(116,255,186,0.6)',
       'color:#ffffff',
       'font:700 12px/1.2 system-ui,-apple-system,sans-serif',
@@ -139,11 +181,134 @@ export class CompanionAI {
     this._toastEl = toast;
   }
 
+  _buildCommandMenu() {
+    if (typeof document === 'undefined') return;
+    const overlay = document.createElement('div');
+    overlay.id = 'companion-cmd-overlay';
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      left: 'clamp(8px, 1.8vw, 20px)',
+      top: '82px',
+      width: '232px',
+      padding: '10px',
+      borderRadius: '10px',
+      background: 'rgba(10, 14, 22, 0.92)',
+      backdropFilter: 'blur(14px)',
+      border: '1px solid rgba(212, 178, 106, 0.42)',
+      boxShadow: '0 14px 36px rgba(0, 0, 0, 0.55)',
+      display: 'none',
+      flexDirection: 'column',
+      gap: '6px',
+      zIndex: '72',
+      fontFamily: '"Inter","Segoe UI",system-ui,sans-serif',
+    });
+
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:700;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,0.08);';
+    hdr.innerHTML = '<span>COMPANION ORDERS</span><span style="color:rgba(238,240,244,0.6);">[X]</span>';
+    overlay.appendChild(hdr);
+
+    this._cmdButtons = [];
+    for (const opt of COMMAND_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.style.cssText = [
+        'display:flex',
+        'align-items:center',
+        'gap:8px',
+        'width:100%',
+        'padding:7px 9px',
+        'border-radius:7px',
+        'border:1px solid rgba(255,255,255,0.1)',
+        'background:rgba(20,25,36,0.9)',
+        'color:#eef0f4',
+        'text-align:left',
+        'cursor:pointer',
+        'outline:none',
+        'transition:border-color 0.1s ease, background 0.1s ease',
+      ].join(';');
+      btn.innerHTML = `
+        <span style="font-size:15px;">${opt.icon}</span>
+        <span style="flex:1;">
+          <div style="font-size:10.5px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">${opt.key}. ${opt.label}</div>
+          <div style="font-size:9px;color:rgba(238,240,244,0.6);">${opt.desc}</div>
+        </span>
+      `;
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this.setCommand(opt.id);
+        this.setCommandMenuOpen(false);
+      });
+      overlay.appendChild(btn);
+      this._cmdButtons.push({ id: opt.id, btn });
+    }
+
+    document.body.appendChild(overlay);
+    this._cmdOverlay = overlay;
+    this._refreshCommandMenuStyles();
+  }
+
+  _refreshCommandMenuStyles() {
+    for (const entry of this._cmdButtons) {
+      const active = entry.id === this.commandMode;
+      entry.btn.style.borderColor = active ? 'rgba(116, 255, 186, 0.72)' : 'rgba(255,255,255,0.1)';
+      entry.btn.style.background = active ? 'rgba(22, 42, 44, 0.95)' : 'rgba(20,25,36,0.9)';
+    }
+  }
+
+  toggleCommandMenu() {
+    this.setCommandMenuOpen(!this.commandMenuOpen);
+    return this.commandMenuOpen;
+  }
+
+  setCommandMenuOpen(open) {
+    this.commandMenuOpen = Boolean(open);
+    if (this._cmdOverlay) {
+      this._cmdOverlay.style.display = this.commandMenuOpen ? 'flex' : 'none';
+      if (this.commandMenuOpen) {
+        this._refreshCommandMenuStyles();
+        if (document.pointerLockElement) document.exitPointerLock?.();
+      }
+    }
+  }
+
+  setCommand(mode) {
+    const valid = ['follow', 'hold', 'attack', 'drive_pilot'];
+    if (!valid.includes(mode)) return this.commandMode;
+    this.commandMode = mode;
+    this.following = mode === 'follow';
+
+    const buddy = this._resolveActiveBuddy(this._playerControllerRef);
+    if (mode === 'hold' && buddy?.pivot) {
+      this.holdAnchor.copy(buddy.pivot.position);
+    }
+
+    const labelMap = {
+      follow: `${this.companionName.toUpperCase()}: FOLLOWING YOU`,
+      hold: `${this.companionName.toUpperCase()}: HOLDING POSITION`,
+      attack: `${this.companionName.toUpperCase()}: ENGAGING HOSTILES`,
+      drive_pilot: `${this.companionName.toUpperCase()}: TAKING HELM / ESCORT`,
+    };
+    this._refreshCommandMenuStyles();
+    this._refreshHUD();
+    this._showToast(labelMap[mode]);
+    return this.commandMode;
+  }
+
   _refreshHUD() {
     if (!this._hudEl) return;
     const sidekick = this.companionName;
-    const mode = this.reviving ? 'REVIVING!' : this.following ? 'FOLLOWING' : 'HOLDING';
-    this._hudEl.textContent = `HERO: ${this.activeCharacter.toUpperCase()} [TAB] · AI: ${sidekick.toUpperCase()} (${mode}) [C]`;
+    const modeLabel = this.reviving
+      ? 'REVIVING!'
+      : this.commandMode === 'hold'
+        ? 'HOLDING'
+        : this.commandMode === 'attack'
+          ? 'ATTACKING'
+          : this.commandMode === 'drive_pilot'
+            ? 'PILOTING'
+            : 'FOLLOWING';
+    this._hudEl.textContent = `HERO: ${this.activeCharacter.toUpperCase()} [TAB] · AI: ${sidekick.toUpperCase()} (${modeLabel}) [X]`;
   }
 
   _showToast(msg) {
@@ -250,7 +415,6 @@ export class CompanionAI {
       return this._spawnDexActor(startPos);
     }
 
-    // Do not spawn a hidden duplicate Lucia clone if dual-protagonist PlayerController manages Lucia
     const pc = this._playerControllerRef || (typeof window !== 'undefined' ? window.__playerController : null);
     if (pc && Object.keys(pc.characters || {}).length >= 2) {
       this._disposeExistingCompanion();
@@ -309,7 +473,7 @@ export class CompanionAI {
 
   summonDex(playerPos) {
     this.companionName = 'Dex';
-    this.following = true;
+    this.setCommand('follow');
     const spawnPos = playerPos
       ? new THREE.Vector3(playerPos.x - 2.2, this._sampleGround(playerPos.x - 2.2, playerPos.z - 1.5), playerPos.z - 1.5)
       : new THREE.Vector3(-14, 0.2, -10);
@@ -330,14 +494,20 @@ export class CompanionAI {
     const gun = new THREE.Group();
     gun.name = 'CompanionCarbine';
     const matDark = new THREE.MeshStandardMaterial({ color: '#1a1d24', roughness: 0.35, metalness: 0.85 });
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.055 * scaleInv, 0.11 * scaleInv, 0.44 * scaleInv), matDark);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015 * scaleInv, 0.015 * scaleInv, 0.36 * scaleInv, 8), matDark);
-    barrel.rotation.x = Math.PI * 0.5;
+    const recGeo = new THREE.BoxGeometry(0.055 * scaleInv, 0.11 * scaleInv, 0.44 * scaleInv);
+    const barGeo = new THREE.CylinderGeometry(0.015 * scaleInv, 0.015 * scaleInv, 0.36 * scaleInv, 8);
+    barGeo.rotateX(Math.PI * 0.5);
+    const magGeo = new THREE.BoxGeometry(0.04 * scaleInv, 0.16 * scaleInv, 0.07 * scaleInv);
+    this._weaponResources.push(matDark, recGeo, barGeo, magGeo);
+
+    const receiver = new THREE.Mesh(recGeo, matDark);
+    const barrel = new THREE.Mesh(barGeo, matDark);
     barrel.position.set(0, 0.02 * scaleInv, 0.38 * scaleInv);
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.04 * scaleInv, 0.16 * scaleInv, 0.07 * scaleInv), matDark);
+    const mag = new THREE.Mesh(magGeo, matDark);
     mag.position.set(0, -0.1 * scaleInv, 0.08 * scaleInv);
     gun.add(receiver, barrel, mag);
     gun.position.set(0, 0.04 * scaleInv, 0.1 * scaleInv);
+    gun.visible = false;
 
     const rHand = boneMap?.rightHand || boneMap?.rightLowerArm;
     if (rHand) {
@@ -351,13 +521,8 @@ export class CompanionAI {
   }
 
   toggleFollow() {
-    this.following = !this.following;
-    this._refreshHUD();
-    this._showToast(
-      this.following
-        ? `${this.companionName.toUpperCase()} IS FOLLOWING YOU`
-        : `${this.companionName.toUpperCase()} HOLDING POSITION`
-    );
+    const next = this.commandMode === 'follow' ? 'hold' : 'follow';
+    this.setCommand(next);
     return this.following;
   }
 
@@ -368,7 +533,12 @@ export class CompanionAI {
       const inactive = pc.getInactive();
       this.activeCharacter = next?.displayName || (this.activeCharacter === 'Marcus' ? 'Lucia' : 'Marcus');
       if (!/dex/i.test(this.companionName)) {
-        this.companionName = inactive?.displayName || (this.activeCharacter === 'MARCUS' ? 'Lucia' : 'Marcus');
+        this.companionName = inactive?.displayName || (/marcus/i.test(this.activeCharacter) ? 'Lucia' : 'Marcus');
+      }
+      // Guarantee active hero never has CompanionCarbine visible on hip/hand
+      if (next?.pivot) {
+        const activeCarbine = this._attachedWeaponMap.get(next.pivot);
+        if (activeCarbine) activeCarbine.visible = false;
       }
       if (typeof this.onCharacterSwitch === 'function') {
         this.onCharacterSwitch(this.activeCharacter, inactive || this.companion);
@@ -477,12 +647,17 @@ export class CompanionAI {
   _resolveActiveBuddy(playerController) {
     if (playerController) this._playerControllerRef = playerController;
 
+    const activeProtagonist = playerController?.getActive?.();
+    if (activeProtagonist?.pivot) {
+      const activeCarbine = this._attachedWeaponMap.get(activeProtagonist.pivot);
+      if (activeCarbine) activeCarbine.visible = false;
+    }
+
     const inactiveProtagonist = playerController?.getInactive?.();
     if (inactiveProtagonist && !/dex/i.test(this.companionName)) {
       if (this.companion) {
         this._disposeExistingCompanion();
       }
-      const activeProtagonist = playerController.getActive?.();
       if (activeProtagonist?.displayName) {
         const expectedActive = activeProtagonist.displayName;
         const expectedBuddy = inactiveProtagonist.displayName;
@@ -493,7 +668,7 @@ export class CompanionAI {
         }
       }
       const weaponMesh = this._ensureCarbineProp(inactiveProtagonist.pivot, inactiveProtagonist.rig?.boneMap);
-      if (weaponMesh) weaponMesh.visible = true;
+      inactiveProtagonist.weaponMesh = weaponMesh;
       inactiveProtagonist.pivot.visible = true;
       return inactiveProtagonist;
     }
@@ -502,6 +677,108 @@ export class CompanionAI {
       this.companion.pivot.visible = true;
     }
     return this.companion;
+  }
+
+  _findCombatTarget(pos, combat, wantedSystem) {
+    const muzzleGuess = new THREE.Vector3(pos.x, pos.y + 1.35, pos.z);
+    let combatTarget = null;
+    let targetKind = null;
+    let targetObj = null;
+
+    const searchRange = this.commandMode === 'attack' ? 75 : 48;
+    let bestD2 = searchRange * searchRange;
+
+    const hostiles = combat?._hostiles || [];
+    for (const h of hostiles) {
+      if (!h?.pivot || h.dead) continue;
+      const hp = h.pivot.position;
+      const d2 = (hp.x - pos.x) ** 2 + (hp.z - pos.z) ** 2;
+      if (d2 < bestD2) {
+        const cand = new THREE.Vector3(hp.x, hp.y + 1.1, hp.z);
+        if (this._hasLineOfSight(muzzleGuess, cand)) {
+          bestD2 = d2;
+          combatTarget = cand;
+          targetKind = 'hostile';
+          targetObj = h;
+        }
+      }
+    }
+
+    if (!combatTarget && wantedSystem && wantedSystem.stars >= 1 && wantedSystem.cruisers?.length > 0) {
+      for (const c of wantedSystem.cruisers) {
+        const cp = c.root.position;
+        const d2 = (cp.x - pos.x) ** 2 + (cp.z - pos.z) ** 2;
+        if (d2 < bestD2) {
+          const cand = new THREE.Vector3(cp.x, cp.y + 0.85, cp.z);
+          if (this._hasLineOfSight(muzzleGuess, cand)) {
+            bestD2 = d2;
+            combatTarget = cand;
+            targetKind = 'cruiser';
+            targetObj = c;
+          }
+        }
+      }
+    }
+
+    if (!combatTarget && wantedSystem && wantedSystem.stars >= 3) {
+      const helis = wantedSystem.helis || (wantedSystem.heli ? [wantedSystem.heli] : []);
+      for (const hObj of helis) {
+        if (!hObj?.root?.visible) continue;
+        const hPos = hObj.root.position;
+        const hd2 = (hPos.x - pos.x) ** 2 + (hPos.z - pos.z) ** 2;
+        if (hd2 < 105 * 105) {
+          const cand = new THREE.Vector3(hPos.x, hPos.y - 0.3, hPos.z);
+          if (this._hasLineOfSight(muzzleGuess, cand)) {
+            combatTarget = cand;
+            targetKind = 'heli';
+            targetObj = hObj;
+            break;
+          }
+        }
+      }
+    }
+
+    return { combatTarget, targetKind, targetObj };
+  }
+
+  _moveBuddyToward(buddy, targetX, targetZ, dt, speed) {
+    const pos = buddy.pivot.position;
+    const dx = targetX - pos.x;
+    const dz = targetZ - pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= 1.25) {
+      buddy.speed = THREE.MathUtils.lerp(buddy.speed, 0, Math.min(1, dt * 8));
+      return;
+    }
+    let vx = dx / dist;
+    let vz = dz / dist;
+
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const ob = this.obstacles[i];
+      const ox = pos.x - ob.x;
+      const oz = pos.z - ob.z;
+      const r = (ob.radius || 0.7) + 0.75;
+      const d2 = ox * ox + oz * oz;
+      if (d2 < r * r && d2 > 0.001) {
+        const d = Math.sqrt(d2);
+        vx += (ox / d) * 1.8;
+        vz += (oz / d) * 1.8;
+      }
+    }
+    const vLen = Math.hypot(vx, vz) || 1;
+    vx /= vLen;
+    vz /= vLen;
+
+    buddy.speed = THREE.MathUtils.lerp(buddy.speed, speed, Math.min(1, dt * 6.5));
+    pos.x += vx * buddy.speed * dt;
+    pos.z += vz * buddy.speed * dt;
+
+    const targetYaw = Math.atan2(vx, vz);
+    let diff = targetYaw - buddy.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    buddy.yaw += diff * Math.min(1, dt * 8);
+    buddy.pivot.rotation.y = buddy.yaw;
   }
 
   update(
@@ -549,15 +826,17 @@ export class CompanionAI {
 
     const pos = buddy.pivot.position;
     const activeHero = playerController?.getActive?.();
-    const drivingCar = vehiclePhysics && (vehiclePhysics.state === 'driving' || vehiclePhysics.state === 'entering');
-    const pilotingCraft = aircraftSystem && aircraftSystem.activeCraft;
+    const vp = vehiclePhysics || (typeof window !== 'undefined' ? window.__vehiclePhysics : null);
+    const ac = aircraftSystem || (typeof window !== 'undefined' ? window.__aircraftSystem : null);
+    const drivingCar = vp && (vp.state === 'driving' || vp.state === 'entering');
+    const pilotingCraft = ac && ac.activeCraft;
 
-    // 1. Ride passenger seamlessly in cars, helicopters, and speedboats (preserving pitch & roll)
+    // 1. Ride passenger seamlessly OR execute Drive/Pilot command in cars & aircraft
     if (drivingCar) {
       const passLocal = new THREE.Vector3(0.37, -0.92, 0.16);
-      vehiclePhysics.root.localToWorld(passLocal);
+      vp.root.localToWorld(passLocal);
       pos.copy(passLocal);
-      buddy.pivot.quaternion.copy(vehiclePhysics.root.quaternion);
+      buddy.pivot.quaternion.copy(vp.root.quaternion);
       buddy.pivot.rotateY(Math.PI);
       if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
       buddy.animator.play('idle', { fadeDuration: 0.15, timeScale: 0.4 });
@@ -566,7 +845,7 @@ export class CompanionAI {
     }
 
     if (pilotingCraft) {
-      const craft = aircraftSystem.activeCraft;
+      const craft = ac.activeCraft;
       const passWorld = new THREE.Vector3().copy(craft.passengerOffset || new THREE.Vector3(0.4, -0.35, 0.4));
       craft.bodyGroup.localToWorld(passWorld);
       pos.copy(passWorld);
@@ -578,7 +857,61 @@ export class CompanionAI {
       return;
     }
 
-    if (buddy.weaponMesh) buddy.weaponMesh.visible = true;
+    // Drive / Pilot autonomous vehicle escort when player is on foot & commandMode === 'drive_pilot'
+    if (this.commandMode === 'drive_pilot' && vp?.ready && vp.state === 'on_foot' && vp.chassisBody) {
+      const carPos = vp.getPosition();
+      const distToCar = Math.hypot(carPos.x - pos.x, carPos.z - pos.z);
+      const distCarToPlayer = Math.hypot(carPos.x - playerPos.x, carPos.z - playerPos.z);
+
+      if (distToCar > 3.6 && distCarToPlayer < 85) {
+        if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
+        buddy.pivot.quaternion.setFromAxisAngle(this._upAxis, buddy.yaw || 0);
+        this._moveBuddyToward(buddy, carPos.x, carPos.z, safeDt, 6.2);
+        pos.y = THREE.MathUtils.lerp(pos.y, this._sampleGround(pos.x, pos.z), Math.min(1, safeDt * 14));
+        buddy.animator.play('run', { fadeDuration: 0.18, timeScale: 1.1 });
+        buddy.animator.update(safeDt);
+        return;
+      } else if (distToCar <= 4.5) {
+        // Companion sits in driver seat & chauffeurs the car to pull up beside the hero!
+        const seatWorld = vp.seatLocalPos.clone();
+        vp.root.localToWorld(seatWorld);
+        pos.copy(seatWorld);
+        buddy.pivot.quaternion.copy(vp.root.quaternion);
+        buddy.pivot.rotateY(Math.PI);
+        if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
+        buddy.animator.play('idle', { fadeDuration: 0.15, timeScale: 0.4 });
+        buddy.animator.update(safeDt);
+
+        if (distCarToPlayer > 7.5) {
+          vp.chassisBody.wakeUp?.();
+          const toP = new THREE.Vector3(playerPos.x - carPos.x, 0, playerPos.z - carPos.z);
+          const d = toP.length() || 1;
+          toP.divideScalar(d);
+          const targetYaw = Math.atan2(-toP.x, -toP.z);
+          const curYaw = vp.getYaw();
+          let yawDiff = targetYaw - curYaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          vp.vehicle?.setSteeringValue?.(THREE.MathUtils.clamp(yawDiff * 0.8, -0.5, 0.5), 0);
+          vp.vehicle?.setSteeringValue?.(THREE.MathUtils.clamp(yawDiff * 0.8, -0.5, 0.5), 1);
+          vp.vehicle?.applyEngineForce?.(-950, 2);
+          vp.vehicle?.applyEngineForce?.(-950, 3);
+          vp.vehicle?.setBrake?.(0, 0);
+          vp.vehicle?.setBrake?.(0, 1);
+          vp.vehicle?.setBrake?.(0, 2);
+          vp.vehicle?.setBrake?.(0, 3);
+        } else {
+          vp.vehicle?.applyEngineForce?.(0, 2);
+          vp.vehicle?.applyEngineForce?.(0, 3);
+          vp.vehicle?.setBrake?.(30, 0);
+          vp.vehicle?.setBrake?.(30, 1);
+          vp.vehicle?.setBrake?.(30, 2);
+          vp.vehicle?.setBrake?.(30, 3);
+        }
+        return;
+      }
+    }
+
     buddy.pivot.quaternion.setFromAxisAngle(this._upAxis, buddy.yaw || 0);
 
     // 2. Check if active hero is downed -> sprint over and revive (+50 HP)
@@ -588,6 +921,7 @@ export class CompanionAI {
 
     if (needsRevive) {
       this.reviving = true;
+      if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
       const distToPlayer = Math.hypot(playerPos.x - pos.x, playerPos.z - pos.z);
       if (distToPlayer > 1.35) {
         const dirX = (playerPos.x - pos.x) / distToPlayer;
@@ -632,75 +966,30 @@ export class CompanionAI {
       this._refreshHUD();
     }
 
-    // 3. Combat Support with LOS checks: engage SWAT hostiles, VCPD cruisers, AND orbiting VCPD helicopters
-    const muzzleGuess = new THREE.Vector3(pos.x, pos.y + 1.35, pos.z);
-    let combatTarget = null;
-    let targetKind = null;
-    let targetObj = null;
-
-    const hostiles = combat?._hostiles || [];
-    let bestD2 = 48 * 48;
-    for (const h of hostiles) {
-      if (!h?.pivot || h.dead) continue;
-      const hp = h.pivot.position;
-      const d2 = (hp.x - pos.x) ** 2 + (hp.z - pos.z) ** 2;
-      if (d2 < bestD2) {
-        const cand = new THREE.Vector3(hp.x, hp.y + 1.1, hp.z);
-        if (this._hasLineOfSight(muzzleGuess, cand)) {
-          bestD2 = d2;
-          combatTarget = cand;
-          targetKind = 'hostile';
-          targetObj = h;
-        }
-      }
-    }
-
-    if (!combatTarget && wantedSystem && wantedSystem.stars >= 1 && wantedSystem.cruisers?.length > 0) {
-      for (const c of wantedSystem.cruisers) {
-        const cp = c.root.position;
-        const d2 = (cp.x - pos.x) ** 2 + (cp.z - pos.z) ** 2;
-        if (d2 < bestD2) {
-          const cand = new THREE.Vector3(cp.x, cp.y + 0.85, cp.z);
-          if (this._hasLineOfSight(muzzleGuess, cand)) {
-            bestD2 = d2;
-            combatTarget = cand;
-            targetKind = 'cruiser';
-            targetObj = c;
-          }
-        }
-      }
-    }
-
-    if (!combatTarget && wantedSystem && wantedSystem.stars >= 3 && wantedSystem.heli?.root?.visible) {
-      const hPos = wantedSystem.heli.root.position;
-      const hd2 = (hPos.x - pos.x) ** 2 + (hPos.z - pos.z) ** 2;
-      if (hd2 < 95 * 95) {
-        const cand = new THREE.Vector3(hPos.x, hPos.y - 0.3, hPos.z);
-        if (this._hasLineOfSight(muzzleGuess, cand)) {
-          combatTarget = cand;
-          targetKind = 'heli';
-          targetObj = wantedSystem.heli;
-        }
-      }
+    // 3. Combat Support with LOS checks
+    const { combatTarget, targetKind, targetObj } = this._findCombatTarget(pos, combat, wantedSystem);
+    const inActiveCombat = Boolean(combatTarget) || this.commandMode === 'attack' || (wantedSystem?.stars || 0) > 0;
+    if (buddy.weaponMesh) {
+      // Only show carbine during combat or Attack order so peaceful walks stay completely clean
+      buddy.weaponMesh.visible = inActiveCombat;
     }
 
     if (combatTarget && this.fireCooldown <= 0) {
-      this.fireCooldown = 0.55;
+      this.fireCooldown = this.commandMode === 'attack' ? 0.36 : 0.52;
       const aimYaw = Math.atan2(combatTarget.x - pos.x, combatTarget.z - pos.z);
       buddy.yaw = aimYaw;
       buddy.pivot.rotation.y = aimYaw;
       const muzzlePos = new THREE.Vector3(pos.x + Math.sin(aimYaw) * 0.5, pos.y + 1.32, pos.z + Math.cos(aimYaw) * 0.5);
       this._fireTracer(muzzlePos, combatTarget);
       if (targetKind === 'hostile' && targetObj) {
-        targetObj.hp -= 24;
+        targetObj.hp -= 26;
         if (targetObj.hp <= 0) {
           targetObj.dead = true;
-          targetObj.pivot.rotation.x = -Math.PI * 0.48;
         }
       } else if (targetKind === 'cruiser' && targetObj) {
         targetObj.speed = Math.max(0, (targetObj.speed || 0) - 3.5);
       } else if (targetKind === 'heli' && targetObj) {
-        targetObj.hp = (targetObj.hp ?? 240) - 24;
+        targetObj.hp = (targetObj.hp ?? 240) - 26;
         if (targetObj.hp <= 0) {
           if (combat?.triggerHeliShotDown) {
             combat.triggerHeliShotDown(targetObj);
@@ -711,52 +1000,30 @@ export class CompanionAI {
       }
     }
 
-    // 4. Follow Formation around active hero
-    if (this.following) {
+    // 4. Movement based on Command Mode
+    if (this.commandMode === 'attack' && combatTarget) {
+      const distToTarget = Math.hypot(combatTarget.x - pos.x, combatTarget.z - pos.z);
+      if (distToTarget > 15.0) {
+        this._moveBuddyToward(buddy, combatTarget.x, combatTarget.z, safeDt, 5.8);
+      } else {
+        buddy.speed = THREE.MathUtils.lerp(buddy.speed, 0, Math.min(1, safeDt * 8));
+      }
+    } else if (this.commandMode === 'follow' || this.commandMode === 'attack' || this.commandMode === 'drive_pilot') {
       const flankX = playerPos.x - Math.cos(playerYaw) * 2.2 - Math.sin(playerYaw) * 1.4;
       const flankZ = playerPos.z + Math.sin(playerYaw) * 2.2 - Math.cos(playerYaw) * 1.4;
-      const dx = flankX - pos.x;
-      const dz = flankZ - pos.z;
-      const dist = Math.hypot(dx, dz);
+      const dist = Math.hypot(flankX - pos.x, flankZ - pos.z);
 
       if (dist > 34.0) {
         pos.set(flankX, this._sampleGround(flankX, flankZ), flankZ);
         buddy.speed = 0;
       } else if (dist > 1.25) {
-        let vx = dx / dist;
-        let vz = dz / dist;
-
-        for (let i = 0; i < this.obstacles.length; i++) {
-          const ob = this.obstacles[i];
-          const ox = pos.x - ob.x;
-          const oz = pos.z - ob.z;
-          const r = (ob.radius || 0.7) + 0.75;
-          const d2 = ox * ox + oz * oz;
-          if (d2 < r * r && d2 > 0.001) {
-            const d = Math.sqrt(d2);
-            vx += (ox / d) * 1.8;
-            vz += (oz / d) * 1.8;
-          }
-        }
-        const vLen = Math.hypot(vx, vz) || 1;
-        vx /= vLen;
-        vz /= vLen;
-
         const targetSpeed = dist > 5.5 || activeHero?.isSprinting ? 5.8 : dist > 2.4 ? 3.2 : 1.8;
-        buddy.speed = THREE.MathUtils.lerp(buddy.speed, targetSpeed, Math.min(1, safeDt * 6));
-        pos.x += vx * buddy.speed * safeDt;
-        pos.z += vz * buddy.speed * safeDt;
-
-        const targetYaw = Math.atan2(vx, vz);
-        let diff = targetYaw - buddy.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        buddy.yaw += diff * Math.min(1, safeDt * 8);
-        buddy.pivot.rotation.y = buddy.yaw;
+        this._moveBuddyToward(buddy, flankX, flankZ, safeDt, targetSpeed);
       } else {
         buddy.speed = THREE.MathUtils.lerp(buddy.speed, 0, Math.min(1, safeDt * 8));
       }
     } else {
+      // Hold Position
       buddy.speed = THREE.MathUtils.lerp(buddy.speed, 0, Math.min(1, safeDt * 8));
     }
 
@@ -788,11 +1055,17 @@ export class CompanionAI {
   }
 
   dispose() {
-    if (typeof window !== 'undefined' && this._onKeyDown) {
-      window.removeEventListener('keydown', this._onKeyDown);
+    if (typeof window !== 'undefined') {
+      if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+      if (window.__companionAI === this) window.__companionAI = null;
     }
     this._hudEl?.remove();
     this._toastEl?.remove();
+    this._cmdOverlay?.remove();
+    for (const res of this._weaponResources) {
+      res?.dispose?.();
+    }
+    this._weaponResources.length = 0;
     this._tracerGeo.dispose();
     this._tracerMat.dispose();
     this.scene.remove(this._muzzleLight);

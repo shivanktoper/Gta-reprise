@@ -1,4 +1,3 @@
-
 export const STORY_ACTS = [
   {
     act: 1,
@@ -32,13 +31,11 @@ export const STORY_ACTS = [
   },
 ];
 
-export const MISSIONS_50 = [
-  // =========================================================================
+const RAW_MISSIONS_50 = [
   // ACT I (1–10): OCEAN DRIVE & BEACH
-  // =========================================================================
   {
     id: 1, act: 1, code: 'M01', title: 'Sunset Pier Ledger',
-    region: 'OCEAN DRIVE', type: 'waypoint', reward: 500, wantedLevel: 0, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'waypoint', reward: 500, wantedLevel: 0, timeLimit: null, parTime: 48,
     weaponUnlock: 'Tactical Pistol',
     summary: 'Drive north along Ocean Drive to Vice Harbor Pier 2 and recover the encrypted ledger.',
     objectives: [
@@ -54,7 +51,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 2, act: 1, code: 'M02', title: 'Midnight Express',
-    region: 'OCEAN DRIVE', type: 'race', reward: 900, wantedLevel: 0, timeLimit: 75,
+    region: 'OCEAN DRIVE', type: 'race', reward: 900, wantedLevel: 0, timeLimit: 75, parTime: 42,
     summary: 'Beat the 75s clock through Ocean Drive to deliver the ledger at Downtown Plaza fountain.',
     objectives: [
       { type: 'waypoint', label: 'HIT BOARDWALK CHECKPOINT', x: 24, z: -65, radius: 7.0 },
@@ -69,7 +66,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 3, act: 1, code: 'M03', title: 'Club Vice Bouncer',
-    region: 'OCEAN DRIVE', type: 'combat', reward: 1100, wantedLevel: 1, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'combat', reward: 1100, wantedLevel: 1, timeLimit: null, parTime: 55,
     summary: 'Clear out rival enforcers shaking down Club Vice on Ocean Drive.',
     objectives: [
       { type: 'waypoint', label: 'HEAD TO CLUB VICE ENTRANCE', x: -14, z: 24, radius: 7.0 },
@@ -84,7 +81,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 4, act: 1, code: 'M04', title: 'Ocean Diner Rush',
-    region: 'OCEAN DRIVE', type: 'race', reward: 1200, wantedLevel: 0, timeLimit: 65,
+    region: 'OCEAN DRIVE', type: 'race', reward: 1200, wantedLevel: 0, timeLimit: 65, parTime: 38,
     summary: 'Run hot courier packages between Ocean Diner and the South Beach Lifeguard Promenade.',
     objectives: [
       { type: 'waypoint', label: 'PICK UP PACKAGE AT DINER', x: -18, z: -48, radius: 6.5 },
@@ -99,7 +96,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 5, act: 1, code: 'M05', title: 'Boardwalk Drift Cup',
-    region: 'OCEAN DRIVE', type: 'race', reward: 1400, wantedLevel: 0, timeLimit: 80,
+    region: 'OCEAN DRIVE', type: 'race', reward: 1400, wantedLevel: 0, timeLimit: 80, parTime: 46,
     summary: 'Win the underground 4-checkpoint Ocean Drive beachfront time trial.',
     objectives: [
       { type: 'waypoint', label: 'CHECKPOINT 1 · NORTH PALMS', x: 10, z: -115, radius: 8.0 },
@@ -116,7 +113,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 6, act: 1, code: 'M06', title: 'Hotwire at Starfish Hotel',
-    region: 'OCEAN DRIVE', type: 'hijack', reward: 1500, wantedLevel: 2, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'hijack', reward: 1500, wantedLevel: 2, timeLimit: null, parTime: 60,
     summary: 'Steal a syndicate courier coupe behind Starfish Hotel and stash it at the alley drop.',
     objectives: [
       { type: 'hijack', label: 'STEAL SYNDICATE COUPE', x: -28, z: 72, radius: 6.5 },
@@ -131,7 +128,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 7, act: 1, code: 'M07', title: 'Lifeguard Tower Recon',
-    region: 'OCEAN DRIVE', type: 'phone', reward: 1300, wantedLevel: 0, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'phone', reward: 1300, wantedLevel: 0, timeLimit: null, parTime: 45,
     summary: 'Check the beach promenade tower, then call Rafael on your phone ([P]) to confirm the drop.',
     objectives: [
       { type: 'waypoint', label: 'INSPECT CENTRAL BEACH TOWER', x: 34, z: 18, radius: 7.0 },
@@ -146,7 +143,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 8, act: 1, code: 'M08', title: 'Tequila Bar Ambush',
-    region: 'OCEAN DRIVE', type: 'combat', reward: 1650, wantedLevel: 2, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'combat', reward: 1650, wantedLevel: 2, timeLimit: null, parTime: 60,
     weaponUnlock: 'Carbine Rifle',
     summary: 'Defend the Ocean Drive patio against four armed cartel hitmen.',
     objectives: [
@@ -161,7 +158,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 9, act: 1, code: 'M09', title: 'Heat on Ocean Drive',
-    region: 'OCEAN DRIVE', type: 'escape', reward: 1800, wantedLevel: 3, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'escape', reward: 1800, wantedLevel: 3, timeLimit: null, parTime: 75,
     summary: 'Shake a 3-Star VCPD ambush and park safely inside the Downtown Parking Garage.',
     objectives: [
       { type: 'escape', label: 'LOSE 3-STAR VCPD HEAT' },
@@ -176,7 +173,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 10, act: 1, code: 'M10', title: 'Act I Finale: Duo Heist Switch',
-    region: 'OCEAN DRIVE', type: 'waypoint', reward: 2500, wantedLevel: 2, timeLimit: null,
+    region: 'OCEAN DRIVE', type: 'waypoint', reward: 2500, wantedLevel: 2, timeLimit: null, parTime: 70,
     summary: 'Crack the Plaza vault as Marcus, switch [Tab] to Lucia, and extract back to Ocean Drive.',
     objectives: [
       { type: 'waypoint', label: 'BREACH PLAZA VAULT (MARCUS)', x: -182, z: 15.5, radius: 6.5, requireChar: 'male' },
@@ -191,12 +188,10 @@ export const MISSIONS_50 = [
     ],
   },
 
-  // =========================================================================
   // ACT II (11–20): DOWNTOWN VICE & LAUNDROMAT / MOVIE PREMIERE
-  // =========================================================================
   {
     id: 11, act: 2, code: 'M11', title: 'Clean Cycles',
-    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2000, wantedLevel: 0, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2000, wantedLevel: 0, timeLimit: null, parTime: 48,
     summary: 'Deliver marked cash bags from Ocean Drive to the Downtown Laundromat backroom.',
     objectives: [
       { type: 'waypoint', label: 'DELIVER CASH TO LAUNDROMAT', x: -138, z: 58, radius: 6.5 },
@@ -210,7 +205,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 12, act: 2, code: 'M12', title: 'Neon Billboard Hack',
-    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2200, wantedLevel: 1, timeLimit: 70,
+    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2200, wantedLevel: 1, timeLimit: 70, parTime: 42,
     summary: 'Reach two Downtown billboard relay boxes within 70 seconds to hijack the city screens.',
     objectives: [
       { type: 'waypoint', label: 'HACK PLAZA BILLBOARD RELAY', x: -158, z: -42, radius: 6.5 },
@@ -225,7 +220,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 13, act: 2, code: 'M13', title: 'Corporate Shakedown',
-    region: 'DOWNTOWN VICE', type: 'combat', reward: 2400, wantedLevel: 2, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'combat', reward: 2400, wantedLevel: 2, timeLimit: null, parTime: 65,
     weaponUnlock: 'Tactical Shotgun',
     summary: 'Eliminate Apex Holdings security guards protecting the server annex.',
     objectives: [
@@ -240,7 +235,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 14, act: 2, code: 'M14', title: 'Armored Cash Intercept',
-    region: 'DOWNTOWN VICE', type: 'hijack', reward: 2600, wantedLevel: 3, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'hijack', reward: 2600, wantedLevel: 3, timeLimit: null, parTime: 68,
     summary: 'Hijack a syndicate SUV on Downtown Avenue and bring it back to the Laundromat.',
     objectives: [
       { type: 'hijack', label: 'INTERCEPT BLACK SUV', x: -148, z: -135, radius: 7.0 },
@@ -255,7 +250,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 15, act: 2, code: 'M15', title: 'Movie Premiere Red-Carpet',
-    region: 'DOWNTOWN VICE', type: 'race', reward: 2800, wantedLevel: 0, timeLimit: 75,
+    region: 'DOWNTOWN VICE', type: 'race', reward: 2800, wantedLevel: 0, timeLimit: 75, parTime: 44,
     cutscene: 'movie_premiere',
     summary: 'Arrive in style across Downtown boulevards to steal the spotlight at the Plaza Movie Premiere.',
     objectives: [
@@ -272,7 +267,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 16, act: 2, code: 'M16', title: 'Bribe the Captain',
-    region: 'DOWNTOWN VICE', type: 'phone', reward: 2300, wantedLevel: 1, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'phone', reward: 2300, wantedLevel: 1, timeLimit: null, parTime: 45,
     summary: 'Meet the informant behind City Hall and dial Dex ([P]) to finalize the VCPD payoff.',
     objectives: [
       { type: 'waypoint', label: 'MEET INFORMANT AT CITY HALL', x: -215, z: -18, radius: 7.0 },
@@ -287,7 +282,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 17, act: 2, code: 'M17', title: 'Laundromat Siege',
-    region: 'DOWNTOWN VICE', type: 'combat', reward: 2800, wantedLevel: 2, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'combat', reward: 2800, wantedLevel: 2, timeLimit: null, parTime: 68,
     summary: 'Repel 5 cartel raiders attacking your Downtown Laundromat front.',
     objectives: [
       { type: 'combat', label: 'DEFEND THE LAUNDROMAT', x: -138, z: 58, count: 5 },
@@ -301,7 +296,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 18, act: 2, code: 'M18', title: 'Skyline Rooftop Courier',
-    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2600, wantedLevel: 1, timeLimit: 60,
+    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 2600, wantedLevel: 1, timeLimit: 60, parTime: 36,
     summary: 'Race to the Downtown Helipad plaza before the chopper lifts off.',
     objectives: [
       { type: 'waypoint', label: 'REACH DOWNTOWN HELIPAD', x: -218, z: 108, radius: 7.0 },
@@ -315,7 +310,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 19, act: 2, code: 'M19', title: 'Highway 95 Escape',
-    region: 'DOWNTOWN VICE', type: 'escape', reward: 3000, wantedLevel: 3, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'escape', reward: 3000, wantedLevel: 3, timeLimit: null, parTime: 78,
     summary: 'Break through a Downtown VCPD cordon and vanish toward the north highway ramp.',
     objectives: [
       { type: 'escape', label: 'EVADE VCPD PURSUIT' },
@@ -330,7 +325,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 20, act: 2, code: 'M20', title: 'Act II Finale: Blackout Protocol',
-    region: 'DOWNTOWN VICE', type: 'combat', reward: 4000, wantedLevel: 3, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'combat', reward: 4000, wantedLevel: 3, timeLimit: null, parTime: 90,
     weaponUnlock: 'Carbine Rifle',
     moralChoice: {
       id: 'm20_datacore',
@@ -338,7 +333,7 @@ export const MISSIONS_50 = [
       prompt: 'You captured the Apex Holdings data core along with the innocent analyst’s home address. How do you handle the witness?',
       optionA: {
         label: 'SPARE THE ANALYST & ERASE HIS NAME',
-        desc: 'Keep the crew’s code clean. Lucia & Rafael respect your restraint.',
+        desc: 'Keep the crew’s code clean. Police heat decays 15% faster & Respect +15.',
       },
       optionB: {
         label: 'BURN THE SERVER & SILENCE ALL WITNESSES',
@@ -359,12 +354,10 @@ export const MISSIONS_50 = [
     ],
   },
 
-  // =========================================================================
   // ACT III (21–30): VICE HARBOR & MARINA
-  // =========================================================================
   {
     id: 21, act: 3, code: 'M21', title: 'Dockside Rendezvous',
-    region: 'VICE HARBOR', type: 'waypoint', reward: 3100, wantedLevel: 0, timeLimit: null,
+    region: 'VICE HARBOR', type: 'waypoint', reward: 3100, wantedLevel: 0, timeLimit: null, parTime: 52,
     summary: 'Infiltrate Vice Harbor Pier 4 entrance to inspect the incoming smuggling freighter.',
     objectives: [
       { type: 'waypoint', label: 'INFILTRATE PIER 4 QUAY', x: 56, z: -249, radius: 7.5 },
@@ -378,7 +371,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 22, act: 3, code: 'M22', title: 'Yacht Club Breach',
-    region: 'VICE HARBOR', type: 'combat', reward: 3400, wantedLevel: 2, timeLimit: null,
+    region: 'VICE HARBOR', type: 'combat', reward: 3400, wantedLevel: 2, timeLimit: null, parTime: 68,
     summary: 'Fight past mercenaries guarding the billionaire yacht club promenade at Pier 1.',
     objectives: [
       { type: 'combat', label: 'ELIMINATE YACHT CLUB MERCENARIES', x: 42, z: -168, count: 5 },
@@ -392,7 +385,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 23, act: 3, code: 'M23', title: 'Harbor Run',
-    region: 'VICE HARBOR', type: 'race', reward: 3500, wantedLevel: 1, timeLimit: 68,
+    region: 'VICE HARBOR', type: 'race', reward: 3500, wantedLevel: 1, timeLimit: 68, parTime: 40,
     summary: 'Speed smugglers’ crates along the solid Marina boardwalk in under 68 seconds.',
     objectives: [
       { type: 'waypoint', label: 'PIER 1 TURNAROUND', x: 52, z: -168, radius: 7.5 },
@@ -408,7 +401,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 24, act: 3, code: 'M24', title: 'Hijack the Harbor Rig',
-    region: 'VICE HARBOR', type: 'hijack', reward: 3700, wantedLevel: 2, timeLimit: null,
+    region: 'VICE HARBOR', type: 'hijack', reward: 3700, wantedLevel: 2, timeLimit: null, parTime: 66,
     summary: 'Commandeer the cartel transport vehicle at Pier 2 Quay and bring it inland.',
     objectives: [
       { type: 'hijack', label: 'COMMANDEER PIER 2 TRANSPORT', x: 56, z: -195, radius: 7.5 },
@@ -423,7 +416,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 25, act: 3, code: 'M25', title: 'Coastline S.O.S.',
-    region: 'VICE HARBOR', type: 'phone', reward: 3200, wantedLevel: 1, timeLimit: null,
+    region: 'VICE HARBOR', type: 'phone', reward: 3200, wantedLevel: 1, timeLimit: null, parTime: 45,
     summary: 'Reach the Marina lighthouse seawall and call Lucia ([P]) to coordinate the harbor trap.',
     objectives: [
       { type: 'waypoint', label: 'REACH HARBOR LIGHTHOUSE SEAWALL', x: 44, z: -236, radius: 7.5 },
@@ -438,7 +431,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 26, act: 3, code: 'M26', title: 'Warehouse Crossfire',
-    region: 'VICE HARBOR', type: 'combat', reward: 3900, wantedLevel: 3, timeLimit: null,
+    region: 'VICE HARBOR', type: 'combat', reward: 3900, wantedLevel: 3, timeLimit: null, parTime: 72,
     summary: 'Survive a 6-gunman warehouse ambush at the Vice Harbor inland cargo terminal.',
     objectives: [
       { type: 'combat', label: 'CLEAR CARGO TERMINAL', x: 38, z: -206, count: 6 },
@@ -452,7 +445,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 27, act: 3, code: 'M27', title: 'Harbor Blockade Break',
-    region: 'VICE HARBOR', type: 'escape', reward: 4100, wantedLevel: 4, timeLimit: null,
+    region: 'VICE HARBOR', type: 'escape', reward: 4100, wantedLevel: 4, timeLimit: null, parTime: 85,
     summary: 'Break out of a 4-Star Vice Harbor naval & cruiser blockade.',
     objectives: [
       { type: 'escape', label: 'EVADE 4-STAR HARBOR HEAT' },
@@ -467,7 +460,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 28, act: 3, code: 'M28', title: 'Marina Midnight Circuit',
-    region: 'VICE HARBOR', type: 'race', reward: 4200, wantedLevel: 0, timeLimit: 72,
+    region: 'VICE HARBOR', type: 'race', reward: 4200, wantedLevel: 0, timeLimit: 72, parTime: 44,
     summary: 'Burn rubber across the Marina boardwalk and inland expressway in 72 seconds.',
     objectives: [
       { type: 'waypoint', label: 'MARINA ENTRANCE', x: 44, z: -162, radius: 8.0 },
@@ -483,7 +476,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 29, act: 3, code: 'M29', title: 'Smuggler Kingpin',
-    region: 'VICE HARBOR', type: 'combat', reward: 4600, wantedLevel: 3, timeLimit: null,
+    region: 'VICE HARBOR', type: 'combat', reward: 4600, wantedLevel: 3, timeLimit: null, parTime: 75,
     weaponUnlock: 'Heavy Combat Shotgun',
     summary: 'Take down the Harbor cartel boss and his elite dockside guard on the Pier 2 apron.',
     objectives: [
@@ -498,7 +491,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 30, act: 3, code: 'M30', title: 'Act III Finale: Tide Turner',
-    region: 'VICE HARBOR', type: 'hijack', reward: 5500, wantedLevel: 3, timeLimit: 110,
+    region: 'VICE HARBOR', type: 'hijack', reward: 5500, wantedLevel: 3, timeLimit: 110, parTime: 65,
     summary: 'Hijack the cartel boss getaway coupe and race northwest into Mount Leonida.',
     objectives: [
       { type: 'hijack', label: 'STEAL KINGPIN COUPE', x: 56, z: -222, radius: 7.5 },
@@ -512,12 +505,10 @@ export const MISSIONS_50 = [
     ],
   },
 
-  // =========================================================================
-  // ACT IV (31–40): MOUNT LEONIDA (X < -350, Z < -320)
-  // =========================================================================
+  // ACT IV (31–40): MOUNT LEONIDA
   {
     id: 31, act: 4, code: 'M31', title: 'Leonida Ridge Trailhead',
-    region: 'MOUNT LEONIDA', type: 'waypoint', reward: 4800, wantedLevel: 0, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'waypoint', reward: 4800, wantedLevel: 0, timeLimit: null, parTime: 55,
     summary: 'Climb the Mount Leonida switchbacks to scout the cartel mountain relay post.',
     objectives: [
       { type: 'waypoint', label: 'CLIMB MOUNT LEONIDA TRAIL', x: -420, z: -375, radius: 9.0 },
@@ -531,7 +522,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 32, act: 4, code: 'M32', title: 'Highland Convoy Strike',
-    region: 'MOUNT LEONIDA', type: 'hijack', reward: 5200, wantedLevel: 2, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'hijack', reward: 5200, wantedLevel: 2, timeLimit: null, parTime: 72,
     summary: 'Intercept a cartel mountain convoy vehicle in Mount Leonida and haul it to the Timber Hideout.',
     objectives: [
       { type: 'hijack', label: 'HIJACK MOUNTAIN CONVOY', x: -468, z: -425, radius: 8.5 },
@@ -546,7 +537,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 33, act: 4, code: 'M33', title: 'Alpine Airstrip Assault',
-    region: 'MOUNT LEONIDA', type: 'combat', reward: 5500, wantedLevel: 3, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'combat', reward: 5500, wantedLevel: 3, timeLimit: null, parTime: 78,
     weaponUnlock: 'Heavy Sniper',
     summary: 'Storm the Mount Leonida ridge airstrip and neutralize 6 cartel pilots & gunmen.',
     objectives: [
@@ -561,7 +552,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 34, act: 4, code: 'M34', title: 'Switchback Summit Rally',
-    region: 'MOUNT LEONIDA', type: 'race', reward: 5400, wantedLevel: 0, timeLimit: 95,
+    region: 'MOUNT LEONIDA', type: 'race', reward: 5400, wantedLevel: 0, timeLimit: 95, parTime: 56,
     summary: 'Complete the treacherous 3-checkpoint Mount Leonida off-road time trial.',
     objectives: [
       { type: 'waypoint', label: 'NORTHERN CREST', x: -435, z: -385, radius: 10.0 },
@@ -577,7 +568,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 35, act: 4, code: 'M35', title: 'Sniper Overwatch',
-    region: 'MOUNT LEONIDA', type: 'combat', reward: 5800, wantedLevel: 2, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'combat', reward: 5800, wantedLevel: 2, timeLimit: null, parTime: 75,
     summary: 'Eliminate cartel spotters overlooking the Mount Leonida gorge highway.',
     objectives: [
       { type: 'waypoint', label: 'TAKE OVERWATCH RIDGE', x: -510, z: -405, radius: 8.5 },
@@ -592,7 +583,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 36, act: 4, code: 'M36', title: 'Highland Signal Flare',
-    region: 'MOUNT LEONIDA', type: 'phone', reward: 5100, wantedLevel: 0, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'phone', reward: 5100, wantedLevel: 0, timeLimit: null, parTime: 48,
     summary: 'Locate the Mount Leonida plateau drop zone and call Elena ([P]) for an air-dropped getaway tune.',
     objectives: [
       { type: 'waypoint', label: 'REACH PLATEAU DROP ZONE', x: -605, z: -505, radius: 9.0 },
@@ -607,7 +598,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 37, act: 4, code: 'M37', title: 'Bunker Breach',
-    region: 'MOUNT LEONIDA', type: 'combat', reward: 6000, wantedLevel: 3, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'combat', reward: 6000, wantedLevel: 3, timeLimit: null, parTime: 82,
     summary: 'Clear the hidden Mount Leonida cliffside bunker holding bank vault blueprints.',
     objectives: [
       { type: 'combat', label: 'BREACH BUNKER GARRISON', x: -540, z: -435, count: 7 },
@@ -621,7 +612,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 38, act: 4, code: 'M38', title: 'Highland Manhunt',
-    region: 'MOUNT LEONIDA', type: 'escape', reward: 6200, wantedLevel: 4, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'escape', reward: 6200, wantedLevel: 4, timeLimit: null, parTime: 90,
     summary: 'Outrun a 4-Star ranger and VCPD pursuit down from Mount Leonida toward the city pass.',
     objectives: [
       { type: 'escape', label: 'LOSE 4-STAR HIGHLAND HEAT' },
@@ -636,7 +627,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 39, act: 4, code: 'M39', title: 'Thermite Express',
-    region: 'MOUNT LEONIDA', type: 'race', reward: 6400, wantedLevel: 1, timeLimit: 115,
+    region: 'MOUNT LEONIDA', type: 'race', reward: 6400, wantedLevel: 1, timeLimit: 115, parTime: 66,
     summary: 'Transport vault thermite from Mount Leonida straight south into Starlight Residence Hills.',
     objectives: [
       { type: 'waypoint', label: 'PICK UP THERMITE CRATE', x: -550, z: -490, radius: 8.5 },
@@ -651,7 +642,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 40, act: 4, code: 'M40', title: 'Act IV Finale: Leonida Reckoning',
-    region: 'MOUNT LEONIDA', type: 'combat', reward: 7500, wantedLevel: 3, timeLimit: null,
+    region: 'MOUNT LEONIDA', type: 'combat', reward: 7500, wantedLevel: 3, timeLimit: null, parTime: 95,
     cutscene: 'friends_farewell',
     moralChoice: {
       id: 'm40_reckoning',
@@ -659,7 +650,7 @@ export const MISSIONS_50 = [
       prompt: 'The wounded cartel lieutenant offers to hand over Starlight Hills codes if you let him walk away alive.',
       optionA: {
         label: 'ACCEPT THE TRUCE & HONOR THE DEAL',
-        desc: 'Keep your word, get the codes cleanly, and bid Rafael a peaceful farewell.',
+        desc: 'Keep your word, gain +20 Crew Respect, and bid Rafael a peaceful farewell.',
       },
       optionB: {
         label: 'EXECUTE THE LIEUTENANT & SEIZE EVERYTHING',
@@ -680,12 +671,10 @@ export const MISSIONS_50 = [
     ],
   },
 
-  // =========================================================================
-  // ACT V (41–50): STARLIGHT RESIDENCE HILLS (X < -350, Z: -250..250) & UNION BANK
-  // =========================================================================
+  // ACT V (41–50): STARLIGHT RESIDENCE HILLS & UNION BANK
   {
     id: 41, act: 5, code: 'M41', title: 'Starlight Mansion Gate',
-    region: 'STARLIGHT HILLS', type: 'waypoint', reward: 6800, wantedLevel: 0, timeLimit: null,
+    region: 'STARLIGHT HILLS', type: 'waypoint', reward: 6800, wantedLevel: 0, timeLimit: null, parTime: 58,
     summary: 'Scout the Starlight Residence Hills estate belonging to the Vice City Bank chairman.',
     objectives: [
       { type: 'waypoint', label: 'SCOUT CHAIRMAN ESTATE GATE', x: -540, z: -60, radius: 9.0 },
@@ -699,7 +688,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 42, act: 5, code: 'M42', title: 'Estate Security Sweep',
-    region: 'STARLIGHT HILLS', type: 'combat', reward: 7200, wantedLevel: 2, timeLimit: null,
+    region: 'STARLIGHT HILLS', type: 'combat', reward: 7200, wantedLevel: 2, timeLimit: null, parTime: 78,
     summary: 'Neutralize private bodyguards patrolling the Starlight Residence Hills terrace.',
     objectives: [
       { type: 'combat', label: 'ELIMINATE ESTATE GUARDS', x: -565, z: 35, count: 6 },
@@ -713,7 +702,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 43, act: 5, code: 'M43', title: 'Chairman’s Supercar',
-    region: 'STARLIGHT HILLS', type: 'hijack', reward: 7500, wantedLevel: 2, timeLimit: null,
+    region: 'STARLIGHT HILLS', type: 'hijack', reward: 7500, wantedLevel: 2, timeLimit: null, parTime: 74,
     summary: 'Steal the chairman’s armored getaway car from Starlight Hills and stage it by the National Bank.',
     objectives: [
       { type: 'hijack', label: 'BOOST CHAIRMAN SUPERCAR', x: -610, z: 120, radius: 8.5 },
@@ -728,7 +717,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 44, act: 5, code: 'M44', title: 'Hills Time Attack',
-    region: 'STARLIGHT HILLS', type: 'race', reward: 7400, wantedLevel: 0, timeLimit: 105,
+    region: 'STARLIGHT HILLS', type: 'race', reward: 7400, wantedLevel: 0, timeLimit: 105, parTime: 62,
     summary: 'Test the getaway route from National Bank west into Starlight Residence Hills in 105 seconds.',
     objectives: [
       { type: 'waypoint', label: 'BANK BACK ALLEY', x: -188, z: -28, radius: 8.5 },
@@ -744,7 +733,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 45, act: 5, code: 'M45', title: 'Final Crew Check-In',
-    region: 'STARLIGHT HILLS', type: 'phone', reward: 7000, wantedLevel: 0, timeLimit: null,
+    region: 'STARLIGHT HILLS', type: 'phone', reward: 7000, wantedLevel: 0, timeLimit: null, parTime: 50,
     summary: 'Meet at the Starlight Hills overlook and call Dex ([P]) to trigger the bank power grid blackout.',
     objectives: [
       { type: 'waypoint', label: 'STAND AT STARLIGHT OVERLOOK', x: -580, z: -180, radius: 9.0 },
@@ -759,7 +748,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 46, act: 5, code: 'M46', title: 'Grand Union: Breach',
-    region: 'DOWNTOWN VICE', type: 'combat', reward: 8500, wantedLevel: 3, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'combat', reward: 8500, wantedLevel: 3, timeLimit: null, parTime: 85,
     summary: 'Heist Part 1: Storm the Vice City National Bank lobby and eliminate armed vault guards.',
     objectives: [
       { type: 'waypoint', label: 'ENTER NATIONAL BANK PLAZA', x: -182, z: -28, radius: 7.5 },
@@ -774,7 +763,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 47, act: 5, code: 'M47', title: 'Grand Union: The Vault',
-    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 9500, wantedLevel: 4, timeLimit: 60,
+    region: 'DOWNTOWN VICE', type: 'waypoint', reward: 9500, wantedLevel: 4, timeLimit: 60, parTime: 36,
     summary: 'Heist Part 2: Crack the inner gold vault and haul the bullion to the getaway car in 60s.',
     objectives: [
       { type: 'waypoint', label: 'COLLECT GOLD BULLION', x: -195, z: -28, radius: 6.5 },
@@ -789,7 +778,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 48, act: 5, code: 'M48', title: 'Grand Union: SWAT Breakout',
-    region: 'DOWNTOWN VICE', type: 'combat', reward: 10000, wantedLevel: 5, timeLimit: null,
+    region: 'DOWNTOWN VICE', type: 'combat', reward: 10000, wantedLevel: 5, timeLimit: null, parTime: 96,
     moralChoice: {
       id: 'm48_vault_escape',
       title: 'The Fate of the Empire',
@@ -816,7 +805,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 49, act: 5, code: 'M49', title: '5-Star Helicopter Survival',
-    region: 'STARLIGHT HILLS', type: 'escape', reward: 12500, wantedLevel: 5, timeLimit: null,
+    region: 'STARLIGHT HILLS', type: 'escape', reward: 12500, wantedLevel: 5, timeLimit: null, parTime: 105,
     summary: 'Heist Part 4: Outlast and lose the 5-Star VCPD Helicopter & cruiser pursuit in Starlight Hills.',
     objectives: [
       { type: 'escape', label: 'SURVIVE & LOSE 5-STAR CHOPPER' },
@@ -832,7 +821,7 @@ export const MISSIONS_50 = [
   },
   {
     id: 50, act: 5, code: 'M50', title: 'Neon Tide Finale: Kings of Vice',
-    region: 'VICE HARBOR', type: 'waypoint', reward: 25000, wantedLevel: 0, timeLimit: null,
+    region: 'VICE HARBOR', type: 'waypoint', reward: 25000, wantedLevel: 0, timeLimit: null, parTime: 85,
     weaponUnlock: 'Golden SMG',
     cutscene: 'crew_toast',
     isEndingFinale: true,
@@ -851,3 +840,12 @@ export const MISSIONS_50 = [
     ],
   },
 ];
+
+export const MISSIONS_50 = RAW_MISSIONS_50.map((m) => ({
+  ...m,
+  medalThresholds: m.medalThresholds || {
+    gold: m.parTime || 60,
+    silver: Math.round((m.parTime || 60) * 1.45),
+    bronze: Math.round((m.parTime || 60) * 2.2),
+  },
+}));
