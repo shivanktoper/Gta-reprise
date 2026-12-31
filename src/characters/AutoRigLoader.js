@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -5,6 +6,16 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const TARGET_HEIGHT = 1.78;
+const FOOT_GROUND_BIAS = 0.035;
+
+export const ROCKETBOX_ROLES = {
+  police_male: 'police_officer_male.glb',
+  police_female: 'police_officer_female.glb',
+  construction: 'construction_worker_male.glb',
+  formal_female: 'formal_female_guest.glb',
+  companion_male: 'streetwear_companion_male.glb',
+  companion_female: 'streetwear_companion_female.glb',
+};
 
 const BONE_ALIASES = {
   hips: /(?:^|[:_.\s])(hips?|pelvis|root_?hip)$/i,
@@ -65,8 +76,10 @@ let sharedLoader = null;
 let sharedDraco = null;
 let sharedFabricNormalMap = null;
 let cachedCrowdDonorRig = null;
+let rocketboxCastPromise = null;
+const rocketboxRoleRigs = new Map();
 
-// Shared accessory & sheen caches across all character clones
+// Shared accessory, role/palette material & sheen caches across all character clones
 const SHARED_ACCESSORY_MATS = {
   frameMat: null,
   lensMat: null,
@@ -75,6 +88,7 @@ const SHARED_ACCESSORY_MATS = {
   watchMats: new Map(),
   sheenColors: new Map(),
 };
+const SHARED_ROLE_PALETTE_MATS = new Map();
 const SHARED_ACCESSORY_GEOS = new Map();
 
 function getSharedSheenColor(hex) {
@@ -93,6 +107,127 @@ function getSharedAccessoryGeo(key, factory) {
 
 export function getCachedCrowdDonorRig() {
   return cachedCrowdDonorRig;
+}
+
+export function getRocketboxRoleRig(roleKey) {
+  return rocketboxRoleRigs.get(roleKey) || null;
+}
+
+export function getLoadedRocketboxCast() {
+  return Array.from(rocketboxRoleRigs.values());
+}
+
+export function registerRocketboxRoleRig(rig) {
+  if (!rig || isMannequinRig(rig)) return;
+  const tag = `${rig.name || ''} ${rig.url || ''}`.toLowerCase();
+  for (const [roleKey, file] of Object.entries(ROCKETBOX_ROLES)) {
+    const stem = file.replace(/\.glb$/i, '');
+    if (tag.includes(stem) || tag.includes(roleKey)) {
+      rocketboxRoleRigs.set(roleKey, rig);
+    }
+  }
+  if (/police/i.test(tag) && /female/i.test(tag) && !rocketboxRoleRigs.has('police_female')) {
+    rocketboxRoleRigs.set('police_female', rig);
+  } else if (/police/i.test(tag) && !rocketboxRoleRigs.has('police_male')) {
+    rocketboxRoleRigs.set('police_male', rig);
+  }
+  if (!isLuciaCharacterRig(rig) && rig.hasSkeleton) {
+    if (!cachedCrowdDonorRig || /npc|ped|crowd|rocketbox|streetwear_companion/i.test(tag)) {
+      cachedCrowdDonorRig = rig;
+    }
+  }
+}
+
+function collectManifestUrls(node, found = []) {
+  if (!node) return found;
+  if (typeof node === 'string') {
+    if (/\.glb($|\?)/i.test(node)) found.push(node);
+    return found;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectManifestUrls(item, found);
+    return found;
+  }
+  if (typeof node === 'object') {
+    for (const val of Object.values(node)) collectManifestUrls(val, found);
+  }
+  return found;
+}
+
+export async function preloadRocketboxCast() {
+  if (rocketboxCastPromise) return rocketboxCastPromise;
+
+  rocketboxCastPromise = (async () => {
+    const manifestMap = new Map();
+    if (typeof fetch === 'function') {
+      for (const manifestPath of ['/asset-manifest.json', './asset-manifest.json']) {
+        try {
+          const res = await fetch(manifestPath);
+          if (res.ok) {
+            const json = await res.json();
+            const urls = collectManifestUrls(json);
+            for (const rawUrl of urls) {
+              const url = rawUrl.startsWith('/') || /^https?:/i.test(rawUrl) ? rawUrl : `/${rawUrl.replace(/^\.\//, '')}`;
+              for (const [roleKey, file] of Object.entries(ROCKETBOX_ROLES)) {
+                if (url.toLowerCase().includes(file.toLowerCase())) {
+                  manifestMap.set(roleKey, url);
+                }
+              }
+            }
+            if (manifestMap.size > 0) break;
+          }
+        } catch {
+          // Ignore if manifest is not served at this path
+        }
+      }
+    }
+
+    const entries = Object.entries(ROCKETBOX_ROLES);
+    await Promise.all(
+      entries.map(async ([roleKey, file]) => {
+        if (rocketboxRoleRigs.has(roleKey)) return;
+        const candidates = [];
+        if (manifestMap.has(roleKey)) candidates.push(manifestMap.get(roleKey));
+        candidates.push(
+          `/models/characters/${file}`,
+          `/models/npcs/${file}`,
+          `/models/${file}`
+        );
+
+        for (const url of candidates) {
+          try {
+            const rig = await loadCharacterRig(url, {
+              name: file.replace(/\.glb$/i, ''),
+              style: /companion_male/i.test(roleKey) ? 'marcus_vice' : 'default',
+            });
+            if (rig && rig.hasSkeleton && !isMannequinRig(rig)) {
+              rocketboxRoleRigs.set(roleKey, rig);
+              break;
+            }
+          } catch {
+            // Try next candidate URL
+          }
+        }
+      })
+    );
+
+    // Ensure all loaded Rocketbox rigs share idle/walk/run/agree clips if any lack embedded animations
+    const donorWithClips =
+      Array.from(rocketboxRoleRigs.values()).find((r) => r.clips?.walk && r.clips?.idle) ||
+      (cachedCrowdDonorRig?.clips?.walk ? cachedCrowdDonorRig : null);
+
+    if (donorWithClips) {
+      for (const rig of rocketboxRoleRigs.values()) {
+        if (!rig.clips?.idle || !rig.clips?.walk || !rig.clips?.run) {
+          retargetMissingClips(rig, donorWithClips, ['idle', 'walk', 'run', 'agree', 'dance']);
+        }
+      }
+    }
+
+    return rocketboxRoleRigs;
+  })();
+
+  return rocketboxCastPromise;
 }
 
 export function getSharedGLTFLoader() {
@@ -135,12 +270,18 @@ function getSharedFabricNormalMap() {
 }
 
 function isMechanicalOrStrayPropMesh(obj) {
-  const objName = obj?.name || '';
-  if (/beta_?joints|alpha_?joints|^joints?$|(?:^|[_.\s])(leaf|leaves|foliage|twig|branch|palm_?frond)(?:$|[_.\s])/i.test(objName)) {
+  const rawName = String(obj?.name || '');
+  const splitName = rawName.replace(/([a-z])([A-Z])/g, '$1 $2');
+  const strayRegex = /(?:^|[^a-z])(beta_?joints?|alpha_?joints?|joints?|leaf\d*|leaves\d*|foliage\d*|twig\d*|branch\d*|palm_?frond\d*|frond\d*)(?:[^a-z]|$)/i;
+  if (strayRegex.test(rawName) || strayRegex.test(splitName)) {
     return true;
   }
   const mats = Array.isArray(obj?.material) ? obj.material : [obj?.material];
-  return mats.some((m) => /beta_?joints|alpha_?joints|^joints?$|leaf|foliage/i.test(m?.name || ''));
+  return mats.some((m) => {
+    const mName = String(m?.name || '');
+    const mSplit = mName.replace(/([a-z])([A-Z])/g, '$1 $2');
+    return strayRegex.test(mName) || strayRegex.test(mSplit);
+  });
 }
 
 export function isMannequinRig(rig) {
@@ -154,7 +295,7 @@ export function isMannequinRig(rig) {
 
 export function isLuciaCharacterRig(rig) {
   const tag = `${rig?.name || ''} ${rig?.url || ''}`;
-  return /michelle|lucia/i.test(tag);
+  return /michelle|lucia|streetwear_companion_female/i.test(tag);
 }
 
 function normalizeBoneKey(name) {
@@ -188,7 +329,9 @@ export function buildSemanticBoneMap(root) {
 
   if (!primarySkinnedMesh) {
     root.traverse((obj) => {
-      if (obj.isSkinnedMesh && !primarySkinnedMesh) primarySkinnedMesh = obj;
+      if (obj.isSkinnedMesh && !isMechanicalOrStrayPropMesh(obj) && !primarySkinnedMesh) {
+        primarySkinnedMesh = obj;
+      }
     });
   }
 
@@ -932,6 +1075,25 @@ function lockHorizontalRootMotion(clip, hipBoneName) {
   return clip;
 }
 
+function computeVisibleCharacterBox(root) {
+  const box = new THREE.Box3();
+  const meshBox = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    if ((obj.isMesh || obj.isSkinnedMesh) && obj.visible && !isMechanicalOrStrayPropMesh(obj)) {
+      if (obj.geometry) {
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        meshBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
+        box.union(meshBox);
+      }
+    }
+  });
+  if (box.isEmpty()) {
+    box.setFromObject(root);
+  }
+  return box;
+}
+
 function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawOffset = 0) {
   const pivot = new THREE.Group();
   const offsetGroup = new THREE.Group();
@@ -940,7 +1102,7 @@ function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawO
   pivot.add(offsetGroup);
 
   pivot.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(offsetGroup);
+  const box = computeVisibleCharacterBox(offsetGroup);
   const size = new THREE.Vector3();
   box.getSize(size);
 
@@ -948,13 +1110,14 @@ function normalizeCharacterGroup(model, targetHeight = TARGET_HEIGHT, facingYawO
   offsetGroup.scale.setScalar(scale);
   pivot.updateMatrixWorld(true);
 
-  const scaledBox = new THREE.Box3().setFromObject(offsetGroup);
+  const scaledBox = computeVisibleCharacterBox(offsetGroup);
   const scaledCenter = new THREE.Vector3();
   scaledBox.getCenter(scaledCenter);
 
+  // Add subtle sole clearance (+FOOT_GROUND_BIAS) so feet sit cleanly atop sidewalks
   offsetGroup.position.set(
     -scaledCenter.x,
-    -scaledBox.min.y,
+    -scaledBox.min.y + FOOT_GROUND_BIAS,
     -scaledCenter.z
   );
   pivot.updateMatrixWorld(true);
@@ -1303,12 +1466,7 @@ export async function loadCharacterRig(url, {
   }
 
   captureRigRestPose(pivot);
-
-  if (!isLuciaCharacterRig(rig) && !isMannequinRig(rig) && rig.hasSkeleton) {
-    if (!cachedCrowdDonorRig || /npc|ped|crowd|rocketbox/i.test(`${name} ${url}`)) {
-      cachedCrowdDonorRig = rig;
-    }
-  }
+  registerRocketboxRoleRig(rig);
 
   return rig;
 }
@@ -1344,9 +1502,17 @@ export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'r
   return applied;
 }
 
+function getPaletteCacheSignature(palette, colorTint, roleKey, paletteIndex) {
+  const tintHex = colorTint ? colorTint.getHexString() : 'none';
+  if (palette) {
+    return `${roleKey}|custom|${palette.skin}|${palette.jacket}|${palette.pants}|${palette.hair}|${tintHex}`;
+  }
+  return `${roleKey}|slot_${paletteIndex % NPC_WARDROBE_PALETTES.length}|${tintHex}`;
+}
+
 /**
  * Clones a character rig with frustumCulled = true, shared cap/glasses/sheen
- * materials & geometries, and unique wardrobe palettes.
+ * & role/palette-cached MeshPhysicalMaterials (eliminating duplicate shader recompiles).
  */
 export function cloneCharacterRig(baseRig, {
   colorTint = null,
@@ -1354,19 +1520,30 @@ export function cloneCharacterRig(baseRig, {
   allowProtagonistClone = false,
   attachAccessories = true,
   customPalette = null,
+  roleKey = 'pedestrian',
+  paletteSlot = null,
 } = {}) {
   const sourceRig = ((!allowProtagonistClone && isLuciaCharacterRig(baseRig)) || isMannequinRig(baseRig)) && cachedCrowdDonorRig
     ? cachedCrowdDonorRig
     : baseRig;
 
   const clonedModel = SkeletonUtils.clone(sourceRig.model);
-  const clonedMaterials = [];
-  const paletteIndex = npcCloneCounter++;
+  const perInstanceMaterials = [];
+  const paletteIndex = paletteSlot !== null ? paletteSlot : npcCloneCounter++;
   const basePalette = customPalette || NPC_WARDROBE_PALETTES[paletteIndex % NPC_WARDROBE_PALETTES.length];
+  const paletteSig = getPaletteCacheSignature(customPalette, colorTint, roleKey, paletteIndex);
 
-  const hueShift = customPalette ? 0 : ((paletteIndex * 0.137) % 1) * 0.08 - 0.04;
-  const jacketColor = new THREE.Color(basePalette.jacket).offsetHSL(hueShift, 0.02, customPalette ? 0 : ((paletteIndex % 3) - 1) * 0.04);
-  const pantsColor = new THREE.Color(basePalette.pants).offsetHSL(-hueShift * 0.5, 0, customPalette ? 0 : ((paletteIndex % 4) - 1.5) * 0.025);
+  const hueShift = customPalette ? 0 : (((paletteIndex % NPC_WARDROBE_PALETTES.length) * 0.137) % 1) * 0.08 - 0.04;
+  const jacketColor = new THREE.Color(basePalette.jacket).offsetHSL(
+    hueShift,
+    0.02,
+    customPalette ? 0 : ((paletteIndex % 3) - 1) * 0.04
+  );
+  const pantsColor = new THREE.Color(basePalette.pants).offsetHSL(
+    -hueShift * 0.5,
+    0,
+    customPalette ? 0 : ((paletteIndex % 4) - 1.5) * 0.025
+  );
   const shirtColor = new THREE.Color(basePalette.shirt);
   const skinColor = new THREE.Color(basePalette.skin);
   const hairColor = new THREE.Color(basePalette.hair);
@@ -1383,12 +1560,21 @@ export function cloneCharacterRig(baseRig, {
       obj.castShadow = true;
       obj.receiveShadow = true;
       obj.frustumCulled = true;
+
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       const nextMats = mats.map((srcMat) => {
         if (!srcMat) return srcMat;
+        const shouldTint = Boolean(colorTint && (!tintFilter || tintFilter(srcMat.name || '', obj.name || '')));
+        const surface = classifySurface(srcMat.name || '', obj.name || '');
+        const matCacheKey = `${sourceRig.url || sourceRig.name}|${srcMat.uuid}|${paletteSig}|${surface}|${shouldTint ? 1 : 0}`;
+
+        const cached = SHARED_ROLE_PALETTE_MATS.get(matCacheKey);
+        if (cached) {
+          return cached;
+        }
+
         const hasStreetShader = Boolean(srcMat.userData?.viceStreetwear);
         const hasRocketbox = Boolean(srcMat.userData?.rocketboxEnhance);
-        const shouldTint = colorTint && (!tintFilter || tintFilter(srcMat.name || '', obj.name || ''));
         const matCopy = srcMat.clone();
 
         if (srcMat.userData?.viceRim) {
@@ -1423,10 +1609,9 @@ export function cloneCharacterRig(baseRig, {
             stubbleAmount: customPalette?.stubbleAmount ?? (paletteIndex % 4 === 0 ? 0.45 : 0.05),
             jacketTint: nextJacket,
             pantsTint: pantsColor.clone(),
-            tintWeight: 0.24,
+            tintWeight: roleKey === 'pedestrian' ? 0.22 : (customPalette ? 0.14 : 0.0),
           };
         } else {
-          const surface = classifySurface(matCopy.name || '', obj.name || '');
           if (surface === 'skin') {
             matCopy.color.lerp(skinColor, 0.55);
           } else if (surface === 'hair') {
@@ -1436,12 +1621,12 @@ export function cloneCharacterRig(baseRig, {
               ? pantsColor.clone()
               : jacketColor.clone();
             if (shouldTint) targetCol.lerp(colorTint, 0.3);
-            matCopy.color.lerp(targetCol, matCopy.map ? 0.38 : 0.9);
+            matCopy.color.lerp(targetCol, matCopy.map ? 0.32 : 0.9);
           }
         }
 
         applyCharacterShaders(matCopy);
-        clonedMaterials.push(matCopy);
+        SHARED_ROLE_PALETTE_MATS.set(matCacheKey, matCopy);
         return matCopy;
       });
       obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
@@ -1488,9 +1673,9 @@ export function cloneCharacterRig(baseRig, {
     model: clonedModel,
     clips: sourceRig.clips,
     boneMap,
-    clonedMaterials,
+    clonedMaterials: perInstanceMaterials,
     dispose() {
-      for (const m of clonedMaterials) m.dispose();
+      for (const m of perInstanceMaterials) m.dispose();
     },
   };
 }

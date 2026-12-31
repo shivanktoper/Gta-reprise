@@ -1,4 +1,7 @@
+
 import * as THREE from 'three';
+
+const CHOICES_STORAGE_KEY = 'ocean_drive_choices_v1';
 
 const CUTSCENES = {
   crew_toast: {
@@ -78,7 +81,7 @@ const CUTSCENES = {
     shots: [
       {
         speaker: 'MARCUS',
-        text: 'We kept our word to the crew and spared the innocent. Every district from Redrock to Starlight answers to us.',
+        text: 'We kept our word to the crew and spared the innocent. Every district from Mount Leonida to Starlight answers to us.',
         offset: [5.0, 2.6, 6.2],
         lookOffset: [0, 1.4, 0],
         duration: 5.0,
@@ -158,27 +161,43 @@ export class CinematicCutsceneSystem {
     this.onComplete = null;
 
     this.activeChoice = null;
-    this.choices = {};
+    this.choices = this._loadChoices();
 
     this._audioCtx = null;
     this._scoreNodes = [];
     this._buildUI();
 
     this._onKeyDown = (e) => {
-      if (this.activeChoice) {
-        if (e.code === 'Escape') {
-          e.preventDefault();
-          this._selectChoice('A');
-        } else if (e.code === 'Digit1') {
-          e.preventDefault();
-          this._selectChoice('A');
-        } else if (e.code === 'Digit2') {
-          e.preventDefault();
-          this._selectChoice('B');
-        }
+      if (!this.activeChoice) return;
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (e.code === 'Digit1') {
+        e.preventDefault();
+        this._selectChoice('A');
+      } else if (e.code === 'Digit2') {
+        e.preventDefault();
+        this._selectChoice('B');
       }
     };
     window.addEventListener('keydown', this._onKeyDown);
+  }
+
+  _loadChoices() {
+    try {
+      const raw = localStorage.getItem(CHOICES_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _saveChoices() {
+    try {
+      localStorage.setItem(CHOICES_STORAGE_KEY, JSON.stringify(this.choices));
+    } catch {
+      // Safe no-op
+    }
   }
 
   _buildUI() {
@@ -403,14 +422,15 @@ export class CinematicCutsceneSystem {
     cb?.();
   }
 
-  presentChoice({ id, title, prompt, optionA, optionB, onChoose }) {
-    this.activeChoice = { id, optionA, optionB, onChoose };
+  presentChoice({ id, title, prompt, optionA, optionB, onChoose, onDismiss = null }) {
+    this.activeChoice = { id, optionA, optionB, onChoose, onDismiss };
     if (document.pointerLockElement) document.exitPointerLock?.();
 
+    const savedPick = this.choices[id] || null;
     this.choiceCard.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div style="font-size:10px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;text-transform:uppercase;">CRITICAL DECISION</div>
-        <button id="choice-esc-btn" type="button" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);color:rgba(238,240,244,0.8);border-radius:4px;padding:3px 8px;font-size:9px;letter-spacing:0.12em;cursor:pointer;">[ESC] DEFAULT</button>
+        <div style="font-size:10px;letter-spacing:0.2em;color:#d4b26a;font-weight:600;text-transform:uppercase;">CRITICAL DECISION${savedPick ? ` · PREVIOUS: ${escapeHtml(savedPick)}` : ''}</div>
+        <button id="choice-esc-btn" type="button" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);color:rgba(238,240,244,0.8);border-radius:4px;padding:3px 8px;font-size:9px;letter-spacing:0.12em;cursor:pointer;">[ESC] DISMISS</button>
       </div>
       <div style="font-size:20px;font-weight:600;margin:6px 0 8px;">${escapeHtml(title)}</div>
       <div style="font-size:13px;line-height:1.5;color:rgba(238,240,244,0.82);margin-bottom:16px;">${escapeHtml(prompt)}</div>
@@ -429,16 +449,27 @@ export class CinematicCutsceneSystem {
 
     this.choiceCard.querySelector('#choice-btn-1')?.addEventListener('click', () => this._selectChoice('A'));
     this.choiceCard.querySelector('#choice-btn-2')?.addEventListener('click', () => this._selectChoice('B'));
-    this.choiceCard.querySelector('#choice-esc-btn')?.addEventListener('click', () => this._selectChoice('A'));
+    this.choiceCard.querySelector('#choice-esc-btn')?.addEventListener('click', () => this.dismissChoice());
+  }
+
+  dismissChoice() {
+    if (!this.activeChoice) return false;
+    const { onDismiss, onChoose, optionA } = this.activeChoice;
+    this.activeChoice = null;
+    this.choiceOverlay.style.display = 'none';
+    if (typeof onDismiss === 'function') {
+      onDismiss();
+    } else {
+      onChoose?.('A', optionA);
+    }
+    return true;
   }
 
   _selectChoice(pick) {
     if (!this.activeChoice) return;
     const { id, optionA, optionB, onChoose } = this.activeChoice;
     this.choices[id] = pick;
-    try {
-      localStorage.setItem('ocean_drive_choices_v1', JSON.stringify(this.choices));
-    } catch {}
+    this._saveChoices();
     this.activeChoice = null;
     this.choiceOverlay.style.display = 'none';
     onChoose?.(pick, pick === 'A' ? optionA : optionB);
@@ -461,16 +492,11 @@ export class CinematicCutsceneSystem {
     if (this.activeChoice) {
       if (input?.consumePress('Digit1')) this._selectChoice('A');
       else if (input?.consumePress('Digit2')) this._selectChoice('B');
-      else if (input?.consumePress('Escape')) this._selectChoice('A');
       return;
     }
 
     if (!this.activeScene) return;
 
-    if (input?.consumePress('Escape')) {
-      this.skip();
-      return;
-    }
     if (input?.consumePress('Space') || input?.consumePress('Enter')) {
       this._advanceShot();
       return;

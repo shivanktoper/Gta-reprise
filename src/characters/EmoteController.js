@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import {
   buildSemanticBoneMap,
@@ -35,11 +36,20 @@ const UPPER_AND_GROOVE_BONE_KEYS = [
   'rightLowerLeg',
 ];
 
+function isNpcAliveAndVisible(npc) {
+  if (!npc || !npc.pivot) return false;
+  if (!npc.pivot.visible) return false;
+  if (npc.dead || npc.isDead || npc.state === 'dead' || npc.state === 'knocked_out') return false;
+  if (typeof npc.hp === 'number' && npc.hp <= 0) return false;
+  if (typeof npc.health === 'number' && npc.health <= 0) return false;
+  return true;
+}
+
 /**
  * Controls the B-key Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
  * hidden/none display when closed so CombatSystem never blocks shooting,
  * pre-allocated DOM nodes & smartphone prop materials, rig-agnostic forward bone aiming,
- * reactive NPC Vice Wave responses within 10m using cloned skeleton bones,
+ * reactive NPC Vice Wave responses within 10m using cloned skeleton bones (skipping dead/hidden NPCs),
  * and clean upper-body bone reset on character switch (Tab) or completion.
  */
 export class EmoteController {
@@ -102,14 +112,11 @@ export class EmoteController {
     screen.position.z = 0.0062;
     grp.add(body, screen);
     grp.visible = false;
-    // Keep pre-attached to scene at init so shader/material compile never stalls on first trigger
     this.scene?.add(grp);
     return grp;
   }
 
   _buildUI() {
-    // Pre-allocate all DOM nodes once; keep display:none + visibility:hidden when closed
-    // so CombatSystem._isUiBlockingCombat() only blocks shooting while the wheel is open.
     this.overlay = document.createElement('div');
     this.overlay.id = 'emote-wheel-overlay';
     Object.assign(this.overlay.style, {
@@ -121,7 +128,7 @@ export class EmoteController {
       justifyContent: 'center',
       pointerEvents: 'none',
       opacity: '0',
-      zIndex: '45',
+      zIndex: '70',
       background: 'radial-gradient(circle, rgba(8,10,14,0.34) 0%, rgba(8,10,14,0) 62%)',
       transition: 'opacity 0.12s linear',
       willChange: 'opacity',
@@ -244,9 +251,6 @@ export class EmoteController {
     return null;
   }
 
-  /**
-   * Resolves cloned NPC arm & hand bones and primary skinned mesh for reactive Vice Wave replies.
-   */
   _getNpcWaveBones(npc) {
     if (!npc?.pivot) return null;
     if (npc._waveBones) return npc._waveBones;
@@ -296,7 +300,7 @@ export class EmoteController {
     const self = this;
     sm.onBeforeRender = function (...args) {
       const state = self.npcWavers.get(npc);
-      if (state && state.rem > 0) {
+      if (state && state.rem > 0 && isNpcAliveAndVisible(npc)) {
         self._applyNpcWavePose(npc, state.total - state.rem);
       }
       if (typeof prevOnBeforeRender === 'function') {
@@ -314,9 +318,6 @@ export class EmoteController {
     this._npcWaveHooks.delete(npc);
   }
 
-  /**
-   * Resets upper-body / groove bone rotations cleanly on character switch (Tab) or emote cancel.
-   */
   resetUpperBodyBones(ch) {
     if (!ch?.pivot) return;
     ch.emoting = false;
@@ -370,7 +371,7 @@ export class EmoteController {
     if (emoteId === 'vice_wave' && this.crowd?.npcs) {
       const pPos = ch.pivot.position;
       for (const npc of this.crowd.npcs) {
-        if (!npc?.pivot) continue;
+        if (!isNpcAliveAndVisible(npc)) continue;
         const d = npc.pivot.position.distanceTo(pPos);
         if (d <= 10.0) {
           this._getNpcWaveBones(npc);
@@ -430,7 +431,7 @@ export class EmoteController {
     for (const [npc, state] of this.npcWavers.entries()) {
       state.rem -= dt;
       const bones = this._getNpcWaveBones(npc);
-      if (state.rem <= 0) {
+      if (state.rem <= 0 || !isNpcAliveAndVisible(npc)) {
         this.npcWavers.delete(npc);
         this._detachNpcWaveRenderHook(npc);
         if (npc?.pivot?.userData?._restPose && bones) {

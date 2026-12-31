@@ -1,20 +1,35 @@
+
 import * as THREE from 'three';
 import {
   cloneCharacterRig,
   CharacterAnimator,
   captureRigRestPose,
   isMannequinRig,
+  isLuciaCharacterRig,
+  getRocketboxRoleRig,
+  getCachedCrowdDonorRig,
+  preloadRocketboxCast,
 } from './AutoRigLoader.js';
 import { sampleGroundHeight } from './PlayerController.js';
 
+const DEX_PALETTE = {
+  skin: '#8b5237',
+  jacket: '#c96f38',
+  shirt: '#f0eae0',
+  pants: '#3a332b',
+  shoe: '#26221e',
+  hair: '#110e0e',
+  cap: '#4a2a16',
+  stubbleAmount: 0.85,
+};
+
 /**
  * Real-Player AI Sidekick Companion ('Lucia', 'Marcus', or 'Dex'):
- * - Coordinates with PlayerController [Tab] character switching so whichever
- *   protagonist is inactive becomes your active AI buddy (or Dex when summoned)
- * - Follows hero seamlessly with flanking obstacle avoidance & sprint matching
- * - Rides passenger in cars, flyable helicopters, and speedboats
- * - Fights alongside hero with a 3D carbine, firing visible tracers at Wanted/hostile threats
- * - Revives downed hero when HP <= 0 (+50 HP restore + revive cooldown)
+ * - Coordinates with PlayerController [Tab] character switching without spawning a hidden duplicate Lucia clone
+ * - summonDex() spawns the real male Dex Rocketbox model (streetwear_companion_male / male donor)
+ * - Preserves full vehicle pitch & roll in cars, flyable helicopters, and speedboats
+ * - Fires carbine tracers with LOS checks at hostiles, VCPD cruisers, AND orbiting VCPD helicopters
+ * - Revives downed hero (+50 HP restore)
  */
 export class CompanionAI {
   constructor(
@@ -39,6 +54,7 @@ export class CompanionAI {
     this.scene.add(this.group);
 
     this.companion = null;
+    this._baseRigs = [];
     this._playerControllerRef = null;
     this._attachedWeaponMap = new WeakMap();
     this.activeCharacter = 'Marcus';
@@ -55,6 +71,10 @@ export class CompanionAI {
 
     this._muzzleLight = new THREE.PointLight('#ffaa38', 0, 10, 1.8);
     this.scene.add(this._muzzleLight);
+
+    this._tmpQuat = new THREE.Quaternion();
+    this._tmpDir = new THREE.Vector3();
+    this._upAxis = new THREE.Vector3(0, 1, 0);
 
     this._hudEl = null;
     this._toastEl = null;
@@ -145,44 +165,120 @@ export class CompanionAI {
     return sampleGroundHeight(x, z);
   }
 
+  _disposeExistingCompanion() {
+    if (!this.companion) return;
+    if (this.companion.pivot) {
+      this.group.remove(this.companion.pivot);
+    }
+    this.companion.animator?.dispose?.();
+    this.companion.clone?.dispose?.();
+    this.companion = null;
+  }
+
+  _pickMaleCompanionRig(pool) {
+    const roleMale = getRocketboxRoleRig('companion_male');
+    if (roleMale && roleMale.hasSkeleton && !isMannequinRig(roleMale)) return roleMale;
+
+    const malePool = (pool || []).filter(
+      (r) => r && r.hasSkeleton && !isMannequinRig(r) && !isLuciaCharacterRig(r) && !/female|woman|girl/i.test(`${r.name} ${r.url}`)
+    );
+    if (malePool.length > 0) {
+      return malePool.find((r) => /streetwear_companion_male|npc|crowd|dex/i.test(`${r.name} ${r.url}`)) || malePool[0];
+    }
+
+    const donor = getCachedCrowdDonorRig();
+    if (donor && donor.hasSkeleton && !isLuciaCharacterRig(donor) && !isMannequinRig(donor)) {
+      return donor;
+    }
+    return (pool || []).find((r) => r && r.hasSkeleton && !isMannequinRig(r)) || null;
+  }
+
+  _spawnDexActor(pos) {
+    this._disposeExistingCompanion();
+    const rig = this._pickMaleCompanionRig(this._baseRigs);
+    if (!rig) {
+      preloadRocketboxCast().then((castMap) => {
+        const male = castMap?.get('companion_male');
+        if (male && /dex/i.test(this.companionName) && !this.companion) {
+          this._baseRigs.push(male);
+          this._spawnDexActor(pos);
+        }
+      }).catch(() => {});
+      return null;
+    }
+
+    const clone = cloneCharacterRig(rig, {
+      allowProtagonistClone: true,
+      attachAccessories: false,
+      customPalette: DEX_PALETTE,
+      roleKey: 'companion_dex',
+    });
+
+    const sx = pos?.x ?? -12;
+    const sz = pos?.z ?? -8;
+    const sy = this._sampleGround(sx, sz);
+    clone.pivot.position.set(sx, sy, sz);
+    clone.pivot.name = 'CompanionAI_Dex';
+    captureRigRestPose(clone.pivot);
+    this.group.add(clone.pivot);
+
+    const weaponMesh = this._ensureCarbineProp(clone.pivot, clone.boneMap);
+    const animator = new CharacterAnimator(clone.pivot, clone.clips);
+    animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+
+    this.companion = {
+      clone,
+      pivot: clone.pivot,
+      animator,
+      weaponMesh,
+      yaw: 0,
+      speed: 0,
+    };
+    return this.companion;
+  }
+
   spawn(baseRigs, startPos = new THREE.Vector3(-12, 0.2, -8)) {
-    if (this.companion) return this.companion;
     const pool = (Array.isArray(baseRigs) ? baseRigs : [baseRigs]).filter(
       (r) => r && r.hasSkeleton && !isMannequinRig(r)
     );
-    if (pool.length === 0) return null;
+    if (pool.length > 0) {
+      this._baseRigs = pool;
+    }
 
     const wantDex = /dex/i.test(this.companionName);
-    const preferred = wantDex
-      ? (pool.find((r) => !/lucia|michelle|female/i.test(`${r.name} ${r.url}`)) || pool[0])
-      : (pool.find((r) => /lucia|michelle|female/i.test(`${r.name} ${r.url}`)) || pool[0]);
+    if (wantDex) {
+      return this._spawnDexActor(startPos);
+    }
 
-    const palette = wantDex
-      ? {
-          skin: '#8b5237',
-          jacket: '#c96f38',
-          shirt: '#f0eae0',
-          pants: '#3a332b',
-          shoe: '#26221e',
-          hair: '#110e0e',
-          cap: '#4a2a16',
-          stubbleAmount: 0.85,
-        }
-      : {
-          skin: '#d49572',
-          jacket: '#e0427f',
-          shirt: '#ffffff',
-          pants: '#1f283b',
-          shoe: '#f2eee8',
-          hair: '#1e1410',
-          cap: '#e0427f',
-          stubbleAmount: 0.0,
-        };
+    // Do not spawn a hidden duplicate Lucia clone if dual-protagonist PlayerController manages Lucia
+    const pc = this._playerControllerRef || (typeof window !== 'undefined' ? window.__playerController : null);
+    if (pc && Object.keys(pc.characters || {}).length >= 2) {
+      this._disposeExistingCompanion();
+      return null;
+    }
+
+    if (this.companion) return this.companion;
+    if (pool.length === 0) return null;
+
+    const preferred =
+      getRocketboxRoleRig('companion_female') ||
+      pool.find((r) => isLuciaCharacterRig(r)) ||
+      pool[0];
 
     const clone = cloneCharacterRig(preferred, {
       allowProtagonistClone: true,
       attachAccessories: false,
-      customPalette: palette,
+      roleKey: 'companion_lucia',
+      customPalette: {
+        skin: '#d49572',
+        jacket: '#e0427f',
+        shirt: '#ffffff',
+        pants: '#1f283b',
+        shoe: '#f2eee8',
+        hair: '#1e1410',
+        cap: '#e0427f',
+        stubbleAmount: 0.0,
+      },
     });
 
     const sy = this._sampleGround(startPos.x, startPos.z);
@@ -192,7 +288,6 @@ export class CompanionAI {
     this.group.add(clone.pivot);
 
     const weaponMesh = this._ensureCarbineProp(clone.pivot, clone.boneMap);
-
     const animator = new CharacterAnimator(clone.pivot, clone.clips);
     animator.play('idle', { fadeDuration: 0, timeScale: 1 });
 
@@ -205,7 +300,7 @@ export class CompanionAI {
       speed: 0,
     };
 
-    if (!wantDex && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       window.__crowdManager?.hideStoryNpc?.('lucia');
     }
 
@@ -215,9 +310,12 @@ export class CompanionAI {
   summonDex(playerPos) {
     this.companionName = 'Dex';
     this.following = true;
-    if (this.companion?.pivot && playerPos) {
-      this.companion.pivot.visible = true;
-      this.companion.pivot.position.set(playerPos.x - 2.2, this._sampleGround(playerPos.x - 2.2, playerPos.z), playerPos.z - 1.5);
+    const spawnPos = playerPos
+      ? new THREE.Vector3(playerPos.x - 2.2, this._sampleGround(playerPos.x - 2.2, playerPos.z - 1.5), playerPos.z - 1.5)
+      : new THREE.Vector3(-14, 0.2, -10);
+    this._spawnDexActor(spawnPos);
+    if (typeof window !== 'undefined') {
+      window.__crowdManager?.hideStoryNpc?.('dex');
     }
     this._refreshHUD();
     this._showToast('DEX CALLED IN AS BACKUP');
@@ -269,7 +367,9 @@ export class CompanionAI {
       const next = pc.switchCharacter();
       const inactive = pc.getInactive();
       this.activeCharacter = next?.displayName || (this.activeCharacter === 'Marcus' ? 'Lucia' : 'Marcus');
-      this.companionName = inactive?.displayName || (this.activeCharacter === 'MARCUS' ? 'Lucia' : 'Marcus');
+      if (!/dex/i.test(this.companionName)) {
+        this.companionName = inactive?.displayName || (this.activeCharacter === 'MARCUS' ? 'Lucia' : 'Marcus');
+      }
       if (typeof this.onCharacterSwitch === 'function') {
         this.onCharacterSwitch(this.activeCharacter, inactive || this.companion);
       }
@@ -281,7 +381,9 @@ export class CompanionAI {
     if (!this.companion) return this.activeCharacter;
     const prev = this.activeCharacter;
     this.activeCharacter = /marcus/i.test(prev) ? 'Lucia' : 'Marcus';
-    this.companionName = /marcus/i.test(this.activeCharacter) ? 'Lucia' : 'Marcus';
+    if (!/dex/i.test(this.companionName)) {
+      this.companionName = /marcus/i.test(this.activeCharacter) ? 'Lucia' : 'Marcus';
+    }
 
     if (typeof this.onCharacterSwitch === 'function') {
       this.onCharacterSwitch(this.activeCharacter, this.companion);
@@ -296,6 +398,63 @@ export class CompanionAI {
     this._refreshHUD();
     this._showToast(`SWITCHED TO ${this.activeCharacter.toUpperCase()}`);
     return this.activeCharacter;
+  }
+
+  _hasLineOfSight(origin, targetPos) {
+    if (!this.boxObstacles || this.boxObstacles.length === 0) return true;
+    const dir = this._tmpDir.subVectors(targetPos, origin);
+    const maxDist = dir.length();
+    if (maxDist < 0.2) return true;
+    dir.divideScalar(maxDist);
+
+    for (let i = 0; i < this.boxObstacles.length; i++) {
+      const b = this.boxObstacles[i];
+      if (!b || b.__isRoadblock) continue;
+      const minY = b.minY ?? 0;
+      const maxY = b.maxY ?? 24;
+
+      let tMin = 0.2;
+      let tMax = maxDist - 0.35;
+
+      if (Math.abs(dir.x) < 1e-6) {
+        if (origin.x < b.minX || origin.x > b.maxX) continue;
+      } else {
+        const inv = 1 / dir.x;
+        let t1 = (b.minX - origin.x) * inv;
+        let t2 = (b.maxX - origin.x) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(dir.y) < 1e-6) {
+        if (origin.y < minY || origin.y > maxY) continue;
+      } else {
+        const invY = 1 / dir.y;
+        let ty1 = (minY - origin.y) * invY;
+        let ty2 = (maxY - origin.y) * invY;
+        if (ty1 > ty2) { const tmp = ty1; ty1 = ty2; ty2 = tmp; }
+        tMin = Math.max(tMin, ty1);
+        tMax = Math.min(tMax, ty2);
+        if (tMin > tMax) continue;
+      }
+
+      if (Math.abs(dir.z) < 1e-6) {
+        if (origin.z < b.minZ || origin.z > b.maxZ) continue;
+      } else {
+        const invZ = 1 / dir.z;
+        let tz1 = (b.minZ - origin.z) * invZ;
+        let tz2 = (b.maxZ - origin.z) * invZ;
+        if (tz1 > tz2) { const tmp = tz1; tz1 = tz2; tz2 = tmp; }
+        tMin = Math.max(tMin, tz1);
+        tMax = Math.min(tMax, tz2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin <= tMax) return false;
+    }
+    return true;
   }
 
   _fireTracer(origin, targetPos) {
@@ -320,8 +479,8 @@ export class CompanionAI {
 
     const inactiveProtagonist = playerController?.getInactive?.();
     if (inactiveProtagonist && !/dex/i.test(this.companionName)) {
-      if (this.companion?.pivot) {
-        this.companion.pivot.visible = false;
+      if (this.companion) {
+        this._disposeExistingCompanion();
       }
       const activeProtagonist = playerController.getActive?.();
       if (activeProtagonist?.displayName) {
@@ -393,7 +552,7 @@ export class CompanionAI {
     const drivingCar = vehiclePhysics && (vehiclePhysics.state === 'driving' || vehiclePhysics.state === 'entering');
     const pilotingCraft = aircraftSystem && aircraftSystem.activeCraft;
 
-    // 1. Ride passenger seamlessly in cars, helicopters, and speedboats
+    // 1. Ride passenger seamlessly in cars, helicopters, and speedboats (preserving pitch & roll)
     if (drivingCar) {
       const passLocal = new THREE.Vector3(0.37, -0.92, 0.16);
       vehiclePhysics.root.localToWorld(passLocal);
@@ -411,7 +570,8 @@ export class CompanionAI {
       const passWorld = new THREE.Vector3().copy(craft.passengerOffset || new THREE.Vector3(0.4, -0.35, 0.4));
       craft.bodyGroup.localToWorld(passWorld);
       pos.copy(passWorld);
-      buddy.pivot.rotation.set(0, craft.yaw, 0);
+      craft.bodyGroup.getWorldQuaternion(this._tmpQuat);
+      buddy.pivot.quaternion.copy(this._tmpQuat);
       if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
       buddy.animator.play('idle', { fadeDuration: 0.15, timeScale: 0.4 });
       buddy.animator.update(safeDt);
@@ -419,8 +579,7 @@ export class CompanionAI {
     }
 
     if (buddy.weaponMesh) buddy.weaponMesh.visible = true;
-    buddy.pivot.rotation.x = 0;
-    buddy.pivot.rotation.z = 0;
+    buddy.pivot.quaternion.setFromAxisAngle(this._upAxis, buddy.yaw || 0);
 
     // 2. Check if active hero is downed -> sprint over and revive (+50 HP)
     const combat = combatSystem || playerController?.combat || (typeof window !== 'undefined' ? window.__combatSystem : null);
@@ -454,8 +613,9 @@ export class CompanionAI {
             combat._emitSurvival?.();
             combat._refreshHUD?.();
           }
+          if (activeHero) activeHero.dead = false;
           if (typeof window !== 'undefined') {
-            window.__viceStats = { ...(window.__viceStats || {}), hp: 50 };
+            window.__viceStats = { ...(window.__viceStats || {}), hp: 50, health: 50, dead: false };
             window.dispatchEvent(new CustomEvent('vice:player-revived', { detail: { hp: 50, by: this.companionName } }));
           }
           if (typeof onRevive === 'function') onRevive(50);
@@ -472,22 +632,26 @@ export class CompanionAI {
       this._refreshHUD();
     }
 
-    // 3. Combat Support: engage active Wanted cruisers, helicopters, or SWAT hostiles
+    // 3. Combat Support with LOS checks: engage SWAT hostiles, VCPD cruisers, AND orbiting VCPD helicopters
+    const muzzleGuess = new THREE.Vector3(pos.x, pos.y + 1.35, pos.z);
     let combatTarget = null;
     let targetKind = null;
     let targetObj = null;
 
     const hostiles = combat?._hostiles || [];
-    let bestD2 = 44 * 44;
+    let bestD2 = 48 * 48;
     for (const h of hostiles) {
       if (!h?.pivot || h.dead) continue;
       const hp = h.pivot.position;
       const d2 = (hp.x - pos.x) ** 2 + (hp.z - pos.z) ** 2;
       if (d2 < bestD2) {
-        bestD2 = d2;
-        combatTarget = new THREE.Vector3(hp.x, hp.y + 1.1, hp.z);
-        targetKind = 'hostile';
-        targetObj = h;
+        const cand = new THREE.Vector3(hp.x, hp.y + 1.1, hp.z);
+        if (this._hasLineOfSight(muzzleGuess, cand)) {
+          bestD2 = d2;
+          combatTarget = cand;
+          targetKind = 'hostile';
+          targetObj = h;
+        }
       }
     }
 
@@ -496,10 +660,26 @@ export class CompanionAI {
         const cp = c.root.position;
         const d2 = (cp.x - pos.x) ** 2 + (cp.z - pos.z) ** 2;
         if (d2 < bestD2) {
-          bestD2 = d2;
-          combatTarget = new THREE.Vector3(cp.x, cp.y + 0.85, cp.z);
-          targetKind = 'cruiser';
-          targetObj = c;
+          const cand = new THREE.Vector3(cp.x, cp.y + 0.85, cp.z);
+          if (this._hasLineOfSight(muzzleGuess, cand)) {
+            bestD2 = d2;
+            combatTarget = cand;
+            targetKind = 'cruiser';
+            targetObj = c;
+          }
+        }
+      }
+    }
+
+    if (!combatTarget && wantedSystem && wantedSystem.stars >= 3 && wantedSystem.heli?.root?.visible) {
+      const hPos = wantedSystem.heli.root.position;
+      const hd2 = (hPos.x - pos.x) ** 2 + (hPos.z - pos.z) ** 2;
+      if (hd2 < 95 * 95) {
+        const cand = new THREE.Vector3(hPos.x, hPos.y - 0.3, hPos.z);
+        if (this._hasLineOfSight(muzzleGuess, cand)) {
+          combatTarget = cand;
+          targetKind = 'heli';
+          targetObj = wantedSystem.heli;
         }
       }
     }
@@ -519,6 +699,15 @@ export class CompanionAI {
         }
       } else if (targetKind === 'cruiser' && targetObj) {
         targetObj.speed = Math.max(0, (targetObj.speed || 0) - 3.5);
+      } else if (targetKind === 'heli' && targetObj) {
+        targetObj.hp = (targetObj.hp ?? 240) - 24;
+        if (targetObj.hp <= 0) {
+          if (combat?.triggerHeliShotDown) {
+            combat.triggerHeliShotDown(targetObj);
+          } else {
+            wantedSystem?.onHelicopterShotDown?.(35.0);
+          }
+        }
       }
     }
 
@@ -607,10 +796,7 @@ export class CompanionAI {
     this._tracerGeo.dispose();
     this._tracerMat.dispose();
     this.scene.remove(this._muzzleLight);
-    if (this.companion) {
-      this.companion.animator.dispose();
-      this.companion.clone.dispose();
-    }
+    this._disposeExistingCompanion();
     this.scene.remove(this.group);
   }
 }

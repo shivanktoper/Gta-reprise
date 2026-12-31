@@ -1,3 +1,4 @@
+
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
 function escapeHtml(str) {
@@ -42,7 +43,7 @@ const CONTACTS = [
     role: 'Scramble Police Scanners',
     number: '555-0142',
     color: '#86d98a',
-    actionLabel: 'Clear 1 Wanted Star ($500)',
+    actionLabel: 'Clear Wanted Level ($2,500)',
   },
   {
     id: 'dex_supply',
@@ -64,7 +65,6 @@ const CONTACTS = [
   },
 ];
 
-// Valid WeatherTimeSystem IDs: ['clear', 'haze', 'overcast', 'storm']
 const WEATHER_PRESETS = [
   { id: 'clear', label: 'Sunset Clear', time: 18.5 },
   { id: 'haze', label: 'Golden Dawn Haze', time: 6.5 },
@@ -109,6 +109,7 @@ export class PhoneSystem {
     this.activeCall = null;
     this._callTimeout = null;
     this._ringInterval = null;
+    this._ringSubTimeout = null;
     this._audioCtx = null;
     this._clockText = '18:10';
     this._regionText = 'OCEAN DRIVE';
@@ -173,9 +174,11 @@ export class PhoneSystem {
   _startRingtone() {
     this._stopRingtone();
     const ringOnce = () => {
+      if (!this.isOpen || this.activeCall?.status !== 'RINGING') return;
       this._playTone(440, 480, 0.35, 0.028, 'sine');
-      setTimeout(() => {
-        if (this.activeCall?.status === 'RINGING') {
+      clearTimeout(this._ringSubTimeout);
+      this._ringSubTimeout = setTimeout(() => {
+        if (this.isOpen && this.activeCall?.status === 'RINGING') {
           this._playTone(440, 480, 0.35, 0.028, 'sine');
         }
       }, 420);
@@ -189,6 +192,10 @@ export class PhoneSystem {
       clearInterval(this._ringInterval);
       this._ringInterval = null;
     }
+    if (this._ringSubTimeout) {
+      clearTimeout(this._ringSubTimeout);
+      this._ringSubTimeout = null;
+    }
   }
 
   _buildUI() {
@@ -198,11 +205,11 @@ export class PhoneSystem {
       position: 'fixed',
       right: '20px',
       bottom: '54px',
-      width: '286px',
-      height: '472px',
-      borderRadius: '26px',
-      background: 'linear-gradient(165deg, rgba(16, 19, 27, 0.96), rgba(9, 11, 16, 0.98))',
-      border: '1.5px solid rgba(212, 178, 106, 0.42)',
+      width: '292px',
+      height: '478px',
+      borderRadius: '22px',
+      background: 'linear-gradient(165deg, rgba(14, 17, 24, 0.96), rgba(8, 10, 14, 0.98))',
+      border: '1px solid rgba(212, 178, 106, 0.38)',
       boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255,255,255,0.06)',
       backdropFilter: 'blur(18px)',
       WebkitBackdropFilter: 'blur(18px)',
@@ -263,7 +270,7 @@ export class PhoneSystem {
       justifyContent: 'space-around',
       padding: '8px 10px 10px',
       borderTop: '1px solid rgba(255,255,255,0.07)',
-      background: 'rgba(8, 10, 14, 0.75)',
+      background: 'rgba(8, 10, 14, 0.78)',
       flexShrink: '0',
     });
     this.navBar.innerHTML = `
@@ -290,11 +297,6 @@ export class PhoneSystem {
   _bindKeyboard() {
     this._onKeyDown = (e) => {
       if (!this.isOpen) return;
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        this.setOpen(false);
-        return;
-      }
       if (this.activeApp !== 'dialer') return;
       if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
 
@@ -356,7 +358,8 @@ export class PhoneSystem {
   }
 
   dialNumber(rawNum) {
-    const clean = String(rawNum || '').replace(/[^0-9]/g, '');
+    const safeRaw = String(rawNum ?? '').replace(/[^0-9*#-]/g, '').slice(0, 14);
+    const clean = safeRaw.replace(/[^0-9]/g, '');
     if (!clean) return;
 
     if (clean === '911') {
@@ -382,14 +385,14 @@ export class PhoneSystem {
       return;
     }
 
-    this._startCallBanner(`Dialing ${String(rawNum)}`, 'NO ANSWER', '#9aa3b2');
+    this._startCallBanner(`Dialing ${escapeHtml(safeRaw)}`, 'NO ANSWER', '#9aa3b2');
     this._startRingtone();
     clearTimeout(this._callTimeout);
     this._callTimeout = setTimeout(() => {
       this._stopRingtone();
       this._endCallBanner();
       this.dialogue?.startSequence(
-        [{ speaker: 'DISPATCH', text: `The Vice-Net number ${String(rawNum)} is not in service. Try 911, 555-0199, 555-0142, or 555-0177.` }],
+        [{ speaker: 'DISPATCH', text: `The Vice-Net number ${safeRaw} is not in service. Try 911, 555-0199, 555-0142, or 555-0177.` }],
         { autoAdvanceMs: 3200 }
       );
     }, 1250);
@@ -472,13 +475,18 @@ export class PhoneSystem {
     }
 
     if (overrideCode === '555-0142') {
+      const bribeCost = 2500;
       const stars = this.wanted?.stars || 0;
       const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
-      if (stars > 0 && credits >= 500) {
-        this.onCreditsChange(-500);
-        this.wanted.setWantedLevel(Math.max(0, stars - 1));
+      if (stars > 0 && credits >= bribeCost) {
+        this.onCreditsChange(-bribeCost);
+        if (typeof this.wanted?.clearWanted === 'function') {
+          this.wanted.clearWanted();
+        } else {
+          this.wanted?.setWantedLevel?.(0);
+        }
         this.dialogue?.startSequence(
-          [{ speaker: 'DEX', text: 'Wire cleared ($500). VCPD patrol frequency scrambled — one Wanted Star wiped.' }],
+          [{ speaker: 'DEX', text: 'Wire cleared ($2,500). VCPD patrol frequency scrambled — Wanted Level wiped clean.' }],
           { autoAdvanceMs: 3600 }
         );
       } else if (stars === 0) {
@@ -488,7 +496,7 @@ export class PhoneSystem {
         );
       } else {
         this.dialogue?.startSequence(
-          [{ speaker: 'DEX', text: 'Bribe costs $500 cash. Earn a little more on the street or finish a contract.' }],
+          [{ speaker: 'DEX', text: 'VCPD scanner wipe costs $2,500 cash. Earn more on the street or complete a contract.' }],
           { autoAdvanceMs: 3200 }
         );
       }
@@ -580,7 +588,7 @@ export class PhoneSystem {
     Object.assign(header.style, {
       padding: '12px',
       borderRadius: '10px',
-      background: 'linear-gradient(135deg, rgba(212,178,106,0.16), rgba(32,42,60,0.45))',
+      background: 'linear-gradient(135deg, rgba(212,178,106,0.14), rgba(24,30,44,0.5))',
       border: '1px solid rgba(212,178,106,0.28)',
     });
     header.innerHTML = `
@@ -604,7 +612,7 @@ export class PhoneSystem {
       { id: 'contacts', icon: 'CALLS', title: 'Contacts', sub: '6 VIP Lines', accent: '#68d391' },
       { id: 'dialer', icon: 'DIAL', title: 'Keypad', sub: '911 · 555 Codes', accent: '#5ad1e8' },
       { id: 'missions', icon: '50 OPS', title: 'Campaign', sub: `${completedCount}/50 Done`, accent: '#d4b26a' },
-      { id: 'map', icon: 'GPS', title: '5-Region Map', sub: 'Pin Waypoint', accent: '#e288b4' },
+      { id: 'map', icon: 'GPS', title: '2,400m Map', sub: '6 Regions · Pin', accent: '#e288b4' },
       { id: 'camera', icon: 'CAM', title: 'Camera', sub: 'Lens & Snap', accent: '#f6ad55' },
       { id: 'weather', icon: 'SKY', title: 'Time / Sky', sub: '6 Presets', accent: '#90cdf4' },
     ];
@@ -645,7 +653,7 @@ export class PhoneSystem {
       lineHeight: '1.45',
       color: 'rgba(238,240,244,0.6)',
     });
-    tip.textContent = 'Hot Codes: 555-0199 Supercar · 555-0142 Bribe VCPD · 555-0177 Armor Drop · 911 EMS';
+    tip.textContent = 'Hot Codes: 555-0199 Supercar · 555-0142 Bribe ($2.5k) · 555-0177 Armor · 911 EMS';
     this.screen.appendChild(tip);
   }
 
@@ -860,12 +868,12 @@ export class PhoneSystem {
   _renderMap() {
     const hdr = document.createElement('div');
     hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
-    hdr.textContent = '5-Region GPS · Click to Pin';
+    hdr.textContent = '2,400m Regional GPS · Click to Pin';
     this.screen.appendChild(hdr);
 
     const mapCanvas = document.createElement('canvas');
-    mapCanvas.width = 248;
-    mapCanvas.height = 248;
+    mapCanvas.width = 252;
+    mapCanvas.height = 252;
     Object.assign(mapCanvas.style, {
       width: '100%',
       aspectRatio: '1 / 1',
@@ -877,10 +885,10 @@ export class PhoneSystem {
     this.screen.appendChild(mapCanvas);
 
     const ctx = mapCanvas.getContext('2d');
-    const minX = -760;
-    const maxX = 240;
-    const minZ = -600;
-    const maxZ = 520;
+    const minX = -1200;
+    const maxX = 1200;
+    const minZ = -1200;
+    const maxZ = 1200;
     const spanX = maxX - minX;
     const spanZ = maxZ - minZ;
 
@@ -890,26 +898,53 @@ export class PhoneSystem {
     });
 
     ctx.fillStyle = '#0e131d';
-    ctx.fillRect(0, 0, 248, 248);
+    ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
 
-    const sea = toPx(75, -600);
+    // Subtle desert & mountain terrain sectors on the west
+    const westEdge = toPx(-350, -1200);
+    const northCut = toPx(-350, -320);
+    const southCut = toPx(-350, 260);
+    ctx.fillStyle = 'rgba(134, 152, 118, 0.14)';
+    ctx.fillRect(0, 0, westEdge.x, northCut.y); // Mount Leonida
+    ctx.fillStyle = 'rgba(182, 148, 198, 0.12)';
+    ctx.fillRect(0, northCut.y, westEdge.x, southCut.y - northCut.y); // Starlight Hills
+    ctx.fillStyle = 'rgba(206, 134, 78, 0.14)';
+    ctx.fillRect(0, southCut.y, westEdge.x, mapCanvas.height - southCut.y); // Redrock Desert
+
+    // Atlantic Ocean east of Ocean Drive
+    const sea = toPx(75, -1200);
     ctx.fillStyle = '#123e59';
-    ctx.fillRect(sea.x, 0, 248 - sea.x, 248);
+    ctx.fillRect(sea.x, 0, mapCanvas.width - sea.x, mapCanvas.height);
+
+    // Arterial road grid lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = 1.5;
+    const rd1 = toPx(0, 0);
+    const rd2 = toPx(-170, 0);
+    ctx.beginPath();
+    ctx.moveTo(rd1.x, 14);
+    ctx.lineTo(rd1.x, mapCanvas.height - 14);
+    ctx.moveTo(rd2.x, 14);
+    ctx.lineTo(rd2.x, mapCanvas.height - 14);
+    ctx.moveTo(18, rd1.y);
+    ctx.lineTo(sea.x, rd1.y);
+    ctx.stroke();
 
     const regions = [
-      { name: 'OCEAN DR', x: 18, z: 10, color: 'rgba(212,178,106,0.28)' },
-      { name: 'DOWNTOWN', x: -170, z: 0, color: 'rgba(90,209,232,0.28)' },
-      { name: 'VICE HARBOR', x: 64, z: -195, color: 'rgba(104,211,145,0.28)' },
-      { name: 'REDROCK', x: -490, z: 340, color: 'rgba(246,173,85,0.28)' },
-      { name: 'STARLIGHT', x: -680, z: -520, color: 'rgba(226,136,180,0.28)' },
+      { name: 'OCEAN DR', x: 22, z: 18, color: 'rgba(212,178,106,0.34)', r: 15 },
+      { name: 'DOWNTOWN', x: -175, z: 0, color: 'rgba(90,209,232,0.30)', r: 18 },
+      { name: 'VICE HARBOR', x: 18, z: -240, color: 'rgba(104,211,145,0.30)', r: 15 },
+      { name: 'MT LEONIDA', x: -680, z: -640, color: 'rgba(134,217,138,0.28)', r: 22 },
+      { name: 'STARLIGHT', x: -680, z: -10, color: 'rgba(226,136,180,0.28)', r: 21 },
+      { name: 'REDROCK', x: -680, z: 620, color: 'rgba(246,173,85,0.28)', r: 22 },
     ];
-    ctx.font = '600 8px Inter, sans-serif';
+    ctx.font = '600 7.5px Inter, sans-serif';
     ctx.textAlign = 'center';
     for (const r of regions) {
       const p = toPx(r.x, r.z);
       ctx.fillStyle = r.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r.r, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#eef0f4';
       ctx.fillText(r.name, p.x, p.y + 3);
@@ -921,7 +956,7 @@ export class PhoneSystem {
       ctx.strokeStyle = '#d4b26a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -929,7 +964,7 @@ export class PhoneSystem {
       const p = toPx(this.customPin.x, this.customPin.z);
       ctx.fillStyle = '#e288b4';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -938,7 +973,7 @@ export class PhoneSystem {
       const p = toPx(active.pivot.position.x, active.pivot.position.z);
       ctx.fillStyle = '#68d391';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 

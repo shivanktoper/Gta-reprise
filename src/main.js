@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './world/WorldLayout.js';
@@ -71,7 +72,7 @@ const FIXED_STEP = 1 / 60;
 const MAX_SUBSTEPS = 3;
 const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
 const CHUNK_CULL_RADIUS_SQ = 230 * 230;
-const QUALITY_MAX_DPR = { high: 1.15, medium: 1.0, low: 0.85 };
+const QUALITY_MAX_DPR = { high: 1.1, medium: 0.95, low: 0.8 };
 
 const canvas = document.getElementById('game-canvas');
 const loadingOverlay = document.getElementById('loading-overlay');
@@ -119,6 +120,11 @@ function checkWebGL2() {
   return Boolean(gl);
 }
 
+function isTypingInField() {
+  const el = document.activeElement;
+  return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
+}
+
 class OceanDriveGame {
   constructor() {
     this.renderer = null;
@@ -152,7 +158,6 @@ class OceanDriveGame {
     this.missions = null;
     this.phone = null;
 
-    // Unified single wallet across all systems
     this.credits = 2500;
     window.__viceCredits = this.credits;
 
@@ -197,10 +202,10 @@ class OceanDriveGame {
     }
 
     try {
-      setLoading(8, 'Creating WebGL2 renderer (capped DPR 1.15) & sleeping physics world…');
+      setLoading(8, 'Creating WebGL2 renderer (capped DPR 1.1) & sleeping physics world…');
 
       const initialQuality = qualitySelect.value || 'high';
-      const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.15;
+      const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.1;
 
       this.renderer = new THREE.WebGLRenderer({
         canvas,
@@ -241,9 +246,9 @@ class OceanDriveGame {
           quality: initialQuality,
           bindKeyboard: false,
         });
+        this.weatherTime.setQuality?.(initialQuality);
       }
 
-      // Single-instance OceanSwimmingSystem
       if (OceanSwimmingSystemCtor) {
         this.oceanSwimming = new OceanSwimmingSystemCtor(this.scene, {
           weatherTime: this.weatherTime,
@@ -265,7 +270,6 @@ class OceanDriveGame {
         oceanSystem: this.oceanSwimming,
       });
 
-      // Single-instance RegionManager
       this.regionManager =
         this.districts.regionManager ||
         (RegionManagerCtor
@@ -277,7 +281,6 @@ class OceanDriveGame {
         this.districts.regionManager = this.regionManager;
       }
 
-      // Single-instance InteriorBuilder (builds all interiors once)
       const sharedIntObstacles = [];
       const sharedIntBoxObstacles = [];
       if (InteriorBuilderCtor) {
@@ -361,7 +364,6 @@ class OceanDriveGame {
         onHealthChange: () => this._syncStatusHUD(),
       });
 
-      // Single-instance CombatSystem(scene, camera, ...): reuse PlayerController's instance if built, else create once
       if (this.player.combat) {
         this.combat = this.player.combat;
       } else if (CombatSystemCtor) {
@@ -375,7 +377,7 @@ class OceanDriveGame {
       this.player.registerProtagonist('male', maleRig, {
         displayName: 'MARCUS',
         spawn: WORLD.spawns.male,
-        accentColor: '#d4b26a',
+        accentColor: '#c9a763',
       });
       this.player.registerProtagonist('female', femaleRig, {
         displayName: 'LUCIA',
@@ -416,6 +418,9 @@ class OceanDriveGame {
       this.wanted.onPlayerHit = (dmg, pos) => this.combat?.applyDamage?.(dmg, pos);
       await this.wanted.loadCarModel('/models/cars/black-and-white-police-car.glb');
 
+      // Scan world, traffic & police lights once after everything is spawned (P0 #5)
+      this.weatherTime?.scanWorldLights?.();
+
       this.dialogue = new DialogueSystem(this.camera);
       this.cutscene = new CinematicCutsceneSystem(this.camera, { player: this.player });
 
@@ -449,7 +454,6 @@ class OceanDriveGame {
         this.companionAI.spawn([femaleRig, maleRig], new THREE.Vector3(-14.2, 0.2, 18.0));
       }
 
-      // Single-instance NpcInteractionSystem
       if (NpcInteractionSystemCtor) {
         this.npcInteraction = new NpcInteractionSystemCtor(this.scene, this.crowd, {
           onCreditsChange: (delta) => this._addCredits(delta),
@@ -597,9 +601,10 @@ class OceanDriveGame {
         },
         setQuality: (q) => {
           qualitySelect.value = q;
-          const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.15);
+          const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
           this.renderer.setPixelRatio(dpr);
           this.atmosphere.setQuality(q);
+          this.weatherTime?.setQuality?.(q);
           return q;
         },
         getSceneSummary: () => ({
@@ -684,8 +689,9 @@ class OceanDriveGame {
     if (this.regionManager?.getRegionAt) {
       return this.regionManager.getRegionAt(x, z);
     }
-    if (x < -300 && z < -280) return 'STARLIGHT HILLS';
-    if (x < -300 && z > 180) return 'MOUNT LEONIDA';
+    if (x < -350 && z < -320) return 'MOUNT LEONIDA';
+    if (x < -350 && z >= -250 && z <= 250) return 'STARLIGHT HILLS';
+    if (x < -350 && z > 250) return 'REDROCK DESERT';
     return this.districts.getDistrictAt(x, z);
   }
 
@@ -764,6 +770,38 @@ class OceanDriveGame {
     charDot.style.boxShadow = 'none';
   }
 
+  _closeTopmostModal() {
+    if (this.cutscene?.activeChoice) {
+      this.cutscene.dismissChoice();
+      return true;
+    }
+    if (this.cutscene?.activeScene) {
+      this.cutscene.skip();
+      return true;
+    }
+    if (this.ownership?.isOpen) {
+      this.ownership.close();
+      return true;
+    }
+    if (this.phone?.isOpen) {
+      this.phone.setOpen(false);
+      return true;
+    }
+    if (this.missions?.menuOpen) {
+      this.missions.setMenuOpen(false);
+      return true;
+    }
+    if (this.emoteController?.wheelOpen) {
+      this.emoteController.setWheelOpen(false);
+      return true;
+    }
+    if (this.npcInteraction?.isModalOpen) {
+      this.npcInteraction.closeModal?.();
+      return true;
+    }
+    return false;
+  }
+
   _bindUI() {
     this._onResize = () => {
       const w = Math.max(1, window.innerWidth);
@@ -780,11 +818,29 @@ class OceanDriveGame {
       this._resizeObserver.observe(document.documentElement);
     }
 
+    // Centralized single Escape handler closing only the topmost open modal
+    this._onCentralKeyDown = (e) => {
+      if (e.code === 'Escape') {
+        if (this._closeTopmostModal()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+
+      // Guard [C] when typing in inputs or swimming underwater (dive)
+      if (e.code === 'KeyC' && (isTypingInField() || this.oceanSwimming?.isSwimming)) {
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', this._onCentralKeyDown, true);
+
     qualitySelect.addEventListener('change', () => {
       const q = qualitySelect.value;
-      const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.15);
+      const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
       this.renderer.setPixelRatio(dpr);
       this.atmosphere.setQuality(q);
+      this.weatherTime?.setQuality?.(q);
       qualitySelect.blur();
     });
 
@@ -813,6 +869,8 @@ class OceanDriveGame {
   }
 
   _handleGlobalActions() {
+    if (isTypingInField()) return;
+
     if (this.input.consumePress('KeyP')) {
       this.phone.toggle();
     }
@@ -821,7 +879,6 @@ class OceanDriveGame {
       this.missions.toggleMenu();
     }
 
-    // Non-conflicting Weather [Y] and Time [U] keys
     if (this.input.consumePress('KeyY')) {
       this.weatherTime?.cycleWeather?.();
     }
@@ -832,8 +889,37 @@ class OceanDriveGame {
 
     if (this._isAnyMenuLocked()) return;
 
+    const drivingCar = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
+    const pilotingCraft = Boolean(this.aircraftWatercraft?.isPiloting);
+    const drivingAny = drivingCar || pilotingCraft;
+
+    // Guard [R]: reload on foot only; [X] self-rights flipped car while driving
+    if (drivingCar) {
+      this.input.consumePress('KeyR');
+      if (this.input.consumePress('KeyX')) {
+        if (typeof this.vehicle.selfRight === 'function') {
+          this.vehicle.selfRight();
+        } else {
+          const body = this.vehicle.chassisBody || this.vehicle.body;
+          if (body) {
+            body.position.y += 1.2;
+            body.velocity.set(0, 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+            body.quaternion.setFromEuler(0, this.vehicle.getYaw(), 0);
+            body.wakeUp?.();
+          }
+        }
+      }
+    }
+
     if (this.input.consumePress('KeyQ')) {
       this.combat?.cycleWeapon?.();
+    }
+
+    if (this.input.consumePress('KeyV') && !this.oceanSwimming?.isSwimming) {
+      const modes = ['standard', 'cinematic', 'close'];
+      const nextIdx = (modes.indexOf(this.cameraMode) + 1) % modes.length;
+      this._setCameraMode(modes[nextIdx]);
     }
 
     if (this.input.consumePress('KeyB')) {
@@ -846,15 +932,14 @@ class OceanDriveGame {
 
     if (this.input.consumePress('KeyE')) {
       const active = this.player.getActive();
-      const driving = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
-      const pos = driving ? this.vehicle.getPosition() : active?.pivot?.position;
+      const pos = drivingCar ? this.vehicle.getPosition() : active?.pivot?.position;
       if (!this.ownership.handleInteract(pos)) {
         this.interiors?.handleInteract?.(pos);
       }
     }
 
     if (this.input.consumePress('Tab')) {
-      if (this.vehicle.state === 'driving' || this.vehicle.state === 'entering') {
+      if (drivingCar) {
         const res = this.vehicle.exit();
         if (res && res.driver) {
           res.driver.pivot.position.copy(res.exitPos);
@@ -875,14 +960,14 @@ class OceanDriveGame {
 
     if (this.input.consumePress('KeyF')) {
       const active = this.player.getActive();
-      if (this.aircraftWatercraft?.isPiloting) {
+      if (pilotingCraft) {
         const res = this.aircraftWatercraft.exit();
         if (res?.driver) {
           res.driver.inVehicle = false;
           res.driver.vel?.set(0, 0, 0);
           this._hasPrevPlayerPos = false;
         }
-      } else if (this.vehicle.state === 'driving' || this.vehicle.state === 'entering') {
+      } else if (drivingCar) {
         const res = this.vehicle.exit();
         if (res && res.driver) {
           res.driver.pivot.position.copy(res.exitPos);
@@ -916,8 +1001,11 @@ class OceanDriveGame {
       }
     }
 
+    // Guard [L]: headlights / searchlight only when menus are closed
     if (this.input.consumePress('KeyL')) {
-      if (!this.aircraftWatercraft?.isPiloting) {
+      if (pilotingCraft) {
+        this.aircraftWatercraft?.toggleSearchlight?.();
+      } else if (drivingAny || this.vehicle.state === 'on_foot') {
         const on = this.vehicle.toggleHeadlights();
         lightsInd.classList.toggle('on', on);
       }
@@ -967,7 +1055,7 @@ class OceanDriveGame {
     window.__viceInteriorPromptActive = Boolean(ownPrompt || intPrompt);
 
     if (nearCar) {
-      activePrompt = { key: 'F', text: 'ENTER SUPERCAR' };
+      activePrompt = { key: 'F', text: 'BOARD SUPERCAR' };
     } else if (nearCraft) {
       activePrompt = { key: 'F', text: `BOARD ${String(nearCraft.kind || 'CRAFT').toUpperCase()}` };
     } else if (ownPrompt) {
@@ -1026,9 +1114,9 @@ class OceanDriveGame {
       mmCtx.fillRect(toX(54), toY(pz) - 2, 88 * scale, 4);
     }
 
-    mmCtx.fillStyle = 'rgba(212, 178, 106, 0.16)';
+    mmCtx.fillStyle = 'rgba(201, 167, 99, 0.16)';
     mmCtx.fillRect(toX(-205), toY(-24), 46 * scale, 48 * scale);
-    mmCtx.fillStyle = '#d4b26a';
+    mmCtx.fillStyle = '#c9a763';
     mmCtx.beginPath();
     mmCtx.arc(toX(-182), toY(0), 6.5 * scale, 0, Math.PI * 2);
     mmCtx.fill();
@@ -1060,12 +1148,12 @@ class OceanDriveGame {
 
     const wp = this.missions.getActiveWaypoint();
     if (wp) {
-      mmCtx.strokeStyle = '#d4b26a';
+      mmCtx.strokeStyle = '#c9a763';
       mmCtx.lineWidth = 1.6;
       mmCtx.beginPath();
       mmCtx.arc(toX(wp.x), toY(wp.z), 5.5, 0, Math.PI * 2);
       mmCtx.stroke();
-      mmCtx.fillStyle = '#eef0f4';
+      mmCtx.fillStyle = '#eceef2';
       mmCtx.beginPath();
       mmCtx.arc(toX(wp.x), toY(wp.z), 2.4, 0, Math.PI * 2);
       mmCtx.fill();
@@ -1087,7 +1175,7 @@ class OceanDriveGame {
       mmCtx.fill();
     }
 
-    mmCtx.fillStyle = '#eef0f4';
+    mmCtx.fillStyle = '#eceef2';
     mmCtx.beginPath();
     mmCtx.arc(toX(carPos.x), toY(carPos.z), 3.6, 0, Math.PI * 2);
     mmCtx.fill();
@@ -1116,18 +1204,32 @@ class OceanDriveGame {
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.elapsed += dt;
 
-    this.clockHours = (this.clockHours + dt / 90) % 24;
+    // Unified clock speed (dt / 30 hours/sec) synced with [U] +3h jump
+    this.clockHours = (this.clockHours + dt / 30) % 24;
+    if (typeof this.weatherTime?.setTime === 'function') {
+      this.weatherTime.setTime(this.clockHours);
+    } else if (typeof this.weatherTime?.setTimeOfDay === 'function') {
+      this.weatherTime.setTimeOfDay(this.clockHours);
+    }
 
     this._handleGlobalActions();
 
+    // Run cutscene.update() before dialogue.update()
+    const cutsceneWasActive = this.cutscene.isActive();
+    this.cutscene.update(dt, this.input);
+
     const dialogueWasOpen = this.dialogue.isActive();
     this.dialogue.update(dt, this.input);
-    this.cutscene.update(dt, this.input);
 
     const anyMenuLocked = this._isAnyMenuLocked();
     window.__viceMenuLocked = anyMenuLocked;
 
-    const suppressJump = this.dialogue.shouldSuppressJump() || this.cutscene.isActive() || dialogueWasOpen || anyMenuLocked;
+    const suppressJump =
+      this.dialogue.shouldSuppressJump() ||
+      this.cutscene.isActive() ||
+      cutsceneWasActive ||
+      dialogueWasOpen ||
+      anyMenuLocked;
     const cameraLocked = this.dialogue.isCutsceneLocked() || this.cutscene.isActive();
     this.player.cameraLocked = cameraLocked;
 
@@ -1150,25 +1252,33 @@ class OceanDriveGame {
     }
     this.vehicle.syncVisuals();
 
+    const drivingCar = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
+    const pilotingCraft = Boolean(this.aircraftWatercraft?.isPiloting);
+    const driving = drivingCar || pilotingCraft;
+
     const playerInput = suppressJump
       ? {
           getMoveAxes: () => this.input.getMoveAxes(),
           isDown: (code) => (code === 'Space' ? false : this.input.isDown(code)),
-          consumePress: (code) => (code === 'Space' ? false : this.input.consumePress(code)),
+          consumePress: (code) => (code === 'Space' || (driving && code === 'KeyR') ? false : this.input.consumePress(code)),
           consumeMouseDelta: () => this.input.consumeMouseDelta(),
           consumeWheelDelta: () => this.input.consumeWheelDelta(),
         }
-      : this.input;
+      : driving
+        ? {
+            getMoveAxes: () => this.input.getMoveAxes(),
+            isDown: (code) => this.input.isDown(code),
+            consumePress: (code) => (code === 'KeyR' ? false : this.input.consumePress(code)),
+            consumeMouseDelta: () => this.input.consumeMouseDelta(),
+            consumeWheelDelta: () => this.input.consumeWheelDelta(),
+          }
+        : this.input;
 
     this.player.update(dt, playerInput, this.vehicle);
     this.vehicle.syncDriverPose?.();
 
     const active = this.player.getActive();
-    this.emoteController.update(dt, active, this.input);
-
-    const drivingCar = this.vehicle.state === 'driving' || this.vehicle.state === 'entering';
-    const pilotingCraft = Boolean(this.aircraftWatercraft?.isPiloting);
-    const driving = drivingCar || pilotingCraft;
+    this.emoteController.update(dt, active, anyMenuLocked ? null : this.input);
 
     const carPos = this.vehicle.getPosition(this._tmpCarPos);
     const playerWorldPos = pilotingCraft
@@ -1181,7 +1291,6 @@ class OceanDriveGame {
       this._updatePhysicsSleep(playerWorldPos);
     }
 
-    // Shadow budget throttling for locked 50-60 FPS
     if (this.renderer.shadowMap) {
       const q = qualitySelect.value;
       const mod = q === 'high' ? 2 : q === 'medium' ? 4 : 8;
@@ -1253,15 +1362,15 @@ class OceanDriveGame {
         const nDt = this._npcAccum;
         this._npcAccum = 0;
         this.npcInteraction.update?.(nDt, this.elapsed, {
-          input: this.input,
+          input: anyMenuLocked ? null : this.input,
           player: active,
           playerPos: playerWorldPos,
           inVehicle: driving,
           vehicle: this.vehicle,
           driving,
           cameraPos: this.camera.position,
-          consumePress: (code) => this.input.consumePress(code),
-          isDown: (code) => this.input.isDown(code),
+          consumePress: (code) => (anyMenuLocked ? false : this.input.consumePress(code)),
+          isDown: (code) => (anyMenuLocked ? false : this.input.isDown(code)),
         });
       }
     }
@@ -1284,25 +1393,50 @@ class OceanDriveGame {
 
     this.ownership.update(dt, this.elapsed);
 
+    // P0 #4: Pass all reward callbacks and playerController into interiors.update
     this.interiors?.update?.(dt, this.elapsed, {
       playerPos: playerWorldPos,
-      input: this.input,
+      playerController: this.player,
+      input: anyMenuLocked ? null : this.input,
       onCreditsChange: (delta) => this._addCredits(delta),
+      onHeal: (hp = 100) => {
+        if (this.combat) {
+          this.combat.health = Math.min(100, Math.max(this.combat.health, hp));
+          this.combat.stamina = 100;
+        }
+        this._syncStatusHUD();
+      },
+      onWeaponPurchase: (weaponName, cost = 0) => {
+        if (cost > 0 && this.credits < cost) return false;
+        if (cost > 0) this._addCredits(-cost);
+        this.combat?.unlockWeapon?.(weaponName);
+        return true;
+      },
+      onWantedIncrease: (stars = 1) => {
+        const cur = this.wanted?.stars ?? 0;
+        this.wanted?.setWantedLevel?.(Math.min(5, cur + stars));
+      },
+      onWantedCooldown: () => {
+        if (typeof this.wanted?.clearWanted === 'function') {
+          this.wanted.clearWanted();
+        } else {
+          this.wanted?.setWantedLevel?.(0);
+        }
+      },
+      onOutfitCleaned: () => {
+        if (this.combat) {
+          this.combat.armor = Math.max(this.combat.armor, 50);
+        }
+        this._syncStatusHUD();
+      },
     });
 
     this.weatherTime?.update?.(dt, this.elapsed, playerWorldPos, this.camera);
 
+    // P0 #2: Guard swimming behind !anyMenuLocked & pass this._groundSampler as 4th arg
     if (this.oceanSwimming) {
-      if (!driving && active && typeof this.oceanSwimming.updatePlayerSwimming === 'function') {
-        this.oceanSwimming.updatePlayerSwimming(active, dt, playerInput, {
-          camYaw: this.player.camYaw,
-          camPitch: this.player.camPitch,
-          camera: this.camera,
-          combat: this.combat,
-          bounds: this.player.bounds,
-          obstacles: this._allObstacles,
-          boxObstacles: this._allBoxObstacles,
-        });
+      if (!anyMenuLocked && !driving && active && typeof this.oceanSwimming.updatePlayerSwimming === 'function') {
+        this.oceanSwimming.updatePlayerSwimming(active, dt, playerInput, this._groundSampler);
       }
       this.oceanSwimming.update?.(dt, this.elapsed);
     }
@@ -1313,7 +1447,11 @@ class OceanDriveGame {
       inVehicle: drivingCar,
     });
 
+    const isSwimming = Boolean(this.oceanSwimming?.isSwimming);
+    const companionInput = !anyMenuLocked && !isTypingInField() && !isSwimming ? this.input : null;
+
     this.companionAI?.update?.(dt, this.elapsed, {
+      input: companionInput,
       playerPos: playerWorldPos,
       playerYaw: active.yaw,
       playerController: this.player,
@@ -1321,6 +1459,7 @@ class OceanDriveGame {
       aircraftSystem: this.aircraftWatercraft,
       wantedSystem: this.wanted,
       crowdManager: this.crowd,
+      isSwimming,
       isDowned: (this.combat?.health ?? 100) <= 0,
       onRevive: (hp) => {
         if (this.combat) {
@@ -1376,6 +1515,7 @@ class OceanDriveGame {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('keydown', this._onCentralKeyDown, true);
     this._resizeObserver?.disconnect();
     this.input?.dispose();
     this.phone?.dispose();
@@ -1394,8 +1534,10 @@ class OceanDriveGame {
     this.weatherTime?.dispose?.();
     this.emoteController?.dispose?.();
     this.crowd?.dispose?.();
+    this.combat?.dispose?.();
     this.player?.dispose?.();
     this.vehicle?.dispose();
+    this.regionManager?.dispose?.();
     this.districts?.dispose();
     this.city?.dispose();
     this.atmosphere?.dispose();

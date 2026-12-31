@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import {
@@ -29,6 +30,7 @@ const SUSPENSION_STIFFNESS = 42;
 const SUSPENSION_REST_LENGTH = 0.34;
 const GRAVITY_ACCEL = 14.8;
 const FIXED_STEP = 1 / 60;
+const ENTER_EXIT_DEBOUNCE = 0.35;
 
 function createPaintMaterial(name, color) {
   const paint = new THREE.MeshPhysicalMaterial({
@@ -151,6 +153,8 @@ function createBrushedAlloyMaterial(name, mesh) {
  * Drivable multi-model .glb vehicle backed by Cannon-es RaycastVehicle.
  * - Exits at actual car world position & ground height across all 5 regions
  * - Disposes swapped meshes/materials cleanly on hijackVehicleModel()
+ * - Fixes hijack wheel pivots via root.worldToLocal(wCenter) & !/steering/i, updates seat/lamps
+ * - Enforces a 0.35s enter/exit debounce so [F] never races
  * - Runs unified fixed-timestep (60Hz) drive integration so acceleration is identical at any FPS
  */
 export class VehiclePhysics {
@@ -182,6 +186,7 @@ export class VehiclePhysics {
     this._driverBoneMap = null;
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
+    this._enterExitCooldown = 0;
     this._flippedTimer = 0;
     this._controlAccum = 0;
 
@@ -334,7 +339,7 @@ export class VehiclePhysics {
         const mName = m.name || '';
         const oName = obj.name || '';
 
-        if (/Body_Color|carpaint|paint/i.test(mName) || /^body$/i.test(oName)) {
+        if (/Body_Color|carpaint|paint|chassis/i.test(mName) || /^body$/i.test(oName)) {
           if (!this.bodyMaterial) {
             this.bodyMaterial = createPaintMaterial(mName, PAINT_PALETTE[this.paintIndex].color);
             this._modelMaterials.push(this.bodyMaterial);
@@ -366,13 +371,13 @@ export class VehiclePhysics {
           return alloy;
         }
 
-        if (/Taillight_Glass|lights_red|brake/i.test(mName) || /lights_red|taillight/i.test(oName)) {
+        if (/Taillight_Glass|lights_red|brake|taillight|rear_?light/i.test(`${mName} ${oName}`)) {
           if (!this.taillightLensMat) {
             this.taillightLensMat = new THREE.MeshStandardMaterial({
               name: mName,
               color: '#2a0206',
               emissive: new THREE.Color('#ff0a1e'),
-              emissiveIntensity: LAMP.tailRunning,
+              emissiveIntensity: this.headlightsOn ? LAMP.tailRunning : LAMP.tailOff,
               roughness: 0.12,
               metalness: 0.1,
             });
@@ -381,13 +386,13 @@ export class VehiclePhysics {
           return this.taillightLensMat;
         }
 
-        if (/Projector_Glass|Turn_Signal_LED|headlight/i.test(mName) || /^leds$|^lights$|headlight/i.test(oName)) {
+        if (/Projector_Glass|Turn_Signal_LED|headlight|front_?light|^leds?$|^lights$/i.test(`${mName} ${oName}`)) {
           if (!this.headlightLensMat) {
             this.headlightLensMat = new THREE.MeshStandardMaterial({
               name: mName,
               color: '#20252c',
               emissive: new THREE.Color('#e6f1ff'),
-              emissiveIntensity: LAMP.headOn,
+              emissiveIntensity: this.headlightsOn ? LAMP.headOn : LAMP.headOff,
               roughness: 0.06,
               metalness: 0.1,
             });
@@ -443,7 +448,7 @@ export class VehiclePhysics {
   }
 
   async hijackVehicleModel(url, worldPos, worldYaw, driver) {
-    if (!url || !this.chassisBody) return false;
+    if (!url || !this.chassisBody || this._enterExitCooldown > 0) return false;
 
     const gy = this.groundSampler ? this.groundSampler(worldPos.x, worldPos.z, worldPos.y) : worldPos.y;
     const safeGy = Number.isFinite(gy) ? gy : 0;
@@ -453,13 +458,13 @@ export class VehiclePhysics {
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
     this.chassisBody.velocity.set(0, 0, 0);
     this.chassisBody.angularVelocity.set(0, 0, 0);
+    this.syncVisuals();
 
     if (this.currentModelUrl !== url) {
       this.currentModelUrl = url;
       const gltf = await loadVehicleGLB(url);
       const nextModel = gltf.scene.clone(true);
 
-      // Remove and clean up old model & procedural wheel pivots
       if (this.carModel) {
         this.root.remove(this.carModel);
         this.carModel.traverse((o) => {
@@ -495,27 +500,69 @@ export class VehiclePhysics {
       nextModel.position.z -= center.z;
 
       this._setupVisualModel(nextModel);
+      this.root.add(nextModel);
+      this.root.updateMatrixWorld(true);
 
+      // Update steering wheel, seat & lamp positions for the hijacked vehicle
+      this.steeringWheelNode = nextModel.getObjectByName('steering_wheel') || null;
+      if (this.steeringWheelNode) {
+        const swBox = new THREE.Box3().setFromObject(this.steeringWheelNode);
+        const swCenterWorld = swBox.getCenter(new THREE.Vector3());
+        this.root.worldToLocal(swCenterWorld);
+        this.steeringCenterLocal.copy(swCenterWorld);
+        this.seatLocalPos.set(
+          swCenterWorld.x,
+          swCenterWorld.y - 1.18,
+          swCenterWorld.z + 0.44
+        );
+      } else {
+        this.steeringCenterLocal.set(-0.37, 0.24, -0.32);
+        this.seatLocalPos.set(-0.37, -0.92, 0.16);
+      }
+
+      const finalLocalBox = new THREE.Box3().setFromObject(nextModel);
+      const frontZ = finalLocalBox.min.z;
+      const rearZ = finalLocalBox.max.z;
+      for (let i = 0; i < this.headlights.length; i++) {
+        const hx = i === 0 ? -0.68 : 0.68;
+        this.headlights[i].position.set(hx, 0.62, frontZ + 0.1);
+        this.headlights[i].target.position.set(hx * 0.9, 0.08, frontZ - 12);
+        this.headlights[i].intensity = this.headlightsOn ? 42 : 0;
+      }
+      if (this.rearGlow) {
+        this.rearGlow.position.set(0, 0.62, rearZ + 0.25);
+        this.rearGlow.intensity = this.headlightsOn ? 4.5 : 0.5;
+      }
+
+      // Attach wheel pivots properly in root-local space (ignoring steering_wheel)
       const wheelCandidates = [];
       nextModel.traverse((o) => {
-        if (/(wheel|tire|tyre)/i.test(o.name || '') && !/(wheel|tire|tyre)/i.test(o.parent?.name || '')) {
+        if (
+          /(wheel|tire|tyre)/i.test(o.name || '') &&
+          !/steering/i.test(o.name || '') &&
+          !/(wheel|tire|tyre)/i.test(o.parent?.name || '')
+        ) {
           wheelCandidates.push(o);
         }
       });
-      nextModel.updateMatrixWorld(true);
+
+      this.root.updateMatrixWorld(true);
       const wBox = new THREE.Box3();
       const wCenter = new THREE.Vector3();
       for (const w of wheelCandidates) {
         wBox.setFromObject(w);
+        if (wBox.isEmpty()) continue;
         wBox.getCenter(wCenter);
+        const localCenter = this.root.worldToLocal(wCenter.clone());
+
         const pivot = new THREE.Group();
-        pivot.position.copy(wCenter);
+        pivot.name = `HijackWheelPivot_${w.name}`;
+        pivot.position.copy(localCenter);
         this.root.add(pivot);
+        pivot.updateMatrixWorld(true);
         pivot.attach(w);
         this._proceduralWheelPivots.push(pivot);
       }
-
-      this.root.add(nextModel);
     } else {
       for (const wp of this.wheelVisualMeshes) {
         wp.visible = true;
@@ -650,7 +697,8 @@ export class VehiclePhysics {
   }
 
   enter(protagonist) {
-    if (this.state !== 'on_foot') return false;
+    if (this.state !== 'on_foot' || this._enterExitCooldown > 0) return false;
+    this._enterExitCooldown = ENTER_EXIT_DEBOUNCE;
     this.driver = protagonist;
     this.state = 'entering';
     this.stateTimer = 0.24;
@@ -671,7 +719,8 @@ export class VehiclePhysics {
   }
 
   exit() {
-    if (this.state !== 'driving' && this.state !== 'entering') return null;
+    if ((this.state !== 'driving' && this.state !== 'entering') || this._enterExitCooldown > 0) return null;
+    this._enterExitCooldown = ENTER_EXIT_DEBOUNCE;
     this.state = 'exiting';
     this.stateTimer = 0.16;
     const exitingDriver = this.driver;
@@ -679,7 +728,6 @@ export class VehiclePhysics {
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.root.quaternion).normalize();
     const carPos = this.getPosition(new THREE.Vector3());
 
-    // Never clamp player back to Ocean Drive — stay at actual car world position across all 5 regions
     const minX = Math.min(this.bounds?.minX ?? -1200, carPos.x - 10, -1200);
     const maxX = Math.max(this.bounds?.maxX ?? 1200, carPos.x + 10, 1200);
     const minZ = Math.min(this.bounds?.minZ ?? -1200, carPos.z - 10, -1200);
@@ -982,6 +1030,10 @@ export class VehiclePhysics {
     if (!this.ready || !this.vehicle) return;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
+    if (this._enterExitCooldown > 0) {
+      this._enterExitCooldown = Math.max(0, this._enterExitCooldown - safeDt);
+    }
+
     if (this.state === 'entering') {
       this.stateTimer -= safeDt;
       if (this.stateTimer <= 0) {
@@ -1020,7 +1072,6 @@ export class VehiclePhysics {
       stepped = true;
     }
     if (!stepped && safeDt > 0) {
-      // Smooth steering & wheel spin between fixed steps without altering acceleration curve
       const fracDt = Math.min(this._controlAccum, safeDt);
       if (this._proceduralWheelPivots.length > 0) {
         const vel = this.chassisBody.velocity;

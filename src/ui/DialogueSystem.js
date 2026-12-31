@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 
 const SPEAKER_PROFILES = {
@@ -54,12 +55,12 @@ export class DialogueSystem {
       gap: '14px',
       padding: '13px 16px',
       borderRadius: '6px',
-      background: 'rgba(10, 12, 16, 0.76)',
+      background: 'rgba(10, 12, 16, 0.82)',
       border: '1px solid rgba(255, 255, 255, 0.08)',
       boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
-      zIndex: '60',
+      zIndex: '65',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       pointerEvents: 'auto',
       cursor: 'pointer',

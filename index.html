@@ -1,4 +1,4 @@
-<!-- index.html -->
+<!DOCTYPE html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -8,15 +8,16 @@
     <link rel="stylesheet" href="/src/styles.css" />
     <style id="minimalist-hud-theme">
       :root {
-        --hud-bg: rgba(10, 12, 16, 0.56);
-        --hud-bg-strong: rgba(10, 12, 16, 0.8);
-        --hud-border: 1px solid rgba(255, 255, 255, 0.08);
-        --hud-text: #eef0f4;
-        --hud-muted: rgba(238, 240, 244, 0.58);
-        --hud-gold: #d4b26a;
-        --hud-health: #68d391;
-        --hud-armor: #5ad1e8;
-        --hud-stamina: #f6ad55;
+        --hud-bg: rgba(9, 11, 15, 0.62);
+        --hud-bg-strong: rgba(9, 11, 15, 0.86);
+        --hud-hairline: rgba(255, 255, 255, 0.09);
+        --hud-border: 1px solid var(--hud-hairline);
+        --hud-text: #eceef2;
+        --hud-muted: rgba(236, 238, 242, 0.56);
+        --hud-gold: #c9a763;
+        --hud-health: #63c78a;
+        --hud-armor: #58b8cc;
+        --hud-stamina: #df9b4f;
         --hud-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
       }
 
@@ -31,7 +32,7 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #090b10;
+        background: #080a0e;
         color: var(--hud-text);
         font-family: var(--hud-font);
       }
@@ -48,7 +49,7 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(8, 10, 14, 0.88);
+        background: rgba(7, 9, 13, 0.9);
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);
         z-index: 90;
@@ -63,16 +64,16 @@
       .loading-card {
         width: min(440px, calc(100vw - 32px));
         padding: 28px 30px;
-        background: rgba(10, 12, 16, 0.76);
+        background: rgba(10, 12, 16, 0.82);
         border: var(--hud-border);
-        border-radius: 8px;
+        border-radius: 4px;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
       }
 
       .brand-kicker {
-        font-size: 10px;
-        letter-spacing: 0.2em;
+        font-size: 9.5px;
+        letter-spacing: 0.22em;
         text-transform: uppercase;
         color: var(--hud-gold);
         margin-bottom: 8px;
@@ -80,9 +81,9 @@
 
       .brand-title {
         margin: 0 0 10px;
-        font-size: 28px;
+        font-size: 27px;
         font-weight: 600;
-        letter-spacing: 0.16em;
+        letter-spacing: 0.18em;
         text-transform: uppercase;
         color: var(--hud-text);
       }
@@ -94,13 +95,13 @@
       .loading-status {
         margin: 0 0 14px;
         font-size: 12px;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.04em;
         color: var(--hud-muted);
       }
 
       .progress-track {
         width: 100%;
-        height: 3px;
+        height: 2px;
         background: rgba(255, 255, 255, 0.08);
         overflow: hidden;
         margin-bottom: 12px;
@@ -114,18 +115,18 @@
       }
 
       .loading-hint {
-        font-size: 10px;
+        font-size: 9.5px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: rgba(238, 240, 244, 0.42);
+        color: rgba(236, 238, 242, 0.42);
       }
 
       .action-btn {
         margin-top: 8px;
         padding: 8px 18px;
-        background: rgba(212, 178, 106, 0.14);
-        border: 1px solid rgba(212, 178, 106, 0.4);
-        border-radius: 4px;
+        background: rgba(201, 167, 99, 0.14);
+        border: 1px solid rgba(201, 167, 99, 0.4);
+        border-radius: 3px;
         color: var(--hud-text);
         font-size: 11px;
         letter-spacing: 0.14em;
@@ -141,86 +142,74 @@
         font-family: var(--hud-font);
       }
 
+      /* Top-Left: Single clean RAGE hairline strip + subtle partner line */
       .hud-topleft {
         position: fixed;
-        top: clamp(10px, 2vh, 18px);
-        left: clamp(8px, 1.8vw, 20px);
+        top: 16px;
+        left: 18px;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
-        gap: 5px;
-        max-width: calc(30vw - 12px);
+        gap: 4px;
+        max-width: calc(34vw - 24px);
       }
 
-      .location-pill {
+      .location-strip {
         display: inline-flex;
         align-items: center;
-        gap: clamp(5px, 0.8vw, 8px);
-        max-width: 100%;
-        padding: clamp(5px, 0.85vw, 7px) clamp(8px, 1.2vw, 12px);
+        gap: 8px;
+        padding: 6px 11px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8px, 1.02vw, 10.5px);
+        border-left: 2px solid var(--hud-gold);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 10px;
         font-weight: 500;
-        letter-spacing: clamp(0.05em, 0.1vw, 0.11em);
+        letter-spacing: 0.14em;
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
 
-      .location-pill .dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--hud-gold);
-        flex-shrink: 0;
-      }
-
-      #hud-mode {
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .char-badge {
+      .char-line {
         display: inline-flex;
         align-items: center;
-        gap: clamp(4px, 0.7vw, 7px);
-        max-width: 100%;
-        padding: clamp(4px, 0.7vw, 6px) clamp(7px, 1.1vw, 11px);
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(7.5px, 0.95vw, 10px);
-        font-weight: 600;
-        letter-spacing: clamp(0.04em, 0.08vw, 0.1em);
+        gap: 6px;
+        padding: 4px 10px;
+        background: rgba(9, 11, 15, 0.44);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 2px;
+        font-size: 9.5px;
+        font-weight: 500;
+        letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--hud-text);
+        color: rgba(236, 238, 242, 0.82);
         white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
 
       .char-dot {
-        width: 7px;
-        height: 7px;
+        width: 5px;
+        height: 5px;
         border-radius: 50%;
         background: var(--hud-gold);
         flex-shrink: 0;
       }
 
+      .hud-key {
+        color: var(--hud-gold);
+        font-weight: 600;
+        letter-spacing: 0.06em;
+      }
+
+      /* Top-Center Objective */
       .hud-topcenter {
         position: fixed;
-        top: clamp(10px, 2vh, 18px);
+        top: 16px;
         left: 50%;
         transform: translateX(-50%);
-        max-width: clamp(220px, 38vw, 480px);
+        max-width: min(440px, 34vw);
         display: flex;
         justify-content: center;
       }
@@ -228,16 +217,16 @@
       .mission-objective-bar {
         display: inline-flex;
         align-items: center;
-        gap: clamp(5px, 0.85vw, 9px);
+        gap: 8px;
         max-width: 100%;
-        padding: clamp(5px, 0.85vw, 7px) clamp(10px, 1.4vw, 15px);
+        padding: 6px 14px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8.5px, 0.98vw, 10.5px);
-        letter-spacing: clamp(0.04em, 0.08vw, 0.1em);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 10px;
+        letter-spacing: 0.11em;
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
@@ -256,51 +245,36 @@
         text-overflow: ellipsis;
       }
 
+      /* Top-Right: Crisp aligned stack within safe margins */
       .hud-topright {
         position: fixed;
-        top: clamp(10px, 2vh, 18px);
-        right: clamp(8px, 1.8vw, 20px);
+        top: 16px;
+        right: 18px;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
-        gap: clamp(4px, 0.6vh, 5px);
-        max-width: calc(29vw - 12px);
+        gap: 5px;
+        max-width: min(320px, calc(33vw - 18px));
         pointer-events: auto;
-      }
-
-      .key-cap {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 1px clamp(4px, 0.55vw, 5px);
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 4px;
-        font-size: clamp(7px, 0.85vw, 8.5px);
-        font-weight: 600;
-        letter-spacing: 0.08em;
-        color: var(--hud-gold);
-        flex-shrink: 0;
       }
 
       .status-row {
         display: inline-flex;
         align-items: center;
-        gap: clamp(6px, 0.85vw, 9px);
-        max-width: 100%;
-        padding: clamp(4px, 0.65vw, 5px) clamp(7px, 1.05vw, 10px);
+        gap: 10px;
+        padding: 5px 11px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
         white-space: nowrap;
       }
 
       .credits-pill {
-        font-size: clamp(8.5px, 1.02vw, 10.5px);
+        font-size: 11px;
         font-weight: 600;
-        letter-spacing: clamp(0.05em, 0.1vw, 0.11em);
+        letter-spacing: 0.1em;
         color: var(--hud-gold);
         font-variant-numeric: tabular-nums;
       }
@@ -308,7 +282,7 @@
       .vitals-stack {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 7px;
       }
 
       .vital-item {
@@ -318,17 +292,17 @@
       }
 
       .vital-label {
-        font-size: clamp(7px, 0.82vw, 8.5px);
+        font-size: 8px;
         font-weight: 600;
         letter-spacing: 0.08em;
         color: var(--hud-muted);
       }
 
       .vital-track {
-        width: clamp(26px, 3.2vw, 42px);
-        height: 4px;
-        background: rgba(255, 255, 255, 0.1);
-        border-radius: 999px;
+        width: 34px;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 1px;
         overflow: hidden;
       }
 
@@ -336,7 +310,6 @@
         width: 100%;
         height: 100%;
         background: linear-gradient(90deg, #49b675, #84e1a7);
-        border-radius: 999px;
         transition: width 0.2s ease, background 0.2s ease;
       }
 
@@ -344,7 +317,6 @@
         width: 50%;
         height: 100%;
         background: linear-gradient(90deg, #319795, #5ad1e8);
-        border-radius: 999px;
         transition: width 0.2s ease;
       }
 
@@ -352,26 +324,30 @@
         width: 100%;
         height: 100%;
         background: linear-gradient(90deg, #dd6b20, #f6ad55);
-        border-radius: 999px;
         transition: width 0.12s linear;
       }
 
-      .weapon-row {
+      .telemetry-row {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: clamp(3px, 0.55vw, 5px) clamp(7px, 1.05vw, 10px);
+        gap: 8px;
+        padding: 4px 10px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(7.5px, 0.95vw, 9.5px);
-        font-weight: 600;
-        letter-spacing: 0.1em;
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 9.5px;
+        font-weight: 500;
+        letter-spacing: 0.11em;
         text-transform: uppercase;
         color: var(--hud-text);
         white-space: nowrap;
+      }
+
+      .weapon-icon {
+        font-size: 10px;
+        opacity: 0.85;
       }
 
       .ammo-pill {
@@ -379,31 +355,13 @@
         font-variant-numeric: tabular-nums;
       }
 
-      .perf-row {
-        display: inline-flex;
-        align-items: center;
-        gap: clamp(4px, 0.75vw, 8px);
-        padding: clamp(3px, 0.6vw, 5px) clamp(7px, 1.05vw, 10px);
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        white-space: nowrap;
-      }
-
       .fps-pill {
-        font-size: clamp(7.5px, 1vw, 9.5px);
-        font-weight: 500;
-        letter-spacing: clamp(0.05em, 0.11vw, 0.12em);
-        text-transform: uppercase;
         color: var(--hud-muted);
         font-variant-numeric: tabular-nums;
       }
 
       .perf-sep {
         color: rgba(255, 255, 255, 0.18);
-        font-size: clamp(8px, 1vw, 10px);
       }
 
       .quality-pill-btn {
@@ -417,32 +375,34 @@
         outline: none;
         color: var(--hud-gold);
         font-family: var(--hud-font);
-        font-size: clamp(7.5px, 1vw, 9.5px);
+        font-size: 9.5px;
         font-weight: 600;
-        letter-spacing: clamp(0.05em, 0.11vw, 0.12em);
+        letter-spacing: 0.12em;
         text-transform: uppercase;
         cursor: pointer;
         padding: 1px 4px;
-        border-radius: 4px;
+        border-radius: 2px;
         transition: background 0.15s ease;
       }
 
-      .quality-pill-btn:hover {
-        background: rgba(212, 178, 106, 0.14);
+      .quality-pill-btn:hover,
+      .quality-pill-btn:focus-visible {
+        background: rgba(201, 167, 99, 0.18);
+        outline: 1px solid rgba(201, 167, 99, 0.45);
       }
 
       .wanted-row {
         display: inline-flex;
         align-items: center;
-        gap: clamp(2px, 0.45vw, 4px);
-        padding: clamp(3px, 0.6vw, 5px) clamp(7px, 1.05vw, 10px);
+        gap: 4px;
+        padding: 4px 10px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(9px, 1.25vw, 11.5px);
-        letter-spacing: clamp(0.08em, 0.15vw, 0.16em);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 11px;
+        letter-spacing: 0.14em;
         color: rgba(255, 255, 255, 0.16);
         white-space: nowrap;
       }
@@ -451,36 +411,19 @@
         color: var(--hud-gold);
       }
 
-      .prompt-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        padding: 5px 10px;
-        background: var(--hud-bg-strong);
-        border: 1px solid rgba(212, 178, 106, 0.35);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(8px, 1vw, 9.5px);
-        letter-spacing: 0.11em;
-        text-transform: uppercase;
-        color: var(--hud-text);
-        white-space: nowrap;
-        pointer-events: none;
-      }
-
+      /* Minimap & Speedometer */
       .minimap-wrap {
         position: fixed;
-        left: clamp(8px, 1.8vw, 20px);
-        bottom: 48px;
-        width: clamp(114px, 17vw, 152px);
-        height: clamp(114px, 17vw, 152px);
+        left: 18px;
+        bottom: 44px;
+        width: clamp(118px, 14vw, 152px);
+        height: clamp(118px, 14vw, 152px);
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
+        border-radius: 3px;
         overflow: hidden;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
       }
 
       #minimap-canvas {
@@ -491,10 +434,10 @@
 
       .minimap-compass {
         position: absolute;
-        top: 6px;
+        top: 5px;
         left: 50%;
         transform: translateX(-50%);
-        font-size: 9px;
+        font-size: 8.5px;
         font-weight: 600;
         letter-spacing: 0.14em;
         color: var(--hud-gold);
@@ -503,15 +446,15 @@
 
       .speedo-card {
         position: fixed;
-        right: clamp(8px, 1.8vw, 20px);
-        bottom: 48px;
-        min-width: clamp(132px, 19vw, 168px);
-        padding: 12px 15px;
+        right: 18px;
+        bottom: 44px;
+        min-width: 148px;
+        padding: 10px 14px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
         text-align: right;
       }
 
@@ -523,7 +466,7 @@
       }
 
       .speed-val {
-        font-size: clamp(24px, 3.4vw, 30px);
+        font-size: 28px;
         font-weight: 600;
         letter-spacing: 0.06em;
         line-height: 1;
@@ -531,87 +474,133 @@
       }
 
       .speed-unit {
-        font-size: 10px;
+        font-size: 9.5px;
         letter-spacing: 0.14em;
         color: var(--hud-muted);
       }
 
       .speedo-meta {
-        margin-top: 8px;
+        margin-top: 7px;
         display: flex;
         align-items: center;
         justify-content: flex-end;
-        gap: 8px;
-        font-size: 10px;
-        letter-spacing: 0.14em;
+        gap: 7px;
+        font-size: 9.5px;
+        letter-spacing: 0.12em;
         text-transform: uppercase;
         color: var(--hud-muted);
       }
 
       .gear-pill,
       .ind-pill {
-        padding: 2px 6px;
+        padding: 2px 5px;
         border: var(--hud-border);
-        border-radius: 4px;
+        border-radius: 2px;
         background: rgba(255, 255, 255, 0.04);
         color: var(--hud-text);
       }
 
       .ind-pill.on {
         color: var(--hud-gold);
-        border-color: rgba(212, 178, 106, 0.35);
+        border-color: rgba(201, 167, 99, 0.35);
       }
 
       .paint-label {
-        max-width: 120px;
+        max-width: 112px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
+      /* Z-index Hierarchy: Dialogue (65) above Mission Banner (55), below Modals (70-80) */
       #dialogue-hud-anchor {
         position: fixed;
         left: 50%;
-        bottom: 64px;
+        bottom: 84px;
         transform: translateX(-50%);
-        width: min(640px, calc(100vw - 340px));
+        width: min(620px, calc(100vw - 360px));
         pointer-events: none;
-        z-index: 60;
+        z-index: 65;
+      }
+
+      /* Bottom-Center Contextual Prompt + Responsive Control Bar */
+      .hud-bottomcenter {
+        position: fixed;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        max-width: calc(100vw - 24px);
+        z-index: 32;
+      }
+
+      .prompt-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        background: var(--hud-bg-strong);
+        border: 1px solid rgba(201, 167, 99, 0.38);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: 9.5px;
+        font-weight: 500;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+        color: var(--hud-text);
+        white-space: nowrap;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+
+      .key-cap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1px 5px;
+        background: rgba(201, 167, 99, 0.14);
+        border: 1px solid rgba(201, 167, 99, 0.35);
+        border-radius: 2px;
+        font-size: 8.5px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        color: var(--hud-gold);
+        flex-shrink: 0;
       }
 
       .controls-bar {
-        position: fixed;
-        left: 50%;
-        bottom: 14px;
-        transform: translateX(-50%);
         display: inline-flex;
         align-items: center;
-        gap: clamp(4px, 0.75vw, 8px);
-        max-width: calc(100vw - 20px);
-        padding: 6px clamp(8px, 1.3vw, 14px);
+        justify-content: center;
+        flex-wrap: nowrap;
+        gap: clamp(4px, 0.55vw, 7px);
+        max-width: calc(100vw - 24px);
+        padding: 5px 12px;
         background: var(--hud-bg);
         border: var(--hud-border);
-        border-radius: 6px;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        font-size: clamp(7px, 0.82vw, 9px);
-        letter-spacing: clamp(0.02em, 0.07vw, 0.09em);
+        border-radius: 3px;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        font-size: clamp(7.5px, 0.72vw, 9px);
+        letter-spacing: clamp(0.03em, 0.06vw, 0.08em);
         text-transform: uppercase;
         color: var(--hud-muted);
         white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
 
       .controls-bar kbd {
         font-family: inherit;
         color: var(--hud-gold);
         font-weight: 600;
-        margin-right: 3px;
+        margin-right: 2px;
       }
 
       .controls-sep {
-        color: rgba(255, 255, 255, 0.18);
+        color: rgba(255, 255, 255, 0.16);
       }
     </style>
   </head>
@@ -627,7 +616,7 @@
         <div class="progress-track">
           <div id="loading-bar" class="progress-bar"></div>
         </div>
-        <div class="loading-hint">Stage 10 · Properties [E] · Phone [P] · Missions [M] · Weather [Y] · Time [U]</div>
+        <div class="loading-hint">Properties [E] · Phone [P] · Missions [M] · Weather [Y] · Time [U]</div>
       </div>
     </div>
 
@@ -637,27 +626,25 @@
         <div class="brand-kicker error-kicker">ASSET / WEBGL DIAGNOSTIC</div>
         <h2 class="error-title">Unable to launch scene</h2>
         <p id="error-message" class="loading-status"></p>
-        <button id="retry-btn" class="action-btn" type="button" tabindex="-1">Retry</button>
+        <button id="retry-btn" class="action-btn" type="button" tabindex="0">Retry</button>
       </div>
     </div>
 
-    <!-- Ultra-Minimalist Next-Gen HUD -->
+    <!-- Mature Minimalist RAGE-Style HUD -->
     <div id="hud" class="hud hidden">
-      <!-- Top-Left Stack -->
+      <!-- Top-Left: Single hairline strip + subtle partner line -->
       <div class="hud-topleft">
-        <div class="location-pill">
-          <span class="dot"></span>
+        <div class="location-strip">
           <span id="hud-mode">OCEAN DRIVE · 18:10 · CLEAR</span>
         </div>
-        <div id="char-badge" class="char-badge">
+        <div id="char-badge" class="char-line">
           <span id="char-dot" class="char-dot"></span>
-          <span>HERO:</span>
           <span id="char-name">MARCUS</span>
-          <span class="key-cap">TAB</span>
+          <span class="hud-key">[TAB]</span>
           <span class="perf-sep">·</span>
           <span>COMPANION:</span>
           <span id="companion-name">LUCIA</span>
-          <span class="key-cap">C</span>
+          <span class="hud-key">[C]</span>
         </div>
       </div>
 
@@ -669,7 +656,7 @@
         </div>
       </div>
 
-      <!-- Top-Right Clean Stack -->
+      <!-- Top-Right Stack -->
       <div class="hud-topright">
         <div class="status-row" aria-label="Credits and Vitals">
           <span id="hud-credits" class="credits-pill">$ 2,500</span>
@@ -690,24 +677,21 @@
           </div>
         </div>
 
-        <div class="weapon-row" aria-label="Equipped Weapon">
+        <div class="telemetry-row" aria-label="Weapon and Performance">
+          <span class="weapon-icon" aria-hidden="true">⌖</span>
           <span id="hud-weapon">FISTS</span>
-          <span class="perf-sep">·</span>
           <span id="hud-ammo" class="ammo-pill">MELEE</span>
-          <span class="key-cap">1-5</span>
-        </div>
-
-        <div class="perf-row">
+          <span class="perf-sep">·</span>
           <span id="fps-counter" class="fps-pill">-- FPS</span>
           <span class="perf-sep">·</span>
-          <div
+          <button
             id="quality-select"
+            type="button"
             class="quality-pill-btn"
-            role="button"
-            tabindex="-1"
-            aria-label="Graphics Quality"
+            tabindex="0"
+            aria-label="Cycle Graphics Quality"
             data-value="high"
-          >HIGH</div>
+          >HIGH</button>
         </div>
 
         <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">
@@ -716,11 +700,6 @@
           <span class="star">★</span>
           <span class="star">★</span>
           <span class="star">★</span>
-        </div>
-
-        <div id="prompt-pill" class="prompt-pill hidden">
-          <span id="prompt-key" class="key-cap">F</span>
-          <span id="prompt-text">ENTER SUPERCAR</span>
         </div>
       </div>
 
@@ -743,34 +722,46 @@
 
       <div id="dialogue-hud-anchor"></div>
 
-      <div class="controls-bar">
-        <span><kbd>WASD</kbd> Move</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Shift</kbd> Sprint</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Space</kbd> Jump/Swim</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Click/V</kbd> Attack</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>1-5</kbd> Weapons</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>R</kbd> Reload</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>F</kbd> Enter/Exit</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>E</kbd> Interact</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>H/T/J</kbd> NPC</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>B</kbd> Emotes</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>P</kbd> Phone</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>M</kbd> Missions</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>Y</kbd> Weather</span>
-        <span class="controls-sep">·</span>
-        <span><kbd>U</kbd> Time</span>
+      <!-- Bottom-Center Prompt + Responsive Control Strip -->
+      <div class="hud-bottomcenter">
+        <div id="prompt-pill" class="prompt-pill hidden">
+          <span id="prompt-key" class="key-cap">F</span>
+          <span id="prompt-text">ENTER SUPERCAR</span>
+        </div>
+
+        <div class="controls-bar">
+          <span><kbd>WASD</kbd>Move</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>Shift</kbd>Sprint</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>Space</kbd>Jump</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>Click</kbd>Fire</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>1-5</kbd>Weps</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>R</kbd>Reload</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>F</kbd>Board</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>E</kbd>Use</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>B</kbd>Emote</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>P</kbd>Phone</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>M</kbd>Ops</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>Y</kbd>Sky</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>U</kbd>Time</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>Q</kbd>Cycle</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>L</kbd>Lights</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>G</kbd>Heat</span>
+        </div>
       </div>
     </div>
 
@@ -783,6 +774,14 @@
           { value: 'low', label: 'LOW' },
         ];
         var currentIndex = 0;
+
+        function cycleQuality() {
+          currentIndex = (currentIndex + 1) % levels.length;
+          qEl.dataset.value = levels[currentIndex].value;
+          qEl.textContent = levels[currentIndex].label;
+          qEl.blur();
+          qEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
 
         if (qEl) {
           Object.defineProperty(qEl, 'value', {
@@ -805,13 +804,7 @@
             e.preventDefault();
           });
 
-          qEl.addEventListener('click', function () {
-            currentIndex = (currentIndex + 1) % levels.length;
-            qEl.dataset.value = levels[currentIndex].value;
-            qEl.textContent = levels[currentIndex].label;
-            qEl.blur();
-            qEl.dispatchEvent(new Event('change', { bubbles: true }));
-          });
+          qEl.addEventListener('click', cycleQuality);
         }
       })();
     </script>

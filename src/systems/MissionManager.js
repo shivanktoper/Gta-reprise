@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { MISSIONS_50, STORY_ACTS } from '../data/Missions50.js';
 
@@ -12,7 +13,7 @@ function escapeHtml(str) {
 
 /**
  * 50-Mission "Neon Tide" Story Campaign Manager:
- * - 5 Acts x 10 Missions across all 5 regions (Ocean Drive, Downtown, Harbor, Mount Leonida/Redrock, Starlight Hills)
+ * - 5 Acts x 10 Missions across all 5 regions (Ocean Drive, Downtown, Harbor, Mount Leonida, Starlight Hills)
  * - Displays live waypoint distance (m) in the HUD objective bar
  * - Fails active mission immediately on player death (combat.health <= 0 or onPlayerWasted)
  * - Integrates CinematicCutsceneSystem (2.39:1 letterbox) & 3 Interconnected Endings
@@ -58,10 +59,10 @@ export class MissionManager {
     let cz = z;
     if (b) {
       const margin = 12;
-      const minX = Math.min(b.minX ?? -850, -850) + margin;
-      const maxX = Math.max(b.maxX ?? 350, 350) - margin;
-      const minZ = Math.min(b.minZ ?? -700, -700) + margin;
-      const maxZ = Math.max(b.maxZ ?? 600, 600) - margin;
+      const minX = Math.min(b.minX ?? -1180, -1180) + margin;
+      const maxX = Math.max(b.maxX ?? 1180, 1180) - margin;
+      const minZ = Math.min(b.minZ ?? -1180, -1180) + margin;
+      const maxZ = Math.max(b.maxZ ?? 1180, 1180) - margin;
       cx = Math.max(minX, Math.min(maxX, x));
       cz = Math.max(minZ, Math.min(maxZ, z));
     }
@@ -173,7 +174,7 @@ export class MissionManager {
       color: '#eef0f4',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       textAlign: 'center',
-      zIndex: '60',
+      zIndex: '55',
       display: 'none',
       pointerEvents: 'auto',
       backdropFilter: 'blur(14px)',
@@ -194,7 +195,7 @@ export class MissionManager {
       background: 'rgba(8, 10, 14, 0.76)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
-      zIndex: '65',
+      zIndex: '71',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
     });
 
@@ -246,13 +247,6 @@ export class MissionManager {
     document.body.appendChild(this.menu);
 
     card.querySelector('#close-mission-menu').addEventListener('click', () => this.setMenuOpen(false));
-    this._onEscKey = (e) => {
-      if (this.menuOpen && e.code === 'Escape') {
-        e.preventDefault();
-        this.setMenuOpen(false);
-      }
-    };
-    window.addEventListener('keydown', this._onEscKey);
     this._refreshUI();
   }
 
@@ -574,6 +568,7 @@ export class MissionManager {
           }
           finalize();
         },
+        onDismiss: () => finalize(),
       });
     } else {
       finalize();
@@ -793,7 +788,6 @@ export class MissionManager {
     const m = this.activeMission;
     if (!m || this._pendingTransition) return;
 
-    // Fail active mission immediately upon player death
     if (this.combat && this.combat.health <= 0) {
       this.onPlayerWasted();
       return;
@@ -813,7 +807,6 @@ export class MissionManager {
     const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
     const playerPos = driving ? this.vehicle.getPosition() : activeChar.pivot.position;
 
-    // Keep live waypoint distance (m) updated cleanly
     this._refreshUI();
 
     const step = m.objectives[m.stepIndex];
@@ -868,7 +861,6 @@ export class MissionManager {
   dispose() {
     clearTimeout(this._bannerTimeout);
     clearTimeout(this._autoAdvanceTimeout);
-    window.removeEventListener('keydown', this._onEscKey);
     this._clearDynamicEntities();
     this.scene.remove(this.targetGroup);
     this.scene.remove(this.beacon);

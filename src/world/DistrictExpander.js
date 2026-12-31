@@ -1,20 +1,60 @@
 
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
   loadPbrTextureSet,
   createFacadeWindowTextures,
   createNeonSignTexture,
+  createPlazaTileTextures,
 } from './ProceduralTextures.js';
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function createDowntownGrimeTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const rand = mulberry32(9917);
+  const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 118);
+  grad.addColorStop(0, 'rgba(16, 17, 22, 0.44)');
+  grad.addColorStop(0.55, 'rgba(24, 24, 26, 0.18)');
+  grad.addColorStop(1, 'rgba(24, 24, 26, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 45; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(92, 84, 72, 0.35)' : 'rgba(165, 165, 170, 0.25)';
+    ctx.fillRect(36 + rand() * 184, 36 + rand() * 184, 3 + rand() * 8, 2 + rand() * 5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 /**
  * Expands the Ocean Drive beachfront slice into the connected 2,400m x 2,400m Urban Core:
- * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage, Helipads, Causeway connectors)
- * - Vice Harbor & Yacht Marina (Promenade, 4 Piers with swim-out ladders, floating yachts)
- * - Biscayne Bay northern horizon with Beer-Lambert water
- * - East Ocean seabed physics slab (x > 70, z < 280)
- * - Single-instance architecture: does NOT instantiate RegionManager or InteriorBuilder
+ * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage w/ exact Cannon-es ramp alignment,
+ *   detailed travertine/granite podiums w/ recessed 3D window frames & weathered concrete, grime decals)
+ * - Vice Harbor & Yacht Marina (Promenade, 4 Piers w/ swim-out ladders, sculpted yachts & center-console sport boats)
+ * - Sealed Biscayne Bay horizon (no 2m apron gap) & sealed East Ocean seabed physics slabs (no 12m x:[58..70] gap)
+ * - Non-overlapping side-streets cleanly abutting CityBuilder at x = -108 and splitting around -145 avenue
+ * - Single-instance OceanSwimmingSystem update (no duplicate oceanSystem.update() call)
  */
 export class DistrictExpander {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null } = {}) {
@@ -38,10 +78,17 @@ export class DistrictExpander {
     this.obstacles = [];
     this.boxObstacles = [];
     this.yachts = [];
+    this._yachtSlots = [];
     this.fountainRing = null;
     this.fountainWater = null;
     this._physicsBodies = [];
     this._disposables = [];
+    this._disposed = false;
+    this._wetFallbackUniforms = {
+      uWetness: { value: 0.12 },
+      uRainIntensity: { value: 0.0 },
+      uTime: { value: 0.0 },
+    };
 
     this.dockZones = [
       { minX: 12, maxX: 56, minZ: -264, maxZ: -132, y: 0.28 },
@@ -64,6 +111,7 @@ export class DistrictExpander {
     this._buildDowntownVicePlaza();
     this._buildViceHarborMarina();
     this._buildNorthernBayHorizon();
+    this._buildDowntownGrimeDecals();
 
     const boundSampler = this.sampleGroundHeight.bind(this);
     if (this.oceanSystem?.setGroundSampler) {
@@ -74,6 +122,8 @@ export class DistrictExpander {
       window.__districtExpander = this;
       window.__weatherTime?.setGroundSampler?.(boundSampler);
     }
+
+    this._hydrateMarinaFromManifest();
   }
 
   setRegionManager(regionManager) {
@@ -101,16 +151,18 @@ export class DistrictExpander {
       this._addPhysicsBody(urbanSlab);
     }
 
-    // Ensure East Ocean seabed physics slab covering X [70..1200], Z [-1200..280] (top surface at y = -3.5)
-    const hasEastOcean = this.physicsWorld.bodies.some(
-      (b) => b.mass === 0 && Math.abs(b.position.x - 635) < 10 && Math.abs(b.position.z + 460) < 10
-    );
-    if (!hasEastOcean) {
-      const eastOceanSlab = new CANNON.Body({ mass: 0 });
-      eastOceanSlab.addShape(new CANNON.Box(new CANNON.Vec3(565, 1.0, 740)));
-      eastOceanSlab.position.set(635, -4.5, -460);
-      this._addPhysicsBody(eastOceanSlab);
-    }
+    // Close 12m seabed Cannon-es gap (x:[58..70], z:[-1200..-280]):
+    // North Harbor/Bay seabed covers X [56..1200], Z [-1200..-280] (top y = -3.5)
+    const eastOceanNorth = new CANNON.Body({ mass: 0 });
+    eastOceanNorth.addShape(new CANNON.Box(new CANNON.Vec3(572, 1.0, 460)));
+    eastOceanNorth.position.set(628, -4.5, -740);
+    this._addPhysicsBody(eastOceanNorth);
+
+    // East Atlantic seabed covers X [70..1200], Z [-280..280] (top y = -3.5)
+    const eastOceanSouth = new CANNON.Body({ mass: 0 });
+    eastOceanSouth.addShape(new CANNON.Box(new CANNON.Vec3(565, 1.0, 280)));
+    eastOceanSouth.position.set(635, -4.5, 0);
+    this._addPhysicsBody(eastOceanSouth);
   }
 
   _registerBoxCollider(centerX, centerZ, halfW, halfD) {
@@ -223,14 +275,9 @@ export class DistrictExpander {
   }
 
   _applyRainwaterSheetShader(mat) {
-    const sharedWeather =
-      (typeof window !== 'undefined' && window.__weatherSharedUniforms) || {
-        uWetness: { value: 0.12 },
-        uRainIntensity: { value: 0.0 },
-        uTime: { value: 0.0 },
-      };
+    const sharedWeather = this._wetFallbackUniforms;
 
-    mat.customProgramCacheKey = () => 'vcRainwaterSheetDowntown_v3';
+    mat.customProgramCacheKey = () => 'vcRainwaterSheetDowntown_v4';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWetness = sharedWeather.uWetness;
       shader.uniforms.uRainIntensity = sharedWeather.uRainIntensity;
@@ -295,8 +342,11 @@ export class DistrictExpander {
   _buildTextures() {
     this.asphaltTex = loadPbrTextureSet('asphalt', this.maxAnisotropy, 60, 90);
     this._smoothPuddleMaps(this.asphaltTex);
+    this.concreteTex = loadPbrTextureSet('concrete', this.maxAnisotropy, 10, 10);
     this.plazaTex = loadPbrTextureSet('marble', this.maxAnisotropy, 18, 18);
+    this.terrazzoTex = createPlazaTileTextures(this.maxAnisotropy);
     this.boardwalkTex = loadPbrTextureSet('wood_planks', this.maxAnisotropy, 18, 90);
+    this.grimeTex = createDowntownGrimeTexture();
     this.towerWinTex = createFacadeWindowTextures({
       cols: 10,
       rows: 18,
@@ -353,12 +403,19 @@ export class DistrictExpander {
       })
     );
 
+    // Split Downtown side-streets around x = -145 avenue and abut CityBuilder cleanly at x = -108 (zero z-fighting)
     for (const sz of WORLD.sideStreetsZ) {
-      const seg = new THREE.Mesh(new THREE.PlaneGeometry(140, 11.5), sideRoadMat);
-      seg.rotation.x = -Math.PI / 2;
-      seg.position.set(-178, 0.005, sz);
-      seg.receiveShadow = true;
-      this.group.add(seg);
+      const eastSeg = new THREE.Mesh(new THREE.PlaneGeometry(28, 11.5), sideRoadMat);
+      eastSeg.rotation.x = -Math.PI / 2;
+      eastSeg.position.set(-122, 0.005, sz);
+      eastSeg.receiveShadow = true;
+      this.group.add(eastSeg);
+
+      const westSeg = new THREE.Mesh(new THREE.PlaneGeometry(68, 11.5), sideRoadMat);
+      westSeg.rotation.x = -Math.PI / 2;
+      westSeg.position.set(-188, 0.005, sz);
+      westSeg.receiveShadow = true;
+      this.group.add(westSeg);
     }
 
     const addAvenue = (x, z, w, l, rotY = 0) => {
@@ -371,7 +428,6 @@ export class DistrictExpander {
       this.group.add(mesh);
     };
 
-    // Downtown avenues strictly spanning Z [-270..270] so RegionManager spines connect seamlessly at ±270 without z-fighting
     addAvenue(-145, 0, 18, 540, 0);
     addAvenue(-230, 0, 16, 500, 0);
     addAvenue(-95, -140, 16, 286, Math.PI / 2);
@@ -386,13 +442,13 @@ export class DistrictExpander {
 
   _buildDowntownUrbanGrounds() {
     const urbanConcreteMat = new THREE.MeshStandardMaterial({
-      color: '#4e5361',
-      map: this.plazaTex.map,
-      roughnessMap: this.plazaTex.roughnessMap,
-      normalMap: this.plazaTex.normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.82,
-      metalness: 0.05,
+      color: '#5a606e',
+      map: this.concreteTex.map,
+      roughnessMap: this.concreteTex.roughnessMap,
+      normalMap: this.concreteTex.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.86,
+      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: 3,
       polygonOffsetUnits: 3,
@@ -409,7 +465,6 @@ export class DistrictExpander {
       polygonOffsetUnits: 4,
     });
 
-    // Strictly bounded to X [-300..-38], Z [-280..280]
     const downtownGround = new THREE.Mesh(new THREE.PlaneGeometry(262, 560), outerLotMat);
     downtownGround.rotation.x = -Math.PI / 2;
     downtownGround.position.set(-169, -0.008, 0);
@@ -444,7 +499,6 @@ export class DistrictExpander {
     const postGeo = new THREE.CylinderGeometry(0.06, 0.1, 5.4, 8);
     const globeGeo = new THREE.SphereGeometry(0.24, 10, 8);
 
-    // Plaza lamps shifted clear of Bank (-182, -30) and Ammu-Nation (-182, +30) doors
     const lampCoords = [
       { x: -135, z: -72 },
       { x: -135, z: -24 },
@@ -494,12 +548,12 @@ export class DistrictExpander {
 
   _buildDowntownVicePlaza() {
     const plazaMat = new THREE.MeshStandardMaterial({
-      map: this.plazaTex.map,
-      roughnessMap: this.plazaTex.roughnessMap,
-      normalMap: this.plazaTex.normalMap,
-      normalScale: new THREE.Vector2(0.6, 0.6),
-      roughness: 0.85,
-      metalness: 0.06,
+      map: this.terrazzoTex.map,
+      roughnessMap: this.terrazzoTex.roughnessMap,
+      normalMap: this.terrazzoTex.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.78,
+      metalness: 0.08,
     });
     const plaza = new THREE.Mesh(new THREE.BoxGeometry(46, 0.16, 48), plazaMat);
     plaza.position.set(-182, 0.08, 0);
@@ -508,8 +562,18 @@ export class DistrictExpander {
 
     const fountain = new THREE.Group();
     fountain.position.set(-182, 0.0, 0);
-    const stoneMat = new THREE.MeshStandardMaterial({ color: '#e6ddd4', roughness: 0.65 });
-    const darkStoneMat = new THREE.MeshStandardMaterial({ color: '#c4b8ac', roughness: 0.72 });
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: '#e6ddd4',
+      map: this.plazaTex.map,
+      normalMap: this.plazaTex.normalMap,
+      roughness: 0.65,
+    });
+    const darkStoneMat = new THREE.MeshStandardMaterial({
+      color: '#b8ada0',
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
+      roughness: 0.76,
+    });
 
     const baseStep1 = new THREE.Mesh(new THREE.CylinderGeometry(8.1, 8.4, 0.32, 28), darkStoneMat);
     baseStep1.position.y = 0.12;
@@ -627,7 +691,19 @@ export class DistrictExpander {
       normalMap: this.plazaTex.normalMap,
       roughness: 0.72,
     });
-    const concreteFrameMat = new THREE.MeshStandardMaterial({ color: '#333848', roughness: 0.7 });
+    const graniteBaseMat = new THREE.MeshStandardMaterial({
+      color: '#6b6a72',
+      map: this.concreteTex.map,
+      roughnessMap: this.concreteTex.roughnessMap,
+      normalMap: this.concreteTex.normalMap,
+      roughness: 0.82,
+    });
+    const concreteFrameMat = new THREE.MeshStandardMaterial({
+      color: '#363b4b',
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
+      roughness: 0.74,
+    });
     const mullionMat = new THREE.MeshStandardMaterial({ color: '#1c222d', roughness: 0.32, metalness: 0.82 });
 
     const neonBandMats = {
@@ -654,46 +730,83 @@ export class DistrictExpander {
       const grp = new THREE.Group();
       grp.position.set(tw.x, 0, tw.z);
 
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 1.8, 0.95, tw.w + 1.8), travertineMat);
-      plinth.position.y = 0.475;
+      // Multi-tiered granite + travertine architectural podium with recessed storefront window bays
+      const baseStep = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 2.4, 0.52, tw.w + 2.4), graniteBaseMat);
+      baseStep.position.y = 0.26;
+      baseStep.receiveShadow = true;
+      grp.add(baseStep);
+
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 1.4, 0.65, tw.w + 1.4), travertineMat);
+      plinth.position.y = 0.84;
       plinth.castShadow = true;
       plinth.receiveShadow = true;
       grp.add(plinth);
 
       const lobbyGlass = new THREE.Mesh(
-        new THREE.BoxGeometry(tw.d - 1.5, 8.25, tw.w - 1.5),
+        new THREE.BoxGeometry(tw.d - 1.9, 8.2, tw.w - 1.9),
         lobbyGlassMat
       );
-      lobbyGlass.position.y = 0.95 + 4.125;
+      lobbyGlass.position.y = 1.15 + 4.1;
       lobbyGlass.castShadow = true;
       lobbyGlass.receiveShadow = true;
       grp.add(lobbyGlass);
 
+      // Recessed storefront transom & canopy around podium perimeter
+      const transomBelt = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 0.4, 0.34, tw.w + 0.4), mullionMat);
+      transomBelt.position.y = 4.65;
+      grp.add(transomBelt);
+
+      const entranceCanopy = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.35, 9.2), concreteFrameMat);
+      entranceCanopy.position.set(tw.d * 0.5 + 1.2, 4.45, 0);
+      entranceCanopy.castShadow = true;
+      grp.add(entranceCanopy);
+
+      const canopyNeon = new THREE.Mesh(
+        new THREE.BoxGeometry(3.7, 0.14, 9.35),
+        neonBandMats[tw.neon] || neonBandMats['#3cf2ff']
+      );
+      canopyNeon.position.set(tw.d * 0.5 + 1.2, 4.68, 0);
+      grp.add(canopyNeon);
+
       for (const cx of [-1, 1]) {
         for (const cz of [-1, 1]) {
-          const col = new THREE.Mesh(new THREE.BoxGeometry(1.5, 9.2, 1.5), travertineMat);
-          col.position.set(cx * (tw.d * 0.5 - 0.5), 4.6, cz * (tw.w * 0.5 - 0.5));
+          const col = new THREE.Mesh(new THREE.BoxGeometry(1.75, 9.4, 1.75), travertineMat);
+          col.position.set(cx * (tw.d * 0.5 - 0.55), 4.7, cz * (tw.w * 0.5 - 0.55));
           col.castShadow = true;
           grp.add(col);
+
+          const colBase = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.15, 2.0), graniteBaseMat);
+          colBase.position.set(cx * (tw.d * 0.5 - 0.55), 0.58, cz * (tw.w * 0.5 - 0.55));
+          grp.add(colBase);
         }
       }
+
+      // Recessed 3D storefront pilasters, sills & mullions
       for (const mx of [-tw.d * 0.25, 0, tw.d * 0.25]) {
         for (const sideZ of [-1, 1]) {
-          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.24, 8.4, 0.34), mullionMat);
-          mul.position.set(mx, 5.1, sideZ * (tw.w * 0.5 - 0.62));
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.42, 8.6, 0.64), travertineMat);
+          pier.position.set(mx, 5.2, sideZ * (tw.w * 0.5 - 0.58));
+          grp.add(pier);
+
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.18, 8.4, 0.34), mullionMat);
+          mul.position.set(mx, 5.1, sideZ * (tw.w * 0.5 - 0.72));
           grp.add(mul);
         }
       }
       for (const mz of [-tw.w * 0.25, 0, tw.w * 0.25]) {
         for (const sideX of [-1, 1]) {
-          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.34, 8.4, 0.24), mullionMat);
-          mul.position.set(sideX * (tw.d * 0.5 - 0.62), 5.1, mz);
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.64, 8.6, 0.42), travertineMat);
+          pier.position.set(sideX * (tw.d * 0.5 - 0.58), 5.2, mz);
+          grp.add(pier);
+
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.34, 8.4, 0.18), mullionMat);
+          mul.position.set(sideX * (tw.d * 0.5 - 0.72), 5.1, mz);
           grp.add(mul);
         }
       }
 
-      const podiumCornice = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 0.8, 0.9, tw.w + 0.8), concreteFrameMat);
-      podiumCornice.position.y = 9.65;
+      const podiumCornice = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 1.0, 0.95, tw.w + 1.0), concreteFrameMat);
+      podiumCornice.position.y = 9.75;
       podiumCornice.castShadow = true;
       grp.add(podiumCornice);
 
@@ -703,6 +816,15 @@ export class DistrictExpander {
       shaft.receiveShadow = true;
       grp.add(shaft);
       this.cameraOccluders.push(lobbyGlass, shaft);
+
+      // Vertical corner fins along tower shaft
+      for (const fx of [-1, 1]) {
+        for (const fz of [-1, 1]) {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.65, tw.h - 10, 0.65), concreteFrameMat);
+          fin.position.set(fx * (tw.d * 0.43), 10 + (tw.h - 10) * 0.5, fz * (tw.w * 0.43));
+          grp.add(fin);
+        }
+      }
 
       const crown = new THREE.Mesh(new THREE.BoxGeometry(tw.d * 0.65, 5, tw.w * 0.65), concreteFrameMat);
       crown.position.y = tw.h + 2.5;
@@ -716,10 +838,10 @@ export class DistrictExpander {
       grp.add(neonBand);
 
       this.group.add(grp);
-      this._registerBoxCollider(tw.x, tw.z, tw.d * 0.5 + 0.4, tw.w * 0.5 + 0.4);
+      this._registerBoxCollider(tw.x, tw.z, tw.d * 0.5 + 0.5, tw.w * 0.5 + 0.5);
 
       const tBody = new CANNON.Body({ mass: 0 });
-      tBody.addShape(new CANNON.Box(new CANNON.Vec3(tw.d * 0.5 + 0.4, tw.h * 0.5, tw.w * 0.5 + 0.4)));
+      tBody.addShape(new CANNON.Box(new CANNON.Vec3(tw.d * 0.5 + 0.5, tw.h * 0.5, tw.w * 0.5 + 0.5)));
       tBody.position.set(tw.x, tw.h * 0.5, tw.z);
       this._addPhysicsBody(tBody);
     }
@@ -727,10 +849,6 @@ export class DistrictExpander {
     this._buildHollowParkingGarage();
   }
 
-  /**
-   * 4-level Downtown Parking Garage with right-side up sloped driveable ramps (0->1->2->3 Roof)
-   * and Cannon-es parapet guard wall colliders on all elevated decks.
-   */
   _buildHollowParkingGarage() {
     const gx = -112;
     const gz = -104;
@@ -740,8 +858,8 @@ export class DistrictExpander {
 
     const slabMat = new THREE.MeshStandardMaterial({
       color: '#8f96a2',
-      map: this.plazaTex.map,
-      normalMap: this.plazaTex.normalMap,
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
       roughness: 0.86,
     });
     const deckAsphaltMat = new THREE.MeshStandardMaterial({
@@ -767,7 +885,6 @@ export class DistrictExpander {
     groundBody.position.set(gx, 0.22, gz);
     this._addPhysicsBody(groundBody);
 
-    // Upper levels 1, 2, 3 + solid parapet physics colliders
     for (let lvl = 1; lvl < 4; lvl++) {
       const y = lvl * 3.8;
 
@@ -825,7 +942,6 @@ export class DistrictExpander {
       addParapet(12.8, 0, 0.4, 24);
     }
 
-    // 3 Right-Side-Up Sloped Concrete Drive Ramps connecting Level 0 -> 1 -> 2 -> 3
     this._garageRamps = [
       { lx: 6.55, halfW: 2.1, zStart: 7.5, zEnd: -7.5, yStart: 0.44, yEnd: 4.24 },
       { lx: 10.85, halfW: 2.1, zStart: -7.5, zEnd: 7.5, yStart: 4.24, yEnd: 8.04 },
@@ -837,7 +953,6 @@ export class DistrictExpander {
       const dy = r.yEnd - r.yStart;
       const run = Math.abs(dz);
       const hyp = Math.hypot(run, dy);
-      // Right-handed X rotation: +alpha raises -Z end (dz < 0); -alpha raises +Z end (dz > 0)
       const alpha = Math.atan2(dy, run);
       const pitch = dz < 0 ? alpha : -alpha;
 
@@ -848,14 +963,12 @@ export class DistrictExpander {
       rampGroup.position.set(r.lx, midY, midZ);
       rampGroup.rotation.x = pitch;
 
-      // Solid slab with top face strictly at local y = 0 (right-side up)
       const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(r.halfW * 2, 0.36, hyp), slabMat);
       rampMesh.position.set(0, -0.18, 0);
       rampMesh.castShadow = true;
       rampMesh.receiveShadow = true;
       rampGroup.add(rampMesh);
 
-      // Asphalt surface box (double-thick 0.025m box so never culled or upside down)
       const rampPad = new THREE.Mesh(new THREE.BoxGeometry(r.halfW * 1.86, 0.025, hyp), deckAsphaltMat);
       rampPad.position.set(0, 0.005, 0);
       rampPad.receiveShadow = true;
@@ -865,7 +978,6 @@ export class DistrictExpander {
       arrowStrip.position.set(0, 0.01, 0);
       rampGroup.add(arrowStrip);
 
-      // Side curb guards along the ramp edges
       for (const sideX of [-r.halfW + 0.1, r.halfW - 0.1]) {
         const curb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.32, hyp), slabMat);
         curb.position.set(sideX, 0.16, 0);
@@ -874,13 +986,13 @@ export class DistrictExpander {
 
       garage.add(rampGroup);
 
-      // Exact aligned Cannon-es ramp box (local (0, -0.18, 0) rotated around X by pitch)
+      // Exact aligned Cannon-es ramp box: rotating (0, -0.18, 0) around X by pitch gives z' = -0.18 * sin(pitch)
       const rampBody = new CANNON.Body({ mass: 0 });
       rampBody.addShape(new CANNON.Box(new CANNON.Vec3(r.halfW, 0.18, hyp * 0.5)));
       rampBody.position.set(
         gx + r.lx,
         midY - 0.18 * Math.cos(pitch),
-        gz + midZ + 0.18 * Math.sin(pitch)
+        gz + midZ - 0.18 * Math.sin(pitch)
       );
       rampBody.quaternion.setFromEuler(pitch, 0, 0);
       this._addPhysicsBody(rampBody);
@@ -986,7 +1098,38 @@ export class DistrictExpander {
     keelGeo.translate(0, -1.5, 0);
     keelGeo.computeVertexNormals();
 
-    return { hullGeo, keelGeo };
+    // Sculpted streamlined cabin profile (no boxy rectangles)
+    const cabinShape = new THREE.Shape();
+    cabinShape.moveTo(-6.6, 0.0);
+    cabinShape.lineTo(5.8, 0.0);
+    cabinShape.quadraticCurveTo(8.0, 0.25, 6.2, 1.95);
+    cabinShape.lineTo(3.4, 2.15);
+    cabinShape.lineTo(-5.8, 2.15);
+    cabinShape.quadraticCurveTo(-7.2, 1.15, -6.6, 0.0);
+    cabinShape.closePath();
+
+    const cabinGeo = new THREE.ExtrudeGeometry(cabinShape, {
+      depth: 4.5,
+      bevelEnabled: true,
+      bevelThickness: 0.22,
+      bevelSize: 0.16,
+      bevelSegments: 2,
+      curveSegments: 8,
+    });
+    cabinGeo.translate(0, 1.95, -2.25);
+    cabinGeo.computeVertexNormals();
+
+    // Sculpted radar arch
+    const archCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-2.6, 4.1, -1.9),
+      new THREE.Vector3(-3.2, 5.45, -1.4),
+      new THREE.Vector3(-3.4, 5.85, 0.0),
+      new THREE.Vector3(-3.2, 5.45, 1.4),
+      new THREE.Vector3(-2.6, 4.1, 1.9),
+    ]);
+    const archGeo = new THREE.TubeGeometry(archCurve, 16, 0.19, 8, false);
+
+    return { hullGeo, keelGeo, cabinGeo, archGeo };
   }
 
   _buildViceHarborMarina() {
@@ -1015,7 +1158,12 @@ export class DistrictExpander {
     const pilingMat = new THREE.MeshStandardMaterial({ color: '#543c2c', roughness: 0.92 });
     const railPostMat = new THREE.MeshStandardMaterial({ color: '#2b323d', roughness: 0.35, metalness: 0.82 });
     const railCableMat = new THREE.MeshStandardMaterial({ color: '#d7dde6', roughness: 0.3, metalness: 0.85 });
-    const timberRailMat = new THREE.MeshStandardMaterial({ color: '#8f623d', roughness: 0.7 });
+    const timberRailMat = new THREE.MeshStandardMaterial({
+      map: this.boardwalkTex.map,
+      normalMap: this.boardwalkTex.normalMap,
+      color: '#9c6e46',
+      roughness: 0.72,
+    });
 
     const pilingMatrices = [];
     const stanchionMatrices = [];
@@ -1043,7 +1191,6 @@ export class DistrictExpander {
         }
       }
 
-      // Leave a 4m boarding ladder opening on south side (side = +2.86, x in [103..107]) for ocean swim-out
       for (const side of [-2.86, 2.86]) {
         const segRanges = side > 0
           ? [[56.25, 103.0], [107.0, 141.75]]
@@ -1083,7 +1230,6 @@ export class DistrictExpander {
         }
       }
 
-      // Swim-out wooden step ladder at x = 105 on south pier edge
       for (let step = 0; step < 3; step++) {
         const rung = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.08, 0.26), timberRailMat);
         rung.position.set(105, -0.35 + step * 0.34, pz + 3.05);
@@ -1159,9 +1305,24 @@ export class DistrictExpander {
 
     const club = new THREE.Group();
     club.position.set(24, 0.0, -176);
-    const plinthStoneMat = new THREE.MeshStandardMaterial({ color: '#ddd4c8', roughness: 0.78 });
-    const plinthTrimMat = new THREE.MeshStandardMaterial({ color: '#bdb2a4', roughness: 0.82 });
-    const timberSoffitMat = new THREE.MeshStandardMaterial({ color: '#7d5434', roughness: 0.76 });
+    const plinthStoneMat = new THREE.MeshStandardMaterial({
+      color: '#ddd4c8',
+      map: this.plazaTex.map,
+      normalMap: this.plazaTex.normalMap,
+      roughness: 0.78,
+    });
+    const plinthTrimMat = new THREE.MeshStandardMaterial({
+      color: '#bdb2a4',
+      map: this.concreteTex.map,
+      normalMap: this.concreteTex.normalMap,
+      roughness: 0.82,
+    });
+    const timberSoffitMat = new THREE.MeshStandardMaterial({
+      map: this.boardwalkTex.map,
+      normalMap: this.boardwalkTex.normalMap,
+      color: '#7d5434',
+      roughness: 0.76,
+    });
     const clubGlassMat = new THREE.MeshPhysicalMaterial({
       map: this.lobbyWinTex.map,
       emissiveMap: this.lobbyWinTex.emissiveMap,
@@ -1258,12 +1419,12 @@ export class DistrictExpander {
     cBody.position.set(24, 4.8, -176);
     this._addPhysicsBody(cBody);
 
-    const { hullGeo, keelGeo } = this._createWaterlineYachtGeometry();
+    const { hullGeo, keelGeo, cabinGeo, archGeo } = this._createWaterlineYachtGeometry();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color: '#f5f4f8',
-      roughness: 0.18,
+      roughness: 0.16,
       metalness: 0.08,
-      clearcoat: 0.9,
+      clearcoat: 0.92,
       clearcoatRoughness: 0.08,
     });
     const keelMat = new THREE.MeshStandardMaterial({ color: '#10263f', roughness: 0.42, metalness: 0.25 });
@@ -1274,14 +1435,20 @@ export class DistrictExpander {
       metalness: 0.25,
       clearcoat: 1.0,
     });
-    const teakMat = new THREE.MeshStandardMaterial({ color: '#9c6e44', roughness: 0.78 });
-    const chromeMat = new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.22, metalness: 0.88 });
+    const teakMat = new THREE.MeshStandardMaterial({
+      map: this.boardwalkTex.map,
+      normalMap: this.boardwalkTex.normalMap,
+      color: '#a8784c',
+      roughness: 0.74,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.2, metalness: 0.9 });
+    const cushionMat = new THREE.MeshStandardMaterial({ color: '#f0ebe2', roughness: 0.65 });
 
     const yachtSpecs = [
-      { x: 96, z: -181, yaw: 0, phase: 0.0 },
-      { x: 108, z: -209, yaw: Math.PI, phase: 1.4 },
-      { x: 92, z: -236, yaw: 0, phase: 2.7 },
-      { x: 112, z: -262, yaw: Math.PI, phase: 4.1 },
+      { x: 96, z: -181, yaw: 0, phase: 0.0, scale: 1.0 },
+      { x: 108, z: -209, yaw: Math.PI, phase: 1.4, scale: 1.0 },
+      { x: 92, z: -236, yaw: 0, phase: 2.7, scale: 1.0 },
+      { x: 112, z: -262, yaw: Math.PI, phase: 4.1, scale: 1.0 },
     ];
 
     for (const ys of yachtSpecs) {
@@ -1289,55 +1456,73 @@ export class DistrictExpander {
       yacht.position.set(ys.x, -0.18, ys.z);
       yacht.rotation.y = ys.yaw;
 
+      const proceduralVisual = new THREE.Group();
+
       const keel = new THREE.Mesh(keelGeo, keelMat);
       keel.receiveShadow = true;
-      yacht.add(keel);
+      proceduralVisual.add(keel);
 
       const hull = new THREE.Mesh(hullGeo, hullMat);
       hull.castShadow = true;
       hull.receiveShadow = true;
-      yacht.add(hull);
+      proceduralVisual.add(hull);
 
-      const bootTop = new THREE.Mesh(new THREE.BoxGeometry(23.6, 0.24, 6.26), bootTopMat);
+      const bootTop = new THREE.Mesh(new THREE.BoxGeometry(23.2, 0.22, 6.22), bootTopMat);
       bootTop.position.set(-1.6, 0.22, 0);
-      yacht.add(bootTop);
+      proceduralVisual.add(bootTop);
 
-      const swimPlatform = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.24, 5.4), teakMat);
+      const swimPlatform = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.24, 5.4), teakMat);
       swimPlatform.position.set(-12.9, 0.35, 0);
-      yacht.add(swimPlatform);
+      proceduralVisual.add(swimPlatform);
 
-      const aftDeck = new THREE.Mesh(new THREE.BoxGeometry(20.0, 0.14, 5.4), teakMat);
+      const aftDeck = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.14, 5.4), teakMat);
       aftDeck.position.set(-1.6, 2.02, 0);
-      yacht.add(aftDeck);
+      proceduralVisual.add(aftDeck);
 
-      const superstructure = new THREE.Mesh(new THREE.BoxGeometry(13.2, 2.15, 4.7), hullMat);
-      superstructure.position.set(0.4, 3.05, 0);
-      superstructure.castShadow = true;
-      yacht.add(superstructure);
+      // Sculpted streamlined yacht superstructure + recessed wrap-around bridge glass + radar arch
+      const cabin = new THREE.Mesh(cabinGeo, hullMat);
+      cabin.castShadow = true;
+      proceduralVisual.add(cabin);
 
-      const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(11.8, 1.08, 4.86), cabinGlassMat);
-      bridgeGlass.position.set(0.9, 3.18, 0);
-      yacht.add(bridgeGlass);
+      const wrapGlass = new THREE.Mesh(new THREE.CylinderGeometry(2.38, 2.52, 0.95, 16, 1, false, -1.25, 2.5), cabinGlassMat);
+      wrapGlass.rotation.z = Math.PI / 2;
+      wrapGlass.position.set(4.8, 3.05, 0);
+      wrapGlass.scale.set(0.75, 1.0, 1.0);
+      proceduralVisual.add(wrapGlass);
 
-      const flybridge = new THREE.Mesh(new THREE.BoxGeometry(8.2, 1.05, 3.7), hullMat);
-      flybridge.position.set(-0.6, 4.6, 0);
-      flybridge.castShadow = true;
-      yacht.add(flybridge);
+      const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.85, 4.66), cabinGlassMat);
+      sideGlass.position.set(-0.2, 3.05, 0);
+      proceduralVisual.add(sideGlass);
 
-      const mastPost = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 1.35, 8), hullMat);
-      mastPost.position.set(-1.4, 5.65, 0);
-      yacht.add(mastPost);
+      const flyDeck = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.35, 3.6), hullMat);
+      flyDeck.position.set(-0.8, 4.18, 0);
+      flyDeck.castShadow = true;
+      proceduralVisual.add(flyDeck);
 
-      const radarDome = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.48, 0.32, 12), hullMat);
-      radarDome.position.set(-1.4, 6.4, 0);
-      yacht.add(radarDome);
+      const sunpad = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.28, 2.8), cushionMat);
+      sunpad.position.set(7.2, 2.15, 0);
+      proceduralVisual.add(sunpad);
 
-      const bowRail = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.05, 0.05), chromeMat);
-      bowRail.position.set(8.6, 2.55, 0);
-      yacht.add(bowRail);
+      const arch = new THREE.Mesh(archGeo, hullMat);
+      arch.castShadow = true;
+      proceduralVisual.add(arch);
 
+      const radarDome = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.34, 14), hullMat);
+      radarDome.position.set(-3.4, 6.08, 0);
+      proceduralVisual.add(radarDome);
+
+      for (const railSide of [-1, 1]) {
+        const bowRail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 8.2, 6), chromeMat);
+        bowRail.rotation.z = Math.PI / 2;
+        bowRail.rotation.y = railSide * 0.24;
+        bowRail.position.set(9.2, 2.52, railSide * 1.65);
+        proceduralVisual.add(bowRail);
+      }
+
+      yacht.add(proceduralVisual);
       this.group.add(yacht);
       this.yachts.push({ mesh: yacht, baseY: -0.18, phase: ys.phase });
+      this._yachtSlots.push({ group: yacht, proceduralVisual, targetLength: 26.0 });
 
       const yBody = new CANNON.Body({ mass: 0 });
       yBody.addShape(new CANNON.Box(new CANNON.Vec3(13.5, 2.2, 3.2)));
@@ -1353,10 +1538,11 @@ export class DistrictExpander {
       ? this.oceanSystem.createWaterMaterial({ isRiver: false })
       : new THREE.MeshPhysicalMaterial({ color: '#0c5e8a', roughness: 0.14, metalness: 0.12, transparent: true, opacity: 0.94 });
 
-    const bayGeo = new THREE.PlaneGeometry(1140, 920, 48, 48);
+    // Sealed west edge at x = 54 (centerX = 627, width = 1146 -> 54..1200) so zero 2m gap with northApron (ending at x = 58)
+    const bayGeo = new THREE.PlaneGeometry(1146, 920, 48, 48);
     bayGeo.rotateX(-Math.PI / 2);
     const northBay = new THREE.Mesh(bayGeo, bayMat);
-    northBay.position.set(630, -0.24, -740);
+    northBay.position.set(627, -0.24, -740);
     northBay.name = 'BiscayneNorthernBay';
     this.group.add(northBay);
 
@@ -1399,10 +1585,110 @@ export class DistrictExpander {
     }
   }
 
-  sampleGroundHeight(x, z, currentY = 0) {
-    for (const d of this.dockZones) {
-      if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ) {
-        return d.y;
+  _buildDowntownGrimeDecals() {
+    const rand = mulberry32(4409);
+    const decalGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    decalGeo.rotateX(-Math.PI / 2);
+    const decalMat = new THREE.MeshBasicMaterial({
+      map: this.grimeTex,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+
+    const coords = [
+      { x: -112, z: -90 },
+      { x: -135, z: -56 },
+      { x: -155, z: 56 },
+      { x: -140, z: -12 },
+      { x: -150, z: 18 },
+      { x: -222, z: -40 },
+      { x: -222, z: 42 },
+      { x: -182, z: -58 },
+      { x: -182, z: 58 },
+      { x: 26, z: -140 },
+    ];
+    for (let i = 0; i < 24; i++) {
+      coords.push({
+        x: -240 + rand() * 145,
+        z: -130 + rand() * 260,
+      });
+    }
+
+    const inst = new THREE.InstancedMesh(decalGeo, decalMat, coords.length);
+    const dummy = new THREE.Object3D();
+    coords.forEach((c, idx) => {
+      dummy.position.set(c.x, 0.022, c.z);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.set(0.8 + rand() * 0.9, 1, 0.8 + rand() * 0.9);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    this.group.add(inst);
+  }
+
+  async _hydrateMarinaFromManifest() {
+    if (typeof fetch !== 'function' || !this._yachtSlots.length) return;
+    try {
+      const res = await fetch('/models/asset-manifest.json');
+      if (!res.ok) return;
+      const manifest = await res.json();
+      const assets = manifest?.assets || manifest;
+      if (!assets || typeof assets !== 'object') return;
+
+      const entries = Array.isArray(assets)
+        ? assets
+        : Object.entries(assets).map(([key, val]) => (typeof val === 'string' ? { key, url: val } : { key, ...val }));
+
+      const yachtEntry = entries.find((e) => {
+        const label = `${e.key || ''} ${e.category || ''} ${e.name || ''} ${e.url || ''}`.toLowerCase();
+        return /yacht|boat|vessel|cruiser/.test(label) && (e.url || e.path || e.file);
+      });
+      if (!yachtEntry || this._disposed) return;
+
+      const url = yachtEntry.url || yachtEntry.path || yachtEntry.file;
+      const loader = new GLTFLoader();
+      const gltf = await loader.loadAsync(url);
+      if (this._disposed || !gltf?.scene) return;
+
+      const box = new THREE.Box3().setFromObject(gltf.scene);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      const maxHoriz = Math.max(size.x, size.z, 0.01);
+
+      for (const slot of this._yachtSlots) {
+        const clone = gltf.scene.clone(true);
+        const scale = slot.targetLength / maxHoriz;
+        clone.scale.setScalar(scale);
+        if (size.z > size.x) {
+          clone.rotation.y = Math.PI / 2;
+        }
+        clone.position.set(-center.x * scale, -box.min.y * scale - 0.55, -center.z * scale);
+        clone.traverse((c) => {
+          if (c.isMesh) {
+            c.castShadow = true;
+            c.receiveShadow = true;
+          }
+        });
+        slot.proceduralVisual.visible = false;
+        slot.group.add(clone);
+      }
+    } catch {
+      // Optional runtime manifest absent or empty; sculpted PBR yachts remain active
+    }
+  }
+
+  sampleGroundHeight(x, z, currentY = 0.5) {
+    // Marina promenade & piers (only when above or near deck level; submerged swimmers see harbor seabed)
+    if (currentY >= 0.14) {
+      for (const d of this.dockZones) {
+        if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ) {
+          return d.y;
+        }
       }
     }
 
@@ -1447,6 +1733,16 @@ export class DistrictExpander {
       return bestY;
     }
 
+    // MacArthur Causeway Bridge & Causeway Island checked ahead of Bay seabed
+    if (z >= -318.3 && z <= -301.7 && x >= -145 && x <= 372 && currentY >= 0.22) {
+      if (x < -35) return ((x + 145) / 110) * 10.5;
+      if (x <= 265) return 10.5;
+      return THREE.MathUtils.lerp(10.5, 0.28, (x - 265) / 107);
+    }
+    if (Math.hypot(x - 408, z + 310) <= 42) {
+      return 0.28;
+    }
+
     // Downtown Plaza + Bank + Ammu-Nation floor slabs
     if (
       (x >= -205 && x <= -159 && z >= -24 && z <= 24) ||
@@ -1472,20 +1768,25 @@ export class DistrictExpander {
       return WORLD.curbHeight;
     }
 
-    if (z >= -125 && z <= 125 && x >= -40 && x <= 140) {
+    // Harbor & Biscayne Bay true seabed depth (x > 54, z < -125)
+    if (z < -125 && x > 54) {
+      return Math.max(-4.0, -0.24 - Math.max(0, x - 54) * 0.16);
+    }
+
+    // Ocean Drive & South Beach Atlantic slope -> true deep ocean seabed (all the way to x = 1200)
+    if (z >= -125 && z <= 280 && x >= -40) {
       if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
       if (x > WORLD.boardwalkOuterX) {
         const shorelineX = WORLD.waterlineX - 3.0;
         const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
         const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
-        return Math.max(-3.6, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.14);
+        return Math.max(-4.2, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.18);
       }
       if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
       return 0.0;
     }
 
-    // South boardwalk extension
-    if (z > 125 && z <= 320 && x >= WORLD.boardwalkOuterX - 6.5 && x <= WORLD.boardwalkOuterX) {
+    if (z > 280 && z <= 320 && x >= WORLD.boardwalkOuterX - 6.5 && x <= WORLD.boardwalkOuterX) {
       return 0.34;
     }
 
@@ -1531,6 +1832,15 @@ export class DistrictExpander {
   }
 
   update(dt, elapsed) {
+    const wtUniforms = typeof window !== 'undefined' ? window.__weatherSharedUniforms : null;
+    if (wtUniforms) {
+      this._wetFallbackUniforms.uWetness.value = wtUniforms.uWetness.value;
+      this._wetFallbackUniforms.uRainIntensity.value = wtUniforms.uRainIntensity.value;
+      this._wetFallbackUniforms.uTime.value = wtUniforms.uTime.value;
+    } else {
+      this._wetFallbackUniforms.uTime.value = elapsed;
+    }
+
     for (const y of this.yachts) {
       y.mesh.position.y = y.baseY + Math.sin(elapsed * 1.15 + y.phase) * 0.11;
       y.mesh.rotation.z = Math.sin(elapsed * 0.9 + y.phase) * 0.014;
@@ -1539,10 +1849,10 @@ export class DistrictExpander {
     if (this.fountainRing) {
       this.fountainRing.rotation.z = elapsed * 0.8;
     }
-    this.oceanSystem?.update(dt, elapsed);
   }
 
   dispose() {
+    this._disposed = true;
     for (const body of this._physicsBodies) {
       this.physicsWorld?.removeBody?.(body);
     }
@@ -1559,5 +1869,8 @@ export class DistrictExpander {
       }
     });
     this.scene.remove(this.group);
+    if (typeof window !== 'undefined' && window.__districtExpander === this) {
+      window.__districtExpander = null;
+    }
   }
 }

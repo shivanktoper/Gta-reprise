@@ -1,6 +1,14 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
-import { cloneCharacterRig, CharacterAnimator, isMannequinRig } from './AutoRigLoader.js';
+import {
+  cloneCharacterRig,
+  CharacterAnimator,
+  isMannequinRig,
+  preloadRocketboxCast,
+  getRocketboxRoleRig,
+  registerRocketboxRoleRig,
+} from './AutoRigLoader.js';
 import { sampleGroundHeight } from './PlayerController.js';
 import { NpcInteractionSystem } from '../systems/NpcInteractionSystem.js';
 
@@ -39,6 +47,7 @@ const STORY_NPCS = [
     z: -10.5,
     yaw: 0.7,
     preferFemale: true,
+    roleKey: 'companion_female',
     palette: {
       skin: '#d49572',
       jacket: '#d63e75',
@@ -58,6 +67,7 @@ const STORY_NPCS = [
     z: -24,
     yaw: 1.5,
     preferFemale: false,
+    roleKey: 'companion_male',
     palette: {
       skin: '#b87652',
       jacket: '#1c2434',
@@ -77,6 +87,7 @@ const STORY_NPCS = [
     z: 74,
     yaw: -0.9,
     preferFemale: true,
+    roleKey: 'formal_female',
     palette: {
       skin: '#e0ad89',
       jacket: '#2a9d8f',
@@ -96,6 +107,7 @@ const STORY_NPCS = [
     z: -110,
     yaw: 0.4,
     preferFemale: false,
+    roleKey: 'companion_male',
     palette: {
       skin: '#8b5237',
       jacket: '#c96f38',
@@ -115,6 +127,7 @@ const STORY_NPCS = [
     z: 36.0,
     yaw: -1.57,
     preferFemale: false,
+    roleKey: 'construction',
     palette: {
       skin: '#d89d76',
       jacket: '#f7f5f0',
@@ -134,6 +147,7 @@ const STORY_NPCS = [
     z: -6.5,
     yaw: 1.57,
     preferFemale: true,
+    roleKey: 'formal_female',
     palette: {
       skin: '#e3b090',
       jacket: '#ff3b84',
@@ -153,6 +167,7 @@ const STORY_NPCS = [
     z: 6.5,
     yaw: 1.57,
     preferFemale: false,
+    roleKey: 'companion_male',
     palette: {
       skin: '#c48660',
       jacket: '#141720',
@@ -168,8 +183,10 @@ const STORY_NPCS = [
 
 /**
  * Populates all 5 regions with diverse Microsoft Rocketbox human .glb pedestrians
- * (frustumCulled = true for 60fps performance, zero blocky NPCs, zero white mannequins),
- * plus persistent Story NPCs and Red-Carpet Celebrity Movie Stars.
+ * (`police_officer_male.glb`, `police_officer_female.glb`, `construction_worker_male.glb`,
+ * `formal_female_guest.glb`, `streetwear_companion_male.glb`, `streetwear_companion_female.glb`)
+ * with cached materials, clean sidewalk grounding, persistent Story NPCs (HP = 250 on respawn),
+ * and Red-Carpet Celebrity Movie Stars.
  */
 export class CrowdManager {
   constructor(
@@ -279,8 +296,64 @@ export class CrowdManager {
     }
   }
 
+  _pickRoleForPedestrian(index, crowdTemplates) {
+    const roleCycle = [
+      'companion_female',
+      'companion_male',
+      'formal_female',
+      'construction',
+      'police_male',
+      'police_female',
+    ];
+    const roleKey = roleCycle[index % roleCycle.length];
+    const roleRig = getRocketboxRoleRig(roleKey);
+    if (roleRig) return { template: roleRig, roleKey };
+    return {
+      template: crowdTemplates[index % crowdTemplates.length],
+      roleKey: `crowd_${index % crowdTemplates.length}`,
+    };
+  }
+
+  _upgradePedestrianWithCast(npc, newRig, roleKey) {
+    if (!npc || !newRig || !newRig.hasSkeleton) return;
+    const oldPos = npc.pivot.position.clone();
+    const oldYaw = npc.yaw;
+    const oldScale = npc.pivot.scale.y || 1;
+    const tintHex = NPC_TINTS[npc.id % NPC_TINTS.length];
+
+    const clone = cloneCharacterRig(newRig, {
+      colorTint: /police|construction/i.test(roleKey) ? null : new THREE.Color(tintHex),
+      tintFilter: (matName) => !/joint|skin|eye|hair/i.test(matName),
+      roleKey,
+      paletteSlot: npc.id,
+      attachAccessories: !/police|construction|formal/i.test(roleKey),
+    });
+
+    clone.pivot.position.copy(oldPos);
+    clone.pivot.rotation.y = oldYaw;
+    clone.pivot.scale.setScalar(oldScale);
+    clone.pivot.name = `NPC_${npc.id}_${newRig.name}`;
+
+    this.group.remove(npc.pivot);
+    npc.animator?.dispose();
+    npc.clone?.dispose();
+    this.group.add(clone.pivot);
+
+    const animator = new CharacterAnimator(clone.pivot, clone.clips);
+    animator.play(npc.speed > 0.45 ? 'walk' : 'idle', { fadeDuration: 0, timeScale: npc.baseSpeed / 1.65 });
+    animator.randomizePhase();
+
+    npc.clone = clone;
+    npc.pivot = clone.pivot;
+    npc.animator = animator;
+    npc.roleKey = roleKey;
+  }
+
   populate(baseRigs) {
     const validRigs = (baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
+    for (const r of validRigs) {
+      registerRocketboxRoleRig(r);
+    }
     this.baseRigs = validRigs;
 
     if (validRigs.length === 0) {
@@ -290,22 +363,24 @@ export class CrowdManager {
 
     const nonProtagonist = validRigs.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
     const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : validRigs;
-    const femaleTemplates = validRigs.filter((r) => /female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
-    const maleTemplates = crowdTemplates.filter((r) => !/female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`));
+    const femaleTemplates = validRigs.filter((r) => /female|woman|girl|lucia|michelle|formal_female/i.test(`${r.name} ${r.url}`));
+    const maleTemplates = crowdTemplates.filter((r) => !/female|woman|girl|lucia|michelle|formal_female/i.test(`${r.name} ${r.url}`));
 
     const rand = mulberry32(9001);
 
     for (let s = 0; s < STORY_NPCS.length; s++) {
       const spec = STORY_NPCS[s];
+      const roleRig = spec.roleKey ? getRocketboxRoleRig(spec.roleKey) : null;
       const tplList = spec.preferFemale
         ? (femaleTemplates.length > 0 ? femaleTemplates : crowdTemplates)
         : (maleTemplates.length > 0 ? maleTemplates : crowdTemplates);
-      const template = tplList[s % tplList.length];
+      const template = roleRig || tplList[s % tplList.length];
 
       const clone = cloneCharacterRig(template, {
         allowProtagonistClone: spec.id === 'lucia' || spec.id.startsWith('celeb_'),
         customPalette: spec.palette,
         attachAccessories: false,
+        roleKey: `story_${spec.id}`,
       });
 
       const clamped = this._clampToBounds(spec.x, spec.z);
@@ -340,6 +415,7 @@ export class CrowdManager {
         baseSpeed: 0,
         speed: 0,
         hp: 250,
+        maxHp: 250,
         dead: false,
         waiting: false,
         avoidOffset: new THREE.Vector3(),
@@ -351,12 +427,16 @@ export class CrowdManager {
     }
 
     for (let i = 0; i < this.targetCount; i++) {
-      const template = crowdTemplates[i % crowdTemplates.length];
+      const { template, roleKey } = this._pickRoleForPedestrian(i, crowdTemplates);
       const tintHex = NPC_TINTS[i % NPC_TINTS.length];
+      const isUniformed = /police|construction/i.test(roleKey);
 
       const clone = cloneCharacterRig(template, {
-        colorTint: new THREE.Color(tintHex),
+        colorTint: isUniformed ? null : new THREE.Color(tintHex),
         tintFilter: (matName) => !/joint|skin|eye|hair/i.test(matName),
+        roleKey,
+        paletteSlot: i,
+        attachAccessories: !isUniformed && !/formal/i.test(roleKey),
       });
 
       const heightScale = 0.94 + (i % 5) * 0.03;
@@ -388,6 +468,7 @@ export class CrowdManager {
       this.npcs.push({
         id: i,
         isStoryNpc: false,
+        roleKey,
         clone,
         pivot: clone.pivot,
         animator,
@@ -397,6 +478,7 @@ export class CrowdManager {
         baseSpeed,
         speed: baseSpeed,
         hp: 100,
+        maxHp: 100,
         dead: false,
         waiting: false,
         avoidOffset: new THREE.Vector3(),
@@ -404,6 +486,30 @@ export class CrowdManager {
         pausedTimer: 0,
       });
     }
+
+    // Asynchronously load the full 6-character Rocketbox cast if not already in baseRigs
+    preloadRocketboxCast().then((castMap) => {
+      if (!castMap || this.npcs.length === 0) return;
+      for (const r of castMap.values()) {
+        if (!this.baseRigs.includes(r)) this.baseRigs.push(r);
+      }
+      const roleCycle = [
+        'companion_female',
+        'companion_male',
+        'formal_female',
+        'construction',
+        'police_male',
+        'police_female',
+      ];
+      for (const npc of this.npcs) {
+        if (npc.isStoryNpc) continue;
+        const desiredRole = roleCycle[npc.id % roleCycle.length];
+        const rig = castMap.get(desiredRole);
+        if (rig && npc.roleKey !== desiredRole) {
+          this._upgradePedestrianWithCast(npc, rig, desiredRole);
+        }
+      }
+    }).catch(() => {});
   }
 
   _gridKey(cx, cz) {
@@ -453,7 +559,8 @@ export class CrowdManager {
         npc.pausedTimer -= safeDt;
         if (npc.pausedTimer <= 0) {
           npc.dead = false;
-          npc.hp = 100;
+          // Preserve Story NPC 250 HP on respawn
+          npc.hp = npc.isStoryNpc ? (npc.maxHp || 250) : 100;
           npc.pivot.rotation.x = 0;
           npc.pivot.position.y = sampleGroundHeight(pos.x, pos.z);
         }
@@ -478,6 +585,7 @@ export class CrowdManager {
             npc.pivot.rotation.y = npc.yaw;
           }
         }
+        pos.y = sampleGroundHeight(pos.x, pos.z);
         const poseAnim = npc.isCelebrity && npc.animator.actions.agree && Math.sin(this._elapsed * 0.8 + npc.id) > 0.25
           ? 'agree'
           : 'idle';

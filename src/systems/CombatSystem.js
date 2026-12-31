@@ -1,9 +1,12 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
+import { sampleGroundHeight } from '../characters/PlayerController.js';
 import {
   cloneCharacterRig,
   CharacterAnimator,
   getCachedCrowdDonorRig,
+  getRocketboxRoleRig,
   isMannequinRig,
 } from '../characters/AutoRigLoader.js';
 
@@ -126,6 +129,9 @@ const WEAPON_NAME_TO_SLOT = {
 };
 
 const MAX_TRACERS = 24;
+const MAX_SHELLS = 24;
+const MAX_PARTICLES = 64;
+const MAX_DECALS = 48;
 const HOSPITAL_SPAWN = { x: -115, z: 38 };
 
 export class CombatSystem {
@@ -184,11 +190,16 @@ export class CombatSystem {
     this._audioCtx = null;
     this._raycaster = new THREE.Raycaster();
     this._tmpA = new THREE.Vector3();
+    this._tmpDir = new THREE.Vector3();
 
     this._tracerPool = [];
     this._activeTracers = [];
-    this._shells = [];
-    this._particles = [];
+    this._shellPool = [];
+    this._activeShells = [];
+    this._particlePool = [];
+    this._activeParticles = [];
+    this._decalPool = [];
+    this._decalCursor = 0;
     this._hostiles = [];
 
     this._shellGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.026, 6);
@@ -201,10 +212,19 @@ export class CombatSystem {
     this._dustMat = new THREE.MeshBasicMaterial({ color: '#c8c3b8', transparent: true, opacity: 0.52, depthWrite: false });
     this._splashGeo = new THREE.SphereGeometry(0.045, 6, 5);
     this._splashMat = new THREE.MeshBasicMaterial({ color: '#d6f4ff', transparent: true, opacity: 0.78, depthWrite: false });
+    this._fireballGeo = new THREE.SphereGeometry(0.45, 10, 8);
+    this._fireballMat = new THREE.MeshBasicMaterial({ color: '#ff7a22', transparent: true, opacity: 0.88, depthWrite: false });
+    this._decalGeo = new THREE.CircleGeometry(0.065, 8);
+    this._decalMatConcrete = new THREE.MeshBasicMaterial({ color: '#141518', transparent: true, opacity: 0.82, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    this._decalMatMetal = new THREE.MeshBasicMaterial({ color: '#262b33', transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
 
     this._muzzleLight = new THREE.PointLight('#ffaa44', 0, 14, 1.8);
     this.scene.add(this._muzzleLight);
     this._muzzleFlashTimer = 0;
+
+    this._explosionLight = new THREE.PointLight('#ff7722', 0, 55, 1.5);
+    this.scene.add(this._explosionLight);
+    this._explosionLightTimer = 0;
 
     this._attachedRigRoot = null;
     this._attachedHandBone = null;
@@ -221,7 +241,7 @@ export class CombatSystem {
     this._missionsRef = opts.missions || null;
     this._districtsRef = opts.districts || null;
 
-    this._initTracerPool();
+    this._initObjectPools();
     this._buildWeaponModels();
     this._buildHUD();
     this._bindEvents();
@@ -244,7 +264,7 @@ export class CombatSystem {
     if (obstacles !== undefined) this.obstacles = obstacles;
   }
 
-  _initTracerPool() {
+  _initObjectPools() {
     for (let i = 0; i < MAX_TRACERS; i++) {
       const positions = new Float32Array(6);
       const geo = new THREE.BufferGeometry();
@@ -255,6 +275,42 @@ export class CombatSystem {
       line.frustumCulled = false;
       this.scene.add(line);
       this._tracerPool.push({ line, geo, mat, age: 0, life: 0.085, inUse: false });
+    }
+
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      const mesh = new THREE.Mesh(this._shellGeo, this._shellMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._shellPool.push({ mesh, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, age: 0, life: 1.6, inUse: false });
+    }
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const mat = this._dustMat.clone();
+      const mesh = new THREE.Mesh(this._chipGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._particlePool.push({
+        mesh,
+        mat,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        gravity: 13.5,
+        age: 0,
+        life: 0.45,
+        baseScale: 1,
+        growScale: 0,
+        fadeAlpha: 1,
+        isDust: false,
+        inUse: false,
+      });
+    }
+
+    for (let i = 0; i < MAX_DECALS; i++) {
+      const mesh = new THREE.Mesh(this._decalGeo, this._decalMatConcrete);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._decalPool.push(mesh);
     }
   }
 
@@ -376,8 +432,6 @@ export class CombatSystem {
 
     this._crosshair = document.createElement('div');
     this._crosshair.id = 'combat-crosshair';
-
-// src/systems/CombatSystem.js (continued from line above)
     Object.assign(this._crosshair.style, {
       position: 'fixed',
       left: '50%',
@@ -506,6 +560,12 @@ export class CombatSystem {
       else if (e.button === 2) this._mouseRightDown = false;
     };
 
+    this._onBlur = () => {
+      this._mouseLeftDown = false;
+      this._mouseRightDown = false;
+      this._justPressedLeft = false;
+    };
+
     this._onContextMenu = (e) => {
       if (!e.target?.closest?.('input, textarea')) {
         e.preventDefault();
@@ -531,6 +591,7 @@ export class CombatSystem {
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('mousedown', this._onMouseDown);
     window.addEventListener('mouseup', this._onMouseUp);
+    window.addEventListener('blur', this._onBlur);
     window.addEventListener('contextmenu', this._onContextMenu);
     window.addEventListener('ammu-nation-purchase', this._onAmmuPurchase);
     window.addEventListener('restaurant-eat', this._onRestaurantEat);
@@ -673,9 +734,29 @@ export class CombatSystem {
     if (this._wastedOverlay) {
       this._wastedOverlay.style.display = 'flex';
     }
+    const ch = this._playerRef?.getActive?.();
+    if (ch) {
+      ch.dead = true;
+      ch.speed = 0;
+      ch.isMoving = false;
+      if (ch.vel) ch.vel.set(0, 0, 0);
+    }
+    if (typeof window !== 'undefined') {
+      window.__viceStats = {
+        ...(window.__viceStats || {}),
+        hp: 0,
+        health: 0,
+        armor: this.armor,
+        stamina: this.stamina,
+        dead: true,
+      };
+      window.dispatchEvent(new CustomEvent('vice:player-wasted'));
+    }
+    this._emitSurvival();
     this.onCreditsChange?.(-100);
     this._wantedRef?.setWantedLevel?.(0);
     this._missionsRef?.onPlayerWasted?.();
+    this._missionsRef?.failActiveMission?.('WASTED');
     for (const h of this._hostiles) {
       h.animator?.dispose?.();
       h.clone?.dispose?.();
@@ -695,10 +776,26 @@ export class CombatSystem {
     this.stamina = 100;
 
     const ch = this._playerRef?.getActive?.();
-    if (ch && !ch.inVehicle) {
-      const gy = this._districtsRef?.sampleGroundHeight?.(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z) ?? 0;
-      ch.pivot.position.set(HOSPITAL_SPAWN.x, gy, HOSPITAL_SPAWN.z);
+    if (ch) {
+      ch.dead = false;
+      ch.vy = 0;
+      ch.grounded = true;
+      if (ch.pivot && !ch.inVehicle) {
+        const sampled = this._districtsRef?.sampleGroundHeight?.(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z);
+        const groundY = Number.isFinite(sampled) ? sampled : sampleGroundHeight(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z);
+        ch.pivot.position.set(HOSPITAL_SPAWN.x, groundY + 0.15, HOSPITAL_SPAWN.z);
+      }
       ch.vel?.set?.(0, 0, 0);
+    }
+    if (typeof window !== 'undefined') {
+      window.__viceStats = {
+        ...(window.__viceStats || {}),
+        hp: 100,
+        health: 100,
+        armor: this.armor,
+        stamina: 100,
+        dead: false,
+      };
     }
     this._emitSurvival();
     this._refreshHUD();
@@ -775,6 +872,30 @@ export class CombatSystem {
     thump.stop(now + 0.11);
   }
 
+  _playExplosionSound() {
+    const ctx = this._getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dur = 0.75;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.exponentialRampToValueAtTime(75, now + dur);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.55, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(lp).connect(gain).connect(ctx.destination);
+    src.start(now);
+  }
+
   _playHitImpactSound() {
     const ctx = this._getAudioContext();
     if (!ctx) return;
@@ -810,114 +931,197 @@ export class CombatSystem {
   }
 
   _spawnShellCasing(origin, rightVec) {
-    const shell = new THREE.Mesh(this._shellGeo, this._shellMat);
-    shell.position.copy(origin);
-    shell.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
-    this.scene.add(shell);
-    this._shells.push({
-      mesh: shell,
-      vx: rightVec.x * (1.8 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5,
-      vy: 1.9 + Math.random() * 1.1,
-      vz: rightVec.z * (1.8 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5,
-      rx: (Math.random() - 0.5) * 24,
-      ry: (Math.random() - 0.5) * 24,
-      age: 0,
-      life: 1.6,
-    });
+    const slot = this._shellPool.find((s) => !s.inUse) || this._shellPool[0];
+    if (!slot) return;
+    if (!slot.inUse) {
+      slot.inUse = true;
+      this._activeShells.push(slot);
+    }
+    slot.mesh.position.copy(origin);
+    slot.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    slot.mesh.visible = true;
+    slot.vx = rightVec.x * (1.8 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5;
+    slot.vy = 1.9 + Math.random() * 1.1;
+    slot.vz = rightVec.z * (1.8 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5;
+    slot.rx = (Math.random() - 0.5) * 24;
+    slot.ry = (Math.random() - 0.5) * 24;
+    slot.age = 0;
+    slot.life = 1.6;
+  }
+
+  _acquireParticle() {
+    const slot = this._particlePool.find((p) => !p.inUse) || this._particlePool[0];
+    if (!slot) return null;
+    if (!slot.inUse) {
+      slot.inUse = true;
+      this._activeParticles.push(slot);
+    }
+    return slot;
+  }
+
+  _spawnImpactDecal(hitPos, hitNormal, surfaceType) {
+    if (surfaceType !== 'concrete' && surfaceType !== 'metal') return;
+    const decal = this._decalPool[this._decalCursor];
+    this._decalCursor = (this._decalCursor + 1) % this._decalPool.length;
+    if (!decal) return;
+    const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    decal.material = surfaceType === 'metal' ? this._decalMatMetal : this._decalMatConcrete;
+    decal.position.copy(hitPos).addScaledVector(n, 0.018);
+    decal.lookAt(decal.position.clone().add(n));
+    decal.scale.setScalar(0.75 + Math.random() * 0.55);
+    decal.visible = true;
   }
 
   emitSurfaceImpact(hitPos, hitNormal, surfaceType = 'concrete') {
     const normal = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    this._spawnImpactDecal(hitPos, normal, surfaceType);
 
     if (surfaceType === 'water') {
-      for (let i = 0; i < 10; i++) {
-        const m = new THREE.Mesh(this._splashGeo, this._splashMat.clone());
-        m.position.copy(hitPos);
+      for (let i = 0; i < 8; i++) {
+        const p = this._acquireParticle();
+        if (!p) break;
         const a = Math.random() * Math.PI * 2;
         const spd = 0.8 + Math.random() * 2.0;
-        this.scene.add(m);
-        this._particles.push({
-          mesh: m,
-          vx: Math.cos(a) * spd,
-          vy: 2.0 + Math.random() * 2.6,
-          vz: Math.sin(a) * spd,
-          gravity: 11.0,
-          age: 0,
-          life: 0.45,
-          isDust: true,
-          disposeMat: true,
-        });
+        p.mesh.geometry = this._splashGeo;
+        p.mat.color.set('#d6f4ff');
+        p.mat.opacity = 0.78;
+        p.mesh.position.copy(hitPos);
+        p.baseScale = 0.9;
+        p.growScale = 1.6;
+        p.fadeAlpha = 0.78;
+        p.mesh.scale.setScalar(p.baseScale);
+        p.mesh.visible = true;
+        p.vx = Math.cos(a) * spd;
+        p.vy = 2.0 + Math.random() * 2.6;
+        p.vz = Math.sin(a) * spd;
+        p.gravity = 11.0;
+        p.age = 0;
+        p.life = 0.45;
+        p.isDust = true;
       }
       return;
     }
 
     if (surfaceType === 'metal') {
-      for (let i = 0; i < 10; i++) {
-        const m = new THREE.Mesh(this._sparkGeo, this._sparkMat.clone());
-        m.position.copy(hitPos).addScaledVector(normal, 0.03);
-        m.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
-        this.scene.add(m);
-        this._particles.push({
-          mesh: m,
-          vx: normal.x * (2.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 3.2,
-          vy: 1.4 + Math.random() * 3.2,
-          vz: normal.z * (2.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 3.2,
-          gravity: 14.0,
-          age: 0,
-          life: 0.28 + Math.random() * 0.14,
-          isDust: false,
-          disposeMat: true,
-        });
+      for (let i = 0; i < 8; i++) {
+        const p = this._acquireParticle();
+        if (!p) break;
+        p.mesh.geometry = this._sparkGeo;
+        p.mat.color.set('#ffcb52');
+        p.mat.opacity = 0.95;
+        p.mesh.position.copy(hitPos).addScaledVector(normal, 0.03);
+        p.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+        p.baseScale = 0.9;
+        p.growScale = 0;
+        p.fadeAlpha = 0.95;
+        p.mesh.scale.setScalar(p.baseScale);
+        p.mesh.visible = true;
+        p.vx = normal.x * (2.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 3.2;
+        p.vy = 1.4 + Math.random() * 3.2;
+        p.vz = normal.z * (2.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 3.2;
+        p.gravity = 14.0;
+        p.age = 0;
+        p.life = 0.28 + Math.random() * 0.14;
+        p.isDust = false;
       }
       return;
     }
 
-    const count = surfaceType === 'flesh' ? 4 : 9;
+    const count = surfaceType === 'flesh' ? 4 : 7;
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(this._chipGeo, this._chipMat);
-      m.position.copy(hitPos).addScaledVector(normal, 0.03);
-      m.scale.setScalar(0.5 + Math.random() * 0.7);
-      this.scene.add(m);
-      this._particles.push({
-        mesh: m,
-        vx: normal.x * (1.6 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.4,
-        vy: 1.1 + Math.random() * 2.2,
-        vz: normal.z * (1.6 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.4,
-        gravity: 13.5,
-        age: 0,
-        life: 0.45 + Math.random() * 0.22,
-        isDust: false,
-        disposeMat: false,
-      });
+      const p = this._acquireParticle();
+      if (!p) break;
+      p.mesh.geometry = this._chipGeo;
+      p.mat.color.set(surfaceType === 'flesh' ? '#9e262b' : '#8c887e');
+      p.mat.opacity = 0.92;
+      p.mesh.position.copy(hitPos).addScaledVector(normal, 0.03);
+      p.baseScale = 0.5 + Math.random() * 0.65;
+      p.growScale = 0;
+      p.fadeAlpha = 0.92;
+      p.mesh.scale.setScalar(p.baseScale);
+      p.mesh.visible = true;
+      p.vx = normal.x * (1.6 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.4;
+      p.vy = 1.1 + Math.random() * 2.2;
+      p.vz = normal.z * (1.6 + Math.random() * 2.4) + (Math.random() - 0.5) * 2.4;
+      p.gravity = 13.5;
+      p.age = 0;
+      p.life = 0.45 + Math.random() * 0.22;
+      p.isDust = false;
     }
     for (let i = 0; i < 4; i++) {
-      const m = new THREE.Mesh(this._dustGeo, this._dustMat.clone());
-      m.position.copy(hitPos).addScaledVector(normal, 0.06);
-      m.scale.setScalar(0.55);
-      this.scene.add(m);
-      this._particles.push({
-        mesh: m,
-        vx: normal.x * 0.6 + (Math.random() - 0.5) * 0.9,
-        vy: 0.4 + Math.random() * 0.7,
-        vz: normal.z * 0.6 + (Math.random() - 0.5) * 0.9,
-        gravity: -0.3,
-        age: 0,
-        life: 0.42,
-        isDust: true,
-        disposeMat: true,
-      });
+      const p = this._acquireParticle();
+      if (!p) break;
+      p.mesh.geometry = this._dustGeo;
+      p.mat.color.set('#c8c3b8');
+      p.mat.opacity = 0.52;
+      p.mesh.position.copy(hitPos).addScaledVector(normal, 0.06);
+      p.baseScale = 0.55;
+      p.growScale = 2.0;
+      p.fadeAlpha = 0.52;
+      p.mesh.scale.setScalar(p.baseScale);
+      p.mesh.visible = true;
+      p.vx = normal.x * 0.6 + (Math.random() - 0.5) * 0.9;
+      p.vy = 0.4 + Math.random() * 0.7;
+      p.vz = normal.z * 0.6 + (Math.random() - 0.5) * 0.9;
+      p.gravity = -0.3;
+      p.age = 0;
+      p.life = 0.42;
+      p.isDust = true;
     }
   }
 
-  _raycastBoxObstacles(origin, dir, maxDist) {
+  triggerHeliShotDown(wHeli) {
+    if (!wHeli?.root) return;
+    const pos = wHeli.root.position.clone();
+    this._playExplosionSound();
+    this._explosionLight.position.copy(pos);
+    this._explosionLight.intensity = 120;
+    this._explosionLightTimer = 0.45;
+
+    for (let i = 0; i < 18; i++) {
+      const p = this._acquireParticle();
+      if (!p) break;
+      const isFire = i < 10;
+      p.mesh.geometry = isFire ? this._fireballGeo : this._dustGeo;
+      p.mat.color.set(isFire ? (i % 2 === 0 ? '#ff6a18' : '#ffd248') : '#383838');
+      p.mat.opacity = isFire ? 0.9 : 0.65;
+      p.mesh.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 2.4));
+      p.baseScale = isFire ? 1.8 : 2.6;
+      p.growScale = isFire ? 3.5 : 4.5;
+      p.fadeAlpha = isFire ? 0.9 : 0.65;
+      p.mesh.scale.setScalar(p.baseScale);
+      p.mesh.visible = true;
+      p.vx = (Math.random() - 0.5) * 14;
+      p.vy = (Math.random() - 0.2) * 10;
+      p.vz = (Math.random() - 0.5) * 14;
+      p.gravity = isFire ? 2.5 : -1.4;
+      p.age = 0;
+      p.life = isFire ? 0.75 + Math.random() * 0.35 : 1.3 + Math.random() * 0.5;
+      p.isDust = true;
+    }
+
+    if (this._wantedRef?.onHelicopterShotDown) {
+      this._wantedRef.onHelicopterShotDown(35.0);
+    } else {
+      wHeli.hp = 240;
+      wHeli.spawnedForStars = false;
+      wHeli.root.visible = false;
+    }
+    this.onCreditsChange?.(500);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: 'VCPD CHOPPER SHOT DOWN! +$500 · 35s AIRSPACE CLEAR' } }));
+    }
+  }
+
+  _raycastBoxObstacles(origin, dir, maxDist, minT = 0.4) {
     let closest = null;
     for (let i = 0; i < this.boxObstacles.length; i++) {
       const b = this.boxObstacles[i];
+      if (!b || b.__isRoadblock) continue;
       const minY = b.minY ?? 0;
       const maxY = b.maxY ?? 24;
-      if (origin.y < minY - 0.3 || origin.y > maxY + 0.3) continue;
 
-      let tMin = 0;
+      let tMin = minT;
       let tMax = maxDist;
       const hitNormal = new THREE.Vector3();
 
@@ -934,20 +1138,33 @@ export class CombatSystem {
         if (tMin > tMax) continue;
       }
 
-      if (Math.abs(dir.z) < 1e-6) {
-        if (origin.z < b.minZ || origin.z > b.maxZ) continue;
+      if (Math.abs(dir.y) < 1e-6) {
+        if (origin.y < minY || origin.y > maxY) continue;
       } else {
-        const inv = 1 / dir.z;
-        let t1 = (b.minZ - origin.z) * inv;
-        let t2 = (b.maxZ - origin.z) * inv;
-        let nz = -1;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; nz = 1; }
-        if (t1 > tMin) { tMin = t1; hitNormal.set(0, 0, nz); }
-        tMax = Math.min(tMax, t2);
+        const invY = 1 / dir.y;
+        let ty1 = (minY - origin.y) * invY;
+        let ty2 = (maxY - origin.y) * invY;
+        let ny = -1;
+        if (ty1 > ty2) { const tmp = ty1; ty1 = ty2; ty2 = tmp; ny = 1; }
+        if (ty1 > tMin) { tMin = ty1; hitNormal.set(0, ny, 0); }
+        tMax = Math.min(tMax, ty2);
         if (tMin > tMax) continue;
       }
 
-      if (tMin >= 0.4 && tMin <= maxDist && (!closest || tMin < closest.distance)) {
+      if (Math.abs(dir.z) < 1e-6) {
+        if (origin.z < b.minZ || origin.z > b.maxZ) continue;
+      } else {
+        const invZ = 1 / dir.z;
+        let tz1 = (b.minZ - origin.z) * invZ;
+        let tz2 = (b.maxZ - origin.z) * invZ;
+        let nz = -1;
+        if (tz1 > tz2) { const tmp = tz1; tz1 = tz2; tz2 = tmp; nz = 1; }
+        if (tz1 > tMin) { tMin = tz1; hitNormal.set(0, 0, nz); }
+        tMax = Math.min(tMax, tz2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin >= minT && tMin <= maxDist && (!closest || tMin < closest.distance)) {
         closest = {
           distance: tMin,
           point: origin.clone().addScaledVector(dir, tMin),
@@ -956,6 +1173,26 @@ export class CombatSystem {
       }
     }
     return closest;
+  }
+
+  _hasLineOfSight(origin, target) {
+    const dir = this._tmpDir.subVectors(target, origin);
+    const dist = dir.length();
+    if (dist < 0.35) return true;
+    dir.divideScalar(dist);
+
+    if (this.boxObstacles.length > 0) {
+      const bHit = this._raycastBoxObstacles(origin, dir, dist - 0.35, 0.25);
+      if (bHit) return false;
+    }
+    if (this.occluders.length > 0) {
+      this._raycaster.set(origin, dir);
+      this._raycaster.near = 0.25;
+      this._raycaster.far = dist - 0.35;
+      const hits = this._raycaster.intersectObjects(this.occluders, true);
+      if (hits.length > 0) return false;
+    }
+    return true;
   }
 
   _fireEquippedGun(ch) {
@@ -989,7 +1226,6 @@ export class CombatSystem {
     const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
     this._spawnShellCasing(muzzleWorld, camRight);
 
-    // Raycast forward from player's chest/shoulder aim point toward world convergence past 3rd-person player
     const camOrigin = this.camera.position.clone();
     const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const flatYaw = Math.atan2(camDir.x, camDir.z);
@@ -1072,8 +1308,8 @@ export class CombatSystem {
         if (tWater > 0.4 && tWater < bestDist) {
           const wx = fireOrigin.x + shotDir.x * tWater;
           const wz = fireOrigin.z + shotDir.z * tWater;
-          const shorelineX = Math.max(64.0, WORLD.beachShoreline ?? 64.0);
-          if (wx > shorelineX) {
+          const shorelineX = Math.max(84.5, WORLD.beachShoreline ?? 84.5);
+          if (wx >= shorelineX) {
             bestDist = tWater;
             hitPoint.set(wx, 0.02, wz);
             hitNormal.set(0, 1, 0);
@@ -1112,7 +1348,7 @@ export class CombatSystem {
         const proj = toHeli.dot(shotDir);
         if (proj >= 1.0 && proj <= bestDist) {
           const closest = fireOrigin.clone().addScaledVector(shotDir, proj);
-          if (closest.distanceToSquared(hp) < 3.6 * 3.6) {
+          if (closest.distanceToSquared(hp) < 4.2 * 4.2) {
             bestDist = proj;
             hitPoint.copy(closest);
             hitNormal.subVectors(closest, hp).normalize();
@@ -1127,7 +1363,6 @@ export class CombatSystem {
           const npc = list[i];
           const pos = npc?.pivot?.position;
           if (!pos || npc.dead) continue;
-          // Protect Story NPCs from player gunfire
           if (!isHostile && (npc.isStoryNpc || npc.protected || npc.invulnerable)) continue;
 
           const center = new THREE.Vector3(pos.x, pos.y + 1.05, pos.z);
@@ -1135,7 +1370,7 @@ export class CombatSystem {
           const proj = toNpc.dot(shotDir);
           if (proj < 0.5 || proj > bestDist) continue;
           const closest = fireOrigin.clone().addScaledVector(shotDir, proj);
-          if (closest.distanceToSquared(center) < 0.5 * 0.5) {
+          if (closest.distanceToSquared(center) < 0.52 * 0.52) {
             bestDist = proj;
             hitPoint.copy(closest);
             hitNormal.copy(shotDir).negate();
@@ -1186,10 +1421,7 @@ export class CombatSystem {
           if (hitTarget.kind === 'police_heli') {
             hitTarget.obj.hp = (hitTarget.obj.hp ?? 240) - def.damage;
             if (hitTarget.obj.hp <= 0) {
-              hitTarget.obj.hp = 240;
-              hitTarget.obj.spawnedForStars = false;
-              hitTarget.obj.root.position.y += 18;
-              this.onCreditsChange?.(500);
+              this.triggerHeliShotDown(hitTarget.obj);
             }
           }
         } else if (hitTarget.kind === 'traffic_car') {
@@ -1208,6 +1440,11 @@ export class CombatSystem {
   }
 
   _resolveHostileDonorRig() {
+    const policeMale = getRocketboxRoleRig('police_male');
+    if (policeMale && policeMale.hasSkeleton && !isMannequinRig(policeMale)) return policeMale;
+    const policeFemale = getRocketboxRoleRig('police_female');
+    if (policeFemale && policeFemale.hasSkeleton && !isMannequinRig(policeFemale)) return policeFemale;
+
     const crowdRigs = (this._crowdRef?.baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
     if (crowdRigs.length > 0) {
       return crowdRigs.find((r) => !/female|woman|girl|lucia|michelle/i.test(`${r.name} ${r.url}`)) || crowdRigs[0];
@@ -1217,7 +1454,7 @@ export class CombatSystem {
 
   spawnHostileGunman(pos, { kind = 'swat', hp = 110 } = {}) {
     const donor = this._resolveHostileDonorRig();
-    if (!donor) return null; // Never fall back to blocky primitives
+    if (!donor) return null;
 
     const palette = kind === 'swat'
       ? {
@@ -1243,14 +1480,14 @@ export class CombatSystem {
 
     const clone = cloneCharacterRig(donor, {
       allowProtagonistClone: false,
-      attachAccessories: true,
+      attachAccessories: !/police/i.test(`${donor.name} ${donor.url}`),
       customPalette: palette,
+      roleKey: kind === 'swat' ? 'vcpd_swat' : 'hostile_enforcer',
     });
     clone.pivot.position.copy(pos);
     clone.pivot.name = kind === 'swat' ? 'VCPDSwatOfficer' : 'HostileEnforcer';
     this.scene.add(clone.pivot);
 
-    // Attach 3D tactical rifle prop to right hand
     const scaleInv = 1 / Math.max(0.01, clone.pivot.children[0]?.scale?.y || 1);
     const gun = new THREE.Group();
     const gunMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.35, metalness: 0.8 });
@@ -1287,7 +1524,7 @@ export class CombatSystem {
       const spawnDist = 26 + Math.random() * 12;
       const sx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * spawnDist, WORLD.bounds.minX + 4, Math.min(WORLD.bounds.maxX - 8, 56));
       const sz = THREE.MathUtils.clamp(playerPos.z + Math.sin(angle) * spawnDist, WORLD.bounds.minZ + 4, WORLD.bounds.maxZ - 4);
-      const sy = this._districtsRef?.sampleGroundHeight?.(sx, sz) ?? 0;
+      const sy = this._districtsRef?.sampleGroundHeight?.(sx, sz) ?? sampleGroundHeight(sx, sz);
       this.spawnHostileGunman(new THREE.Vector3(sx, sy, sz), { kind: 'swat', hp: 110 });
     }
 
@@ -1337,7 +1574,7 @@ export class CombatSystem {
         moving = true;
       }
 
-      const gy = this._districtsRef?.sampleGroundHeight?.(h.pivot.position.x, h.pivot.position.z);
+      const gy = this._districtsRef?.sampleGroundHeight?.(h.pivot.position.x, h.pivot.position.z) ?? sampleGroundHeight(h.pivot.position.x, h.pivot.position.z);
       if (Number.isFinite(gy)) {
         h.pivot.position.y = THREE.MathUtils.lerp(h.pivot.position.y, gy, Math.min(1, dt * 12));
       }
@@ -1354,12 +1591,16 @@ export class CombatSystem {
           playerPos.y + 1.15 + (Math.random() - 0.5) * 0.7,
           playerPos.z + (Math.random() - 0.5) * 1.6
         );
-        this._spawnTracer(origin, target, '#ff6452');
-        this._playGunshotSound(2);
 
-        const hitChance = inVehicle ? 0.16 : 0.34;
-        if (Math.random() < hitChance) {
-          this.applyDamage(inVehicle ? 5 : 9, h.pivot.position);
+        // Enforce LOS check on hostile gunfire so SWAT cannot shoot through walls
+        if (this._hasLineOfSight(origin, target)) {
+          this._spawnTracer(origin, target, '#ff6452');
+          this._playGunshotSound(2);
+
+          const hitChance = inVehicle ? 0.16 : 0.34;
+          if (Math.random() < hitChance) {
+            this.applyDamage(inVehicle ? 5 : 9, h.pivot.position);
+          }
         }
       }
     }
@@ -1374,6 +1615,11 @@ export class CombatSystem {
       }
     }
 
+    if (this._explosionLightTimer > 0) {
+      this._explosionLightTimer -= dt;
+      this._explosionLight.intensity = Math.max(0, (this._explosionLightTimer / 0.45) * 120);
+    }
+
     for (let i = this._activeTracers.length - 1; i >= 0; i--) {
       const tr = this._activeTracers[i];
       tr.age += dt;
@@ -1386,12 +1632,13 @@ export class CombatSystem {
       }
     }
 
-    for (let i = this._shells.length - 1; i >= 0; i--) {
-      const s = this._shells[i];
+    for (let i = this._activeShells.length - 1; i >= 0; i--) {
+      const s = this._activeShells[i];
       s.age += dt;
       if (s.age >= s.life) {
-        this.scene.remove(s.mesh);
-        this._shells.splice(i, 1);
+        s.mesh.visible = false;
+        s.inUse = false;
+        this._activeShells.splice(i, 1);
         continue;
       }
       s.vy -= 14.5 * dt;
@@ -1408,13 +1655,13 @@ export class CombatSystem {
       }
     }
 
-    for (let i = this._particles.length - 1; i >= 0; i--) {
-      const p = this._particles[i];
+    for (let i = this._activeParticles.length - 1; i >= 0; i--) {
+      const p = this._activeParticles[i];
       p.age += dt;
       if (p.age >= p.life) {
-        this.scene.remove(p.mesh);
-        if (p.disposeMat) p.mesh.material.dispose();
-        this._particles.splice(i, 1);
+        p.mesh.visible = false;
+        p.inUse = false;
+        this._activeParticles.splice(i, 1);
         continue;
       }
       p.vy -= p.gravity * dt;
@@ -1423,8 +1670,8 @@ export class CombatSystem {
       p.mesh.position.z += p.vz * dt;
       if (p.isDust) {
         const t = p.age / p.life;
-        p.mesh.scale.setScalar(0.55 + t * 2.0);
-        p.mesh.material.opacity = 0.6 * (1 - t);
+        p.mesh.scale.setScalar(p.baseScale + t * p.growScale);
+        p.mat.opacity = p.fadeAlpha * (1 - t);
       } else if (p.mesh.position.y < 0.02) {
         p.mesh.position.y = 0.02;
         p.vy = Math.abs(p.vy) * 0.3;
@@ -1435,6 +1682,17 @@ export class CombatSystem {
   }
 
   _emitSurvival() {
+    if (typeof window !== 'undefined') {
+      window.__viceStats = {
+        ...(window.__viceStats || {}),
+        hp: this.health,
+        health: this.health,
+        armor: this.armor,
+        stamina: this.stamina,
+        energy: this.energy,
+        dead: this.health <= 0,
+      };
+    }
     if (this.onSurvivalChange) {
       this.onSurvivalChange({
         health: this.health,
@@ -1486,7 +1744,6 @@ export class CombatSystem {
   }
 
   update(dt, elapsedOrOpts = 0, maybeOpts = {}) {
-    // Deduplicate if both main.js and PlayerController invoke combat.update within the same frame
     const nowStamp = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (nowStamp - this._lastUpdateStamp < 2.0) return;
     this._lastUpdateStamp = nowStamp;
@@ -1594,21 +1851,32 @@ export class CombatSystem {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('mousedown', this._onMouseDown);
       window.removeEventListener('mouseup', this._onMouseUp);
+      window.removeEventListener('blur', this._onBlur);
       window.removeEventListener('contextmenu', this._onContextMenu);
       window.removeEventListener('ammu-nation-purchase', this._onAmmuPurchase);
       window.removeEventListener('restaurant-eat', this._onRestaurantEat);
+      if (window.__combatSystem === this) window.__combatSystem = null;
     }
     this._crosshair?.remove();
     this._scopeOverlay?.remove();
     this._wastedOverlay?.remove();
     this.scene.remove(this._muzzleLight);
+    this.scene.remove(this._explosionLight);
     for (const tr of this._tracerPool) {
       this.scene.remove(tr.line);
       tr.geo.dispose();
       tr.mat.dispose();
     }
-    for (const s of this._shells) this.scene.remove(s.mesh);
-    for (const p of this._particles) this.scene.remove(p.mesh);
+    for (const s of this._shellPool) {
+      this.scene.remove(s.mesh);
+    }
+    for (const p of this._particlePool) {
+      this.scene.remove(p.mesh);
+      p.mat.dispose();
+    }
+    for (const d of this._decalPool) {
+      this.scene.remove(d);
+    }
     for (const h of this._hostiles) {
       h.animator?.dispose?.();
       h.clone?.dispose?.();
@@ -1624,5 +1892,10 @@ export class CombatSystem {
     this._dustMat.dispose();
     this._splashGeo.dispose();
     this._splashMat.dispose();
+    this._fireballGeo.dispose();
+    this._fireballMat.dispose();
+    this._decalGeo.dispose();
+    this._decalMatConcrete.dispose();
+    this._decalMatMetal.dispose();
   }
 }

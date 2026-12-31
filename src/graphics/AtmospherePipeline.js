@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -17,6 +18,18 @@ const SHADOW_MAP_SIZE = { high: 2048, medium: 1024, low: 512 };
 const BLOOM_STRENGTH = { high: 0.28, medium: 0.2, low: 0.14 };
 const BLOOM_THRESHOLD = 1.22;
 const QUALITY_MAX_DPR = { high: 1.25, medium: 1.0, low: 0.85 };
+
+function normalizeQualityTier(q) {
+  const s = String(q || 'high').toLowerCase();
+  if (s === 'med' || s === 'medium') return 'medium';
+  if (s === 'low') return 'low';
+  return 'high';
+}
+
+function cosineStep(edge0, edge1, x) {
+  const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return 0.5 - 0.5 * Math.cos(t * Math.PI);
+}
 
 /**
  * Hue-preserving HDR pre-bloom knee clamp: compresses extreme emissive & specular
@@ -130,7 +143,10 @@ const GodRaysShader = {
   `,
 };
 
-/** Linear HDR split-tone (teal shadows, amber highlights), gentle contrast, vignette & underwater tint. */
+/**
+ * Linear HDR split-tone (teal shadows, amber highlights), golden-hour aerial perspective
+ * horizon glow, gentle contrast, vignette & underwater tint.
+ */
 const FilmGradeShader = {
   name: 'ViceCityFilmGrade',
   uniforms: {
@@ -141,6 +157,9 @@ const FilmGradeShader = {
     uContrast: { value: 1.05 },
     uVignette: { value: 0.3 },
     uUnderwaterMix: { value: 0.0 },
+    uAerialHazeColor: { value: new THREE.Color('#c87654') },
+    uAerialHazeStrength: { value: 0.12 },
+    uSunScreen: { value: new THREE.Vector2(0.5, 0.5) },
     uTime: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
@@ -158,6 +177,9 @@ const FilmGradeShader = {
     uniform float uContrast;
     uniform float uVignette;
     uniform float uUnderwaterMix;
+    uniform vec3 uAerialHazeColor;
+    uniform float uAerialHazeStrength;
+    uniform vec2 uSunScreen;
     uniform float uTime;
     varying vec2 vUv;
 
@@ -175,9 +197,17 @@ const FilmGradeShader = {
       col *= mix(vec3(1.0), uShadowTint, 1.0 - smoothstep(0.02, 0.35, lum));
       col *= mix(vec3(1.0), uHighlightTint, smoothstep(0.3, 1.2, lum));
 
+      // Subtle golden-hour aerial perspective veil near horizon & sun azimuth
+      if (uAerialHazeStrength > 0.005 && uUnderwaterMix < 0.05) {
+        float horizonBand = smoothstep(0.06, 0.54, vUv.y) * smoothstep(0.92, 0.44, vUv.y);
+        float sunProx = smoothstep(0.95, 0.08, length(vUv - uSunScreen));
+        float hazeAmt = horizonBand * (0.35 + 0.65 * sunProx) * uAerialHazeStrength;
+        col = mix(col, max(col, uAerialHazeColor * 0.85), hazeAmt * (1.0 - smoothstep(0.45, 1.15, lum)));
+      }
+
       float graded = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = max(mix(vec3(graded), col, uSaturation), vec3(0.0));
-      col = pow(col / 0.18, vec3(uContrast)) * 0.18;
+      col = pow(max(col / 0.18, vec3(1e-4)), vec3(uContrast)) * 0.18;
 
       if (uUnderwaterMix > 0.01) {
         vec3 deepAqua = vec3(0.03, 0.24, 0.38);
@@ -193,16 +223,16 @@ const FilmGradeShader = {
 };
 
 /**
- * Vice City 24-hour dynamic sky with raymarched volumetric clouds (fBm + Worley + Beer-Lambert + HG),
- * twinkling starfield, orbital sun & moon discs, crepuscular god-rays, PMREM reflections,
- * distance fog + underwater volumetric dive fog, stable shadows, and clamped HDR UnrealBloomPass.
+ * Vice City 24-hour dynamic sky with raymarched volumetric clouds, twinkling starfield,
+ * orbital sun & moon discs, smooth cosine-blended dusk/dawn shadows & god-rays,
+ * golden-hour aerial perspective haze, PMREM reflections, distance/dive fog, and clamped bloom.
  */
 export class AtmospherePipeline {
   constructor(renderer, scene, camera, { quality = 'high' } = {}) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
-    this.quality = quality;
+    this.quality = normalizeQualityTier(quality);
 
     this.envRenderTarget = null;
     this.composer = null;
@@ -224,15 +254,16 @@ export class AtmospherePipeline {
     this._activeKeyDir = LIGHT_DIR.clone();
     this._godRayMult = 1.0;
     this._nightFactor = 0.0;
+    this._stormFactor = 0.0;
 
-    // Stored atmospheric fog values so underwater dive fog restores cleanly on surface
     this._atmoFogColor = new THREE.Color('#5a3050');
-    this._atmoFogDensity = 0.0046;
+    this._atmoFogDensity = 0.0042;
     this._underwaterActive = false;
     this._underwaterDepth = 0;
 
     this._sunWorld = new THREE.Vector3();
     this._sunProjected = new THREE.Vector3();
+    this._moonProjected = new THREE.Vector3();
     this._camForward = new THREE.Vector3();
     this._shadowRight = new THREE.Vector3();
     this._shadowUp = new THREE.Vector3();
@@ -339,7 +370,7 @@ export class AtmospherePipeline {
   }
 
   _buildFog() {
-    this.scene.fog = new THREE.FogExp2('#5a3050', 0.0046);
+    this.scene.fog = new THREE.FogExp2('#5a3050', 0.0042);
   }
 
   _buildComposer() {
@@ -400,9 +431,6 @@ export class AtmospherePipeline {
     }
   }
 
-  /**
-   * Called every frame by WeatherTimeSystem to smoothly drive all sky, light, fog & volumetric cloud uniforms.
-   */
   applyEnvironmentState(state) {
     if (!state) return;
 
@@ -412,6 +440,7 @@ export class AtmospherePipeline {
 
     this._godRayMult = state.godRayMult ?? 1.0;
     this._nightFactor = state.nightFactor ?? 0.0;
+    this._stormFactor = state.stormFactor ?? 0.0;
 
     if (this.skyUniforms) {
       this.skyUniforms.uSunDir.value.copy(this._activeSunDir);
@@ -421,8 +450,9 @@ export class AtmospherePipeline {
       this.skyUniforms.uHorizonColor.value.copy(state.horizonColor);
       this.skyUniforms.uSunGlowColor.value.copy(state.sunGlowColor);
       this.skyUniforms.uOceanBounce.value.copy(state.oceanBounceColor);
+      this.skyUniforms.uFogHorizonColor.value.copy(state.fogColor);
       this.skyUniforms.uCloudCoverage.value = state.cloudCoverage ?? 0.3;
-      this.skyUniforms.uStormFactor.value = state.stormFactor ?? 0.0;
+      this.skyUniforms.uStormFactor.value = this._stormFactor;
       this.skyUniforms.uNightFactor.value = this._nightFactor;
       this.skyUniforms.uLightningFlash.value = state.lightningFlash ?? 0.0;
       if (state.windSpeed !== undefined) {
@@ -463,28 +493,37 @@ export class AtmospherePipeline {
       }
       this.godRaysPass.uniforms.uNightFactor.value = this._nightFactor;
     }
+    if (this.gradePass) {
+      const goldenElev = cosineStep(-0.04, 0.32, this._activeSunDir.y) * (1.0 - cosineStep(0.32, 0.72, this._activeSunDir.y));
+      this.gradePass.uniforms.uAerialHazeColor.value
+        .copy(state.fogColor)
+        .lerp(state.horizonColor, 0.45);
+      this.gradePass.uniforms.uAerialHazeStrength.value =
+        (0.05 + goldenElev * 0.14 + this._stormFactor * 0.08) * (1.0 - this._nightFactor * 0.75);
+    }
   }
 
   setQuality(quality) {
-    this.quality = quality;
-    const cap = QUALITY_MAX_DPR[quality] ?? 1.0;
+    const q = normalizeQualityTier(quality);
+    this.quality = q;
+    const cap = QUALITY_MAX_DPR[q] ?? 1.0;
     const dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(dpr);
 
-    this.volumetricSky?.setQuality(quality);
+    this.volumetricSky?.setQuality(q);
 
     if (this.bloomPass) {
-      this.bloomPass.enabled = quality !== 'low';
-      this.bloomPass.strength = BLOOM_STRENGTH[quality] ?? BLOOM_STRENGTH.low;
+      this.bloomPass.enabled = q !== 'low';
+      this.bloomPass.strength = BLOOM_STRENGTH[q] ?? BLOOM_STRENGTH.low;
       this.bloomPass.threshold = BLOOM_THRESHOLD;
     }
     if (this.clampPass) {
-      this.clampPass.enabled = quality !== 'low';
+      this.clampPass.enabled = q !== 'low';
     }
     if (this.godRaysPass) {
-      this.godRaysPass.enabled = quality !== 'low';
+      this.godRaysPass.enabled = q !== 'low';
     }
-    const mapSize = SHADOW_MAP_SIZE[quality] ?? SHADOW_MAP_SIZE.low;
+    const mapSize = SHADOW_MAP_SIZE[q] ?? SHADOW_MAP_SIZE.low;
     if (this.sunLight && this.sunLight.shadow.mapSize.x !== mapSize) {
       this.sunLight.shadow.mapSize.set(mapSize, mapSize);
       this.sunLight.shadow.map?.dispose();
@@ -506,20 +545,28 @@ export class AtmospherePipeline {
     }
     if (this.godRaysPass && this.godRaysPass.enabled) {
       this._camForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const rayDir = this._activeSunDir.y >= -0.04 ? this._activeSunDir : this._activeMoonDir;
-      const facing = Math.max(0, this._camForward.dot(rayDir));
-      const discElevationFade = THREE.MathUtils.smoothstep(rayDir.y, -0.04, 0.08);
-      if (facing > 0.02 && discElevationFade > 0.01 && !this._underwaterActive) {
-        this._sunWorld.copy(this.camera.position).addScaledVector(rayDir, 500);
+
+      // Smooth cosine-interpolated handoff between sun & moon discs across dusk/dawn
+      const sunFade = cosineStep(-0.04, 0.1, this._activeSunDir.y);
+      const moonFade = cosineStep(-0.04, 0.12, this._activeMoonDir.y) * (1.0 - sunFade);
+
+      const useSun = sunFade >= moonFade;
+      const activeDisc = useSun ? this._activeSunDir : this._activeMoonDir;
+      const discFade = useSun ? sunFade : moonFade * 0.42;
+
+      const facing = Math.max(0, this._camForward.dot(activeDisc));
+      if (facing > 0.02 && discFade > 0.005 && !this._underwaterActive) {
+        this._sunWorld.copy(this.camera.position).addScaledVector(activeDisc, 500);
         this._sunProjected.copy(this._sunWorld).project(this.camera);
-        this.godRaysPass.uniforms.uSunScreen.value.set(
-          this._sunProjected.x * 0.5 + 0.5,
-          this._sunProjected.y * 0.5 + 0.5
-        );
+        const sx = this._sunProjected.x * 0.5 + 0.5;
+        const sy = this._sunProjected.y * 0.5 + 0.5;
+        this.godRaysPass.uniforms.uSunScreen.value.set(sx, sy);
+        if (this.gradePass) {
+          this.gradePass.uniforms.uSunScreen.value.set(sx, sy);
+        }
         const strengthScale = this.quality === 'medium' ? 0.72 : 1.0;
-        const nightScale = this._activeSunDir.y >= -0.04 ? 1.0 : 0.42;
         this.godRaysPass.uniforms.uIntensity.value =
-          Math.pow(facing, 1.35) * strengthScale * this._godRayMult * discElevationFade * nightScale;
+          Math.pow(facing, 1.35) * strengthScale * this._godRayMult * discFade;
       } else {
         this.godRaysPass.uniforms.uIntensity.value = 0;
       }
@@ -529,7 +576,12 @@ export class AtmospherePipeline {
   _followShadow(focusPos) {
     const dir = this._activeKeyDir;
     const texel = (SHADOW_HALF_SIZE * 2) / this.sunLight.shadow.mapSize.x;
-    const right = this._shadowRight.copy(this._worldUp).cross(dir).normalize();
+    const right = this._shadowRight.copy(this._worldUp).cross(dir);
+    if (right.lengthSq() < 1e-5) {
+      right.set(1, 0, 0);
+    } else {
+      right.normalize();
+    }
     const up = this._shadowUp.crossVectors(dir, right);
     const focus = this._shadowFocus.set(focusPos.x, focusPos.y || 0, focusPos.z);
 

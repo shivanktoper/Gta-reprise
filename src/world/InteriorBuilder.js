@@ -3,6 +3,14 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { createNeonSignTexture, createStuccoTextures } from './ProceduralTextures.js';
+import {
+  cloneCharacterRig,
+  CharacterAnimator,
+  getRocketboxRoleRig,
+  getCachedCrowdDonorRig,
+  preloadRocketboxCast,
+  isMannequinRig,
+} from '../characters/AutoRigLoader.js';
 
 const SAFEHOUSE_OUTFIT_PALETTES = [
   { name: 'Miami Sunset', primary: '#ff5e96', secondary: '#24e6ff', accent: '#f7eee8' },
@@ -13,45 +21,38 @@ const SAFEHOUSE_OUTFIT_PALETTES = [
 ];
 
 const DINER_MENU_DISHES = [
-  // Starters
   { id: 'd1', name: 'Crispy Calamari Rings', category: 'Starters', price: 14, prepTime: 2.2, hp: 18, armor: 0, stamina: 10, desc: 'Golden-fried Atlantic squid with spicy key-lime aioli.' },
   { id: 'd2', name: 'Conch Fritters Basket', category: 'Starters', price: 16, prepTime: 2.4, hp: 22, armor: 4, stamina: 12, desc: 'Vice Keys crispy conch puffs with Scotch bonnet remoulade.' },
   { id: 'd3', name: 'Loaded Neon Nachos', category: 'Starters', price: 15, prepTime: 2.0, hp: 24, armor: 5, stamina: 8, desc: 'Crisp tortillas piled with cheddar, jalapeño & slow-pulled pork.' },
   { id: 'd4', name: 'Garlic Mozzarella Knots', category: 'Starters', price: 11, prepTime: 1.6, hp: 15, armor: 0, stamina: 15, desc: 'Oven-baked brioche knots brushed in roasted garlic butter.' },
-  // Seafood
   { id: 'd5', name: 'Grilled Mahi-Mahi Tacos', category: 'Seafood', price: 24, prepTime: 3.0, hp: 36, armor: 8, stamina: 22, desc: 'Blackened local mahi with mango slaw and avocado crema.' },
   { id: 'd6', name: 'Vice Harbor Lobster Roll', category: 'Seafood', price: 34, prepTime: 3.5, hp: 48, armor: 12, stamina: 25, desc: 'Warm butter-poached lobster knuckle on toasted split-top roll.' },
   { id: 'd7', name: 'Coconut Shrimp Platter', category: 'Seafood', price: 26, prepTime: 2.8, hp: 34, armor: 6, stamina: 20, desc: 'Jumbo gulf shrimp crusted in sweet coconut with citrus chili dip.' },
   { id: 'd8', name: 'Pan-Seared Red Snapper', category: 'Seafood', price: 32, prepTime: 3.6, hp: 46, armor: 10, stamina: 24, desc: 'Crispy-skin Atlantic snapper over saffron rice & grilled lemon.' },
-  // Steaks & Burgers
   { id: 'd9', name: 'Ocean Drive Double Smash', category: 'Steaks/Burgers', price: 22, prepTime: 2.6, hp: 42, armor: 10, stamina: 18, desc: 'Two seared prime patties, American cheese & Vice secret sauce.' },
   { id: 'd10', name: 'Neon Prime Ribeye (14oz)', category: 'Steaks/Burgers', price: 46, prepTime: 4.2, hp: 70, armor: 22, stamina: 30, desc: 'Char-grilled USDA prime ribeye with herb compound butter.' },
   { id: 'd11', name: 'BBQ Bacon Pit Burger', category: 'Steaks/Burgers', price: 25, prepTime: 2.8, hp: 45, armor: 12, stamina: 16, desc: 'Thick-cut smoked bacon, crispy onion strings & bourbon glaze.' },
   { id: 'd12', name: 'Sizzling Skirt Steak Fajitas', category: 'Steaks/Burgers', price: 36, prepTime: 3.6, hp: 55, armor: 16, stamina: 26, desc: 'Marinated churrasco strips on smoking cast iron with peppers.' },
-  // Cuban Classics
   { id: 'd13', name: 'Calle Ocho Cubano Press', category: 'Cuban Classics', price: 19, prepTime: 2.4, hp: 38, armor: 10, stamina: 24, desc: 'Mojo roast pork, glazed ham, Swiss & pickles on pressed Cuban bread.' },
   { id: 'd14', name: 'Ropa Vieja & Plantains', category: 'Cuban Classics', price: 27, prepTime: 3.2, hp: 50, armor: 14, stamina: 25, desc: 'Slow-braised shredded flank steak with sweet maduros & black beans.' },
   { id: 'd15', name: 'Medianoche Midnight Melt', category: 'Cuban Classics', price: 20, prepTime: 2.3, hp: 36, armor: 8, stamina: 22, desc: 'Sweet egg-bread pressed sandwich layered with garlic mojo pork.' },
   { id: 'd16', name: 'Empanada Trio Supreme', category: 'Cuban Classics', price: 17, prepTime: 2.1, hp: 30, armor: 6, stamina: 20, desc: 'Spiced beef picadillo, chicken sofrito & queso blanco pastries.' },
-  // Desserts
   { id: 'd17', name: 'Key Lime Skyscraper Pie', category: 'Desserts', price: 13, prepTime: 1.5, hp: 20, armor: 0, stamina: 28, desc: 'Tart Florida Key lime custard in graham crust with whipped cream.' },
   { id: 'd18', name: 'Guava Cream Cheese Flan', category: 'Desserts', price: 14, prepTime: 1.6, hp: 22, armor: 0, stamina: 30, desc: 'Silky caramel custard infused with tropical Miami guava glaze.' },
-  // Drinks
   { id: 'd19', name: 'Cafecito Turbo Espresso', category: 'Drinks', price: 8, prepTime: 1.2, hp: 12, armor: 0, stamina: 45, desc: 'Double-shot Cuban colada whipped with raw cane sugar foam.' },
   { id: 'd20', name: 'Sunset Mango Shake', category: 'Drinks', price: 11, prepTime: 1.4, hp: 18, armor: 4, stamina: 36, desc: 'Chilled Alphonso mango blended with vanilla bean cream & lime zest.' },
 ];
 
 const AMMU_NATION_CATALOG = [
-  { id: 'knuckles', name: 'Heavy Fists / Brass Knuckles', type: 'melee', price: 150, damage: 35, desc: 'Reinforced solid brass knuckles for devastating close-quarters brawls.' },
-  { id: 'pistol9', name: '9mm Tactical Pistol', type: 'weapon', price: 450, ammo: 60, damage: 28, desc: 'Reliable polymer-frame 9mm sidearm with tritium night sights.' },
-  { id: 'shotgun', name: 'Pump-Action Shotgun', type: 'weapon', price: 950, ammo: 32, damage: 78, desc: '12-gauge combat pump shotgun built for tight indoor dominance.' },
-  { id: 'carbine', name: 'Carbine Assault Rifle', type: 'weapon', price: 1850, ammo: 150, damage: 42, desc: 'Modular 5.56 tactical carbine with holographic reflex optic.' },
-  { id: 'sniper', name: 'Sniper Rifle', type: 'weapon', price: 2900, ammo: 25, damage: 120, desc: 'Long-range precision bolt-action rifle with variable 8x scope.' },
+  { id: 'knuckles', slot: 1, name: 'Heavy Fists / Brass Knuckles', type: 'melee', price: 150, damage: 35, desc: 'Reinforced solid brass knuckles for devastating close-quarters brawls.' },
+  { id: 'pistol9', slot: 2, name: '9mm Tactical Pistol', type: 'weapon', price: 450, ammo: 60, damage: 28, desc: 'Reliable polymer-frame 9mm sidearm with tritium night sights.' },
+  { id: 'shotgun', slot: 3, name: 'Pump-Action Shotgun', type: 'weapon', price: 950, ammo: 32, damage: 78, desc: '12-gauge combat pump shotgun built for tight indoor dominance.' },
+  { id: 'carbine', slot: 4, name: 'Carbine Assault Rifle', type: 'weapon', price: 1850, ammo: 150, damage: 42, desc: 'Modular 5.56 tactical carbine with holographic reflex optic.' },
+  { id: 'sniper', slot: 5, name: 'Sniper Rifle', type: 'weapon', price: 2900, ammo: 25, damage: 120, desc: 'Long-range precision bolt-action rifle with variable 8x scope.' },
   { id: 'armor', name: 'Kevlar Body Armor', type: 'armor', price: 600, armorRestore: 100, desc: 'Level IIIA ballistic vest restoring full 100% Armor protection.' },
   { id: 'fullammo', name: 'Full Ammo', type: 'ammo', price: 300, desc: 'Tops up reserve ammunition across every owned firearm.' },
 ];
 
-// Globally shared ATM & Vault Heist cooldown timestamps across all terminals
 const GLOBAL_BANK_COOLDOWNS = {
   atmLastUsedAt: -999999,
   heistLastAt: -999999,
@@ -59,18 +60,27 @@ const GLOBAL_BANK_COOLDOWNS = {
 
 /**
  * Builds all 6 richly furnished, walk-in ground-floor interiors cleanly once via buildAll():
- * 1. Vice Ocean Diner & Grill (x=24.35..42.35 west of seawall 43.32, z=36, 20-dish live kitchen)
- * 2. Sunburst Laundromat (x=-95.5..-75.5 clear of skyline boxes, z=34)
- * 3. Starlight Safehouse Mansion (x=-96.5..-75.5 clear of skyline boxes, z=-36, full 4.2m double door)
- * 4. Vice City National Bank (x=-193..-171, z=-48.35..-30.35, door facing South onto Plaza)
- * 5. Ammu-Nation Gun Store & Range (x=-193..-171, z=30.35..50.35, door facing North onto Plaza)
- * 6. Club Vice (x=24.35..42.35 west of seawall 43.32, z=-40)
+ * - Zero blocky staff/customer NPCs: all staff, guards, clerks & customers use Rocketbox .glb characters
+ * - No duplicate [E] keydown listener (main.js handles [E] cleanly once per press via handleInteract())
+ * - Supports onHeal, onWeaponPurchase, onWantedIncrease, onWantedCooldown, onOutfitCleaned, & playerController
+ * - Includes missing right shooting-lane divider (centerX + 7.8) in Ammu-Nation
  */
 export class InteriorBuilder {
   constructor(
     scene,
     physicsWorld,
-    { maxAnisotropy = 8, obstacles = null, boxObstacles = null, onCreditsChange = null } = {}
+    {
+      maxAnisotropy = 8,
+      obstacles = null,
+      boxObstacles = null,
+      onCreditsChange = null,
+      onHeal = null,
+      onWeaponPurchase = null,
+      onWantedIncrease = null,
+      onWantedCooldown = null,
+      onOutfitCleaned = null,
+      playerController = null,
+    } = {}
   ) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
@@ -78,6 +88,15 @@ export class InteriorBuilder {
     this.obstacles = obstacles || [];
     this.boxObstacles = boxObstacles || [];
     this.onCreditsChange = onCreditsChange;
+    this._baseCallbacks = {
+      onHeal,
+      onWeaponPurchase,
+      onWantedIncrease,
+      onWantedCooldown,
+      onOutfitCleaned,
+      playerController,
+      onCreditsChange,
+    };
     this._physicsBodies = [];
 
     if (this.scene.userData.__interiorBuilderInstance && this.scene.userData.__interiorBuilderInstance !== this) {
@@ -137,7 +156,7 @@ export class InteriorBuilder {
     this._modalOverlay = null;
     this._modalOpen = false;
     this._safehouseCooldownAccum = 0;
-    this._lastContext = {};
+    this._lastContext = { ...this._baseCallbacks };
     this._disposablesTextures = [];
 
     this._audioCtx = null;
@@ -146,17 +165,12 @@ export class InteriorBuilder {
     this._tvGain = null;
     this._tvOsc = null;
 
+    // Only listen for Escape when modal is open; main.js dispatches [E] via handleInteract()
     this._onKeyDown = (e) => {
       this._ensureAudioUnlocked();
-      if (this._modalOpen) {
-        if (e.code === 'Escape') {
-          e.preventDefault();
-          this._closeModal();
-        }
-        return;
-      }
-      if (e.code === 'KeyE' && !e.repeat) {
-        this._triggerActiveInteraction();
+      if (this._modalOpen && e.code === 'Escape') {
+        e.preventDefault();
+        this._closeModal();
       }
     };
 
@@ -585,114 +599,129 @@ export class InteriorBuilder {
     return this._trackTexture(tex);
   }
 
-  _createAnimatedCharacter({
+  _resolveInteriorRig(preferredRole) {
+    const role = getRocketboxRoleRig(preferredRole);
+    if (role && role.hasSkeleton && !isMannequinRig(role)) return role;
+    const donor = getCachedCrowdDonorRig();
+    if (donor && donor.hasSkeleton && !isMannequinRig(donor)) return donor;
+    return null;
+  }
+
+  _attachRocketboxActorToEntry(entry) {
+    if (this._isDisposed || !entry?.anchor) return false;
+    const rig = this._resolveInteriorRig(entry.preferredRole);
+    if (!rig) return false;
+
+    if (entry.clone) {
+      entry.anchor.remove(entry.clone.pivot);
+      entry.animator?.dispose?.();
+      entry.clone?.dispose?.();
+    }
+
+    const clone = cloneCharacterRig(rig, {
+      allowProtagonistClone: false,
+      attachAccessories: false,
+      customPalette: entry.palette,
+      roleKey: `interior_${entry.role}`,
+    });
+
+    if (entry.propType) {
+      const scaleInv = 1 / Math.max(0.01, clone.pivot.children[0]?.scale?.y || 1);
+      const hand = clone.boneMap?.rightHand || clone.boneMap?.rightLowerArm;
+      if (entry.propType === 'knife' && hand) {
+        const knife = new THREE.Mesh(
+          new THREE.BoxGeometry(0.03 * scaleInv, 0.04 * scaleInv, 0.28 * scaleInv),
+          new THREE.MeshStandardMaterial({ color: '#dce4ec', metalness: 0.85, roughness: 0.2 })
+        );
+        knife.position.set(0, 0.04 * scaleInv, 0.14 * scaleInv);
+        hand.add(knife);
+      } else if (entry.propType === 'spatula' && hand) {
+        const blade = new THREE.Mesh(
+          new THREE.BoxGeometry(0.09 * scaleInv, 0.015 * scaleInv, 0.26 * scaleInv),
+          new THREE.MeshStandardMaterial({ color: '#cfd8e3', metalness: 0.9, roughness: 0.2 })
+        );
+        blade.position.set(0, 0.04 * scaleInv, 0.16 * scaleInv);
+        hand.add(blade);
+      } else if (entry.propType === 'basket') {
+        const basket = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 0.22, 0.3),
+          new THREE.MeshStandardMaterial({ color: '#45b8ff', roughness: 0.55 })
+        );
+        basket.position.set(0, 1.0, 0.32);
+        clone.pivot.add(basket);
+      }
+    }
+
+    entry.anchor.add(clone.pivot);
+    const animator = new CharacterAnimator(clone.pivot, clone.clips);
+    const startClip = entry.role === 'laundry_walk' || entry.role === 'guard_patrol' ? 'walk' : 'idle';
+    animator.play(startClip, { fadeDuration: 0, timeScale: 1 });
+    animator.randomizePhase();
+
+    entry.clone = clone;
+    entry.animator = animator;
+    return true;
+  }
+
+  /**
+   * Spawns a real Rocketbox .glb staff/customer actor into an anchor group (zero blocky box NPCs).
+   * If the Rocketbox cast is still loading asynchronously, attaches immediately once resolved.
+   */
+  _createRocketboxStaff({
+    role,
+    preferredRole = 'companion_male',
     shirtColor = '#ffffff',
     pantsColor = '#1e2430',
     skinColor = '#d49a74',
-    hatColor = null,
-    apronColor = null,
     propType = null,
-  } = {}) {
-    const root = new THREE.Group();
-    const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.7 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.68 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.78 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.55 });
+    x = 0,
+    y = 0,
+    z = 0,
+    rotY = 0,
+    walkSpan = 0,
+    axis = 'x',
+    phase = 0,
+  } = {}, parentGroup) {
+    const anchor = new THREE.Group();
+    anchor.name = `InteriorRocketboxNPC_${role}`;
+    anchor.position.set(x, y, z);
+    anchor.rotation.y = rotY;
+    parentGroup.add(anchor);
 
-    const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
-    leftLeg.position.set(-0.11, 0.42, 0);
-    const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
-    rightLeg.position.set(0.11, 0.42, 0);
+    const entry = {
+      role,
+      preferredRole,
+      propType,
+      anchor,
+      clone: null,
+      animator: null,
+      baseX: x,
+      baseZ: z,
+      walkSpan,
+      axis,
+      phase,
+      palette: {
+        skin: skinColor,
+        jacket: shirtColor,
+        shirt: shirtColor,
+        pants: pantsColor,
+        shoe: '#16181e',
+        hair: '#1b1410',
+        cap: '#202634',
+        stubbleAmount: role === 'guard_patrol' || role === 'clerk' ? 0.5 : 0.1,
+      },
+    };
 
-    const leftShoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
-    leftShoe.position.set(0, -0.38, 0.03);
-    leftLeg.add(leftShoe);
-    const rightShoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
-    rightShoe.position.set(0, -0.38, 0.03);
-    rightLeg.add(rightShoe);
-
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.58, 0.24), shirtMat);
-    torso.position.set(0, 1.08, 0);
-
-    if (apronColor) {
-      const apron = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 0.68, 0.04),
-        new THREE.MeshStandardMaterial({ color: apronColor, roughness: 0.65 })
-      );
-      apron.position.set(0, -0.06, 0.13);
-      torso.add(apron);
+    if (!this._attachRocketboxActorToEntry(entry)) {
+      preloadRocketboxCast().then(() => {
+        if (!this._isDisposed && !entry.clone) {
+          this._attachRocketboxActorToEntry(entry);
+        }
+      }).catch(() => {});
     }
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), skinMat);
-    head.position.set(0, 1.54, 0);
-
-    if (hatColor === 'chef') {
-      const chefMat = new THREE.MeshStandardMaterial({ color: '#fafafa', roughness: 0.6 });
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.12, 12), chefMat);
-      band.position.set(0, 0.16, 0);
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), chefMat);
-      puff.position.set(0, 0.28, 0);
-      head.add(band, puff);
-    } else if (hatColor) {
-      const cap = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, 0.1, 0.3),
-        new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.6 })
-      );
-      cap.position.set(0, 0.14, 0.02);
-      head.add(cap);
-    }
-
-    const leftArmPivot = new THREE.Group();
-    leftArmPivot.position.set(-0.29, 1.32, 0);
-    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
-    leftArm.position.set(0, -0.24, 0);
-    leftArmPivot.add(leftArm);
-
-    const rightArmPivot = new THREE.Group();
-    rightArmPivot.position.set(0.29, 1.32, 0);
-    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
-    rightArm.position.set(0, -0.24, 0);
-    rightArmPivot.add(rightArm);
-
-    if (propType === 'knife') {
-      const knife = new THREE.Mesh(
-        new THREE.BoxGeometry(0.03, 0.04, 0.28),
-        new THREE.MeshStandardMaterial({ color: '#dce4ec', metalness: 0.85, roughness: 0.2 })
-      );
-      knife.position.set(0, -0.5, 0.15);
-      rightArmPivot.add(knife);
-    } else if (propType === 'spatula') {
-      const handle = new THREE.Mesh(
-        new THREE.BoxGeometry(0.03, 0.03, 0.24),
-        new THREE.MeshStandardMaterial({ color: '#22262e', roughness: 0.5 })
-      );
-      handle.position.set(0, -0.5, 0.14);
-      const blade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.1, 0.015, 0.12),
-        new THREE.MeshStandardMaterial({ color: '#cfd8e3', metalness: 0.9, roughness: 0.2 })
-      );
-      blade.position.set(0, -0.5, 0.3);
-      rightArmPivot.add(handle, blade);
-    } else if (propType === 'basket') {
-      const basket = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.26, 0.34),
-        new THREE.MeshStandardMaterial({ color: '#45b8ff', roughness: 0.55 })
-      );
-      basket.position.set(0, 1.0, 0.34);
-      const clothes = new THREE.Mesh(
-        new THREE.BoxGeometry(0.4, 0.14, 0.28),
-        new THREE.MeshStandardMaterial({ color: '#ff8ec6', roughness: 0.85 })
-      );
-      clothes.position.set(0, 1.12, 0.34);
-      root.add(basket, clothes);
-    }
-
-    root.add(leftLeg, rightLeg, torso, head, leftArmPivot, rightArmPivot);
-    root.traverse((o) => {
-      if (o.isMesh) o.castShadow = true;
-    });
-
-    return { root, leftLeg, rightLeg, leftArmPivot, rightArmPivot, head, torso };
+    this._staffNpcs.push(entry);
+    return entry;
   }
 
   /**
@@ -706,7 +735,7 @@ export class InteriorBuilder {
     const d = 18;
     const w = 22;
     const frontX = 24.35;
-    const centerX = frontX + d * 0.5; // 33.35 (back wall outer face at 42.35, strictly west of seawall 43.32)
+    const centerX = frontX + d * 0.5;
     const floorY = WORLD.curbHeight;
     const ceilY = 4.5;
     const wallH = ceilY - floorY;
@@ -877,29 +906,31 @@ export class InteriorBuilder {
       dinerGroup.add(patty);
     }
 
-    const chef = this._createAnimatedCharacter({
+    this._createRocketboxStaff({
+      role: 'chef',
+      preferredRole: 'companion_male',
       shirtColor: '#ffffff',
       pantsColor: '#252932',
-      apronColor: '#ffffff',
-      hatColor: 'chef',
       propType: 'knife',
-    });
-    chef.root.position.set(kitchenX + 1.1, floorY, cz - 2.4);
-    chef.root.rotation.y = -Math.PI / 2;
-    dinerGroup.add(chef.root);
-    this._staffNpcs.push({ role: 'chef', char: chef, phase: 0.3 });
+      x: kitchenX + 1.1,
+      y: floorY,
+      z: cz - 2.4,
+      rotY: -Math.PI / 2,
+      phase: 0.3,
+    }, dinerGroup);
 
-    const cook = this._createAnimatedCharacter({
+    this._createRocketboxStaff({
+      role: 'cook',
+      preferredRole: 'construction',
       shirtColor: '#f4f6fa',
       pantsColor: '#1d222c',
-      apronColor: '#c42138',
-      hatColor: 'chef',
       propType: 'spatula',
-    });
-    cook.root.position.set(kitchenX + 1.1, floorY, cz + 3.0);
-    cook.root.rotation.y = -Math.PI / 2;
-    dinerGroup.add(cook.root);
-    this._staffNpcs.push({ role: 'cook', char: cook, phase: 1.7 });
+      x: kitchenX + 1.1,
+      y: floorY,
+      z: cz + 3.0,
+      rotY: -Math.PI / 2,
+      phase: 1.7,
+    }, dinerGroup);
 
     const steamCount = 28;
     const steamGeo = new THREE.SphereGeometry(0.11, 7, 6);
@@ -1102,9 +1133,18 @@ export class InteriorBuilder {
 
     if (typeof this._lastContext?.onHeal === 'function') {
       this._lastContext.onHeal(dish.hp, dish.armor, dish.stamina);
+    } else if (typeof window !== 'undefined' && window.__combatSystem?.eatDish) {
+      window.__combatSystem.eatDish({ health: dish.hp, energy: dish.stamina, stamina: dish.stamina });
+      if (dish.armor > 0) {
+        window.__combatSystem.armor = Math.min(window.__combatSystem.maxArmor, window.__combatSystem.armor + dish.armor);
+        window.__combatSystem._emitSurvival?.();
+        window.__combatSystem._refreshHUD?.();
+      }
     }
-    if (typeof this._lastContext?.playerController?.applySpeedBoost === 'function' && dish.stamina >= 25) {
-      this._lastContext.playerController.applySpeedBoost(1.15, 30);
+
+    const pc = this._lastContext?.playerController || (typeof window !== 'undefined' ? window.__playerController : null);
+    if (typeof pc?.applySpeedBoost === 'function' && dish.stamina >= 25) {
+      pc.applySpeedBoost(1.15, 30);
     }
 
     this._showToast(
@@ -1124,7 +1164,7 @@ export class InteriorBuilder {
     const d = 20;
     const w = 22;
     const frontX = -75.5;
-    const centerX = frontX - d * 0.5; // -85.5 (clear of Downtown towers <= -98 and skyline >= -70)
+    const centerX = frontX - d * 0.5;
     const floorY = 0.08;
     const ceilY = 4.4;
     const wallH = ceilY - floorY;
@@ -1255,29 +1295,26 @@ export class InteriorBuilder {
     }
 
     const customerConfigs = [
-      { role: 'laundry_walk', x: centerX + 3.2, z: cz - 1.5, shirt: '#ff6ca8', prop: 'basket', walkSpan: 3.4, axis: 'x' },
-      { role: 'laundry_walk', x: centerX - 3.0, z: cz + 1.6, shirt: '#49d6c8', prop: 'basket', walkSpan: 2.8, axis: 'z' },
-      { role: 'laundry_fold', x: centerX + 0.6, z: cz - 2.9, shirt: '#ffcf48', prop: null, rotY: Math.PI },
-      { role: 'laundry_fold', x: centerX + 1.0, z: cz + 2.9, shirt: '#9b7aff', prop: null, rotY: 0 },
+      { role: 'laundry_walk', preferredRole: 'formal_female', x: centerX + 3.2, z: cz - 1.5, shirt: '#ff6ca8', prop: 'basket', walkSpan: 3.4, axis: 'x' },
+      { role: 'laundry_walk', preferredRole: 'companion_male', x: centerX - 3.0, z: cz + 1.6, shirt: '#49d6c8', prop: 'basket', walkSpan: 2.8, axis: 'z' },
+      { role: 'laundry_fold', preferredRole: 'companion_female', x: centerX + 0.6, z: cz - 2.9, shirt: '#ffcf48', prop: null, rotY: Math.PI },
+      { role: 'laundry_fold', preferredRole: 'construction', x: centerX + 1.0, z: cz + 2.9, shirt: '#9b7aff', prop: null, rotY: 0 },
     ];
     for (const [idx, cfg] of customerConfigs.entries()) {
-      const cust = this._createAnimatedCharacter({
+      this._createRocketboxStaff({
+        role: cfg.role,
+        preferredRole: cfg.preferredRole,
         shirtColor: cfg.shirt,
         pantsColor: '#253142',
         propType: cfg.prop,
-      });
-      cust.root.position.set(cfg.x, floorY, cfg.z);
-      if (typeof cfg.rotY === 'number') cust.root.rotation.y = cfg.rotY;
-      laundryGroup.add(cust.root);
-      this._staffNpcs.push({
-        role: cfg.role,
-        char: cust,
-        baseX: cfg.x,
-        baseZ: cfg.z,
+        x: cfg.x,
+        y: floorY,
+        z: cfg.z,
+        rotY: cfg.rotY ?? 0,
         walkSpan: cfg.walkSpan || 0,
         axis: cfg.axis || 'x',
         phase: idx * 1.4,
-      });
+      }, laundryGroup);
     }
 
     const laundryLight = new THREE.PointLight('#e8fbff', 24, 24, 1.35);
@@ -1356,7 +1393,6 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     ammuGroup.add(floor);
 
-    // Seamless apron connecting Ammu-Nation door to Plaza edge at z = 24
     const entryApron = new THREE.Mesh(
       new THREE.BoxGeometry(doorWidth + 3.2, 0.16, 6.5),
       new THREE.MeshStandardMaterial({ color: '#cfc4b2', roughness: 0.6 })
@@ -1426,15 +1462,17 @@ export class InteriorBuilder {
       }
     }
 
-    const clerk = this._createAnimatedCharacter({
+    this._createRocketboxStaff({
+      role: 'clerk',
+      preferredRole: 'construction',
       shirtColor: '#4c573c',
       pantsColor: '#22262e',
-      hatColor: '#b83232',
-    });
-    clerk.root.position.set(centerX, floorY, counterZ + 1.2);
-    clerk.root.rotation.y = Math.PI;
-    ammuGroup.add(clerk.root);
-    this._staffNpcs.push({ role: 'clerk', char: clerk, phase: 0.8 });
+      x: centerX,
+      y: floorY,
+      z: counterZ + 1.2,
+      rotY: Math.PI,
+      phase: 0.8,
+    }, ammuGroup);
 
     const benchZ = partZ + 2.2;
     this._registerWallBox(centerX, floorY + 0.48, benchZ, 15.0, 0.96, 1.0, woodMat, ammuGroup, { castShadow: false });
@@ -1460,6 +1498,11 @@ export class InteriorBuilder {
       ammuGroup.add(target);
       this._rangeTargets.push({ mesh: target, baseZ: target.position.z, phase: lx * 0.35 });
     }
+
+    // Missing right lane divider completing the 3rd shooting lane
+    const rightLaneDivider = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 2.6), wallMat);
+    rightLaneDivider.position.set(centerX + 7.8, floorY + 1.1, benchZ + 1.0);
+    ammuGroup.add(rightLaneDivider);
 
     const showLight = new THREE.PointLight('#ffe8c8', 22, 22, 1.35);
     showLight.position.set(centerX, floorY + 3.6, frontZ + 4.5);
@@ -1549,9 +1592,24 @@ export class InteriorBuilder {
               }
             }
             this._emitEvent('vice:weapon-purchased', { item, ownedWeapons: [...owned], cost });
+
             if (typeof this._lastContext?.onWeaponPurchase === 'function') {
               this._lastContext.onWeaponPurchase(item);
+            } else if (typeof window !== 'undefined' && window.__combatSystem) {
+              const cs = window.__combatSystem;
+              if (item.type === 'weapon' && item.slot) {
+                cs.unlockWeapon(item.slot, item.ammo ?? 60);
+              } else if (item.type === 'armor') {
+                cs.armor = cs.maxArmor;
+                cs._emitSurvival?.();
+                cs._refreshHUD?.();
+              } else if (item.type === 'ammo') {
+                for (const s of [2, 3, 4, 5]) {
+                  if (cs.unlocked[s]) cs.unlockWeapon(s, 999);
+                }
+              }
             }
+
             this._playEffectTone([330, 440, 660], 0.16);
             this._showToast(`EQUIPPED: ${item.name.toUpperCase()} (-$${cost})`, 'rgba(255,207,72,0.9)');
             btn.textContent = (item.type === 'weapon' || item.type === 'melee')
@@ -1606,7 +1664,6 @@ export class InteriorBuilder {
     floor.receiveShadow = true;
     bankGroup.add(floor);
 
-    // Seamless apron connecting Bank door to Plaza edge at z = -24
     const entryApron = new THREE.Mesh(new THREE.BoxGeometry(doorWidth + 3.2, 0.16, 6.5), marbleWallMat);
     entryApron.position.set(centerX, floorY * 0.5, frontZ + 3.25);
     entryApron.receiveShadow = true;
@@ -1656,15 +1713,28 @@ export class InteriorBuilder {
     brassRail.position.set(centerX + 4.45, floorY + 1.44, cz - 1.6);
     bankGroup.add(brassRail);
 
-    const guard1 = this._createAnimatedCharacter({ shirtColor: '#25395c', pantsColor: '#171c26', hatColor: '#1b2840' });
-    guard1.root.position.set(centerX - 4.2, floorY, frontZ - 3.6);
-    bankGroup.add(guard1.root);
-    this._staffNpcs.push({ role: 'guard_patrol', char: guard1, baseX: centerX - 4.2, baseZ: frontZ - 3.6, walkSpan: 2.6, phase: 0.4 });
+    this._createRocketboxStaff({
+      role: 'guard_patrol',
+      preferredRole: 'police_male',
+      shirtColor: '#25395c',
+      pantsColor: '#171c26',
+      x: centerX - 4.2,
+      y: floorY,
+      z: frontZ - 3.6,
+      walkSpan: 2.6,
+      phase: 0.4,
+    }, bankGroup);
 
-    const guard2 = this._createAnimatedCharacter({ shirtColor: '#25395c', pantsColor: '#171c26', hatColor: '#1b2840' });
-    guard2.root.position.set(centerX + 3.2, floorY, cz - 3.4);
-    bankGroup.add(guard2.root);
-    this._staffNpcs.push({ role: 'guard_watch', char: guard2, phase: 2.1 });
+    this._createRocketboxStaff({
+      role: 'guard_watch',
+      preferredRole: 'police_female',
+      shirtColor: '#25395c',
+      pantsColor: '#171c26',
+      x: centerX + 3.2,
+      y: floorY,
+      z: cz - 3.4,
+      phase: 2.1,
+    }, bankGroup);
 
     const vaultFrame = new THREE.Mesh(
       new THREE.CylinderGeometry(1.75, 1.75, 0.35, 24),
@@ -1771,6 +1841,9 @@ export class InteriorBuilder {
           this._emitEvent('vice:wanted-increase', { stars: 2, reason: 'Bank Vault Breach' });
           if (typeof this._lastContext?.onWantedIncrease === 'function') {
             this._lastContext.onWantedIncrease(2);
+          } else if (typeof window !== 'undefined' && window.__policeSystem) {
+            const ps = window.__policeSystem;
+            ps.setWantedLevel(Math.min(5, (ps.stars || 0) + 2));
           }
           this._playEffectTone([330, 440, 660, 880], 0.22, 'sawtooth', 0.08);
           this._showToast('VAULT BREACHED! +$1,800 $ CREDITS · WANTED LEVEL INCREASED!', 'rgba(255,95,95,0.9)');
@@ -1796,7 +1869,7 @@ export class InteriorBuilder {
     const d = 21;
     const w = 24;
     const frontX = -75.5;
-    const centerX = frontX - d * 0.5; // -86.0
+    const centerX = frontX - d * 0.5;
     const floorY = 0.08;
     const ceilY = 4.5;
     const wallH = ceilY - floorY;
@@ -1842,7 +1915,6 @@ export class InteriorBuilder {
     this._registerWallBox(centerX, wallCy, cz - w * 0.5 + 0.35, d, wallH, 0.7, wallMat, safeGroup, { occluder: true });
     this._registerWallBox(centerX, wallCy, cz + w * 0.5 - 0.35, d, wallH, 0.7, wallMat, safeGroup, { occluder: true });
 
-    // Shortened front East wall segments leaving full 4.2m double door ([cz-2.1..cz+2.1]) & 5.4m garage bay completely clear
     this._registerWallBox(frontX, wallCy, cz + 7.1, 0.7, wallH, 9.8, exteriorMat, safeGroup);
     this._registerWallBox(frontX, wallCy, cz - 3.8, 0.7, wallH, 3.2, exteriorMat, safeGroup);
     this._registerWallBox(frontX, wallCy, cz - 11.4, 0.7, wallH, 1.2, exteriorMat, safeGroup);
@@ -1873,7 +1945,6 @@ export class InteriorBuilder {
     this._registerWallBox(centerX + 4.4, wallCy, cz - 4.4, 9.6, wallH, 0.45, wallMat, safeGroup);
     this._registerWallBox(centerX - 5.4, wallCy, cz - 1.0, 9.0, wallH, 0.45, wallMat, safeGroup);
 
-    // LIVING ROOM + Live 3D TV (throttled 12 FPS)
     const rug = new THREE.Mesh(
       new THREE.BoxGeometry(5.6, 0.03, 5.0),
       new THREE.MeshStandardMaterial({ color: '#275b66', roughness: 0.92 })
@@ -1921,7 +1992,6 @@ export class InteriorBuilder {
       },
     });
 
-    // WALK-IN WARDROBE
     const rackX = centerX - 5.2;
     const rackZ = cz - 7.4;
     const rackMetal = new THREE.MeshStandardMaterial({ color: '#d4dce6', roughness: 0.25, metalness: 0.85 });
@@ -1957,10 +2027,11 @@ export class InteriorBuilder {
       onUse: ({ playerController }) => {
         this._outfitIndex = (this._outfitIndex + 1) % SAFEHOUSE_OUTFIT_PALETTES.length;
         const pal = SAFEHOUSE_OUTFIT_PALETTES[this._outfitIndex];
-        if (typeof playerController?.cycleOutfitPalette === 'function') {
-          playerController.cycleOutfitPalette(pal);
+        const pc = playerController || (typeof window !== 'undefined' ? window.__playerController : null);
+        if (typeof pc?.cycleOutfitPalette === 'function') {
+          pc.cycleOutfitPalette(pal);
         } else {
-          this._applyPaletteToActivePlayer(pal);
+          this._applyPaletteToActivePlayer(pal, pc);
         }
         this._emitEvent('vice:outfit-cycled', pal);
         this._playEffectTone([523.25, 659.25], 0.15);
@@ -1968,7 +2039,6 @@ export class InteriorBuilder {
       },
     });
 
-    // MASTER BEDROOM
     const bedX = centerX - 5.8;
     const bedZ = cz + 5.6;
     this._registerWallBox(bedX, floorY + 0.34, bedZ, 3.2, 0.68, 2.6, woodMat, safeGroup, { castShadow: false });
@@ -1993,23 +2063,26 @@ export class InteriorBuilder {
       prompt: '[E] Master Bed · Save Progress & Rest 6 Hours',
       onUse: () => {
         if (typeof window !== 'undefined') {
-          window.__viceStats = { ...(window.__viceStats || {}), hp: 100, stamina: 100 };
+          window.__viceStats = { ...(window.__viceStats || {}), hp: 100, health: 100, stamina: 100, dead: false };
           window.__viceGameHour = ((window.__viceGameHour ?? 14) + 6) % 24;
           this._emitEvent('vice:time-advance', { hours: 6, hour: window.__viceGameHour });
           this._emitEvent('vice:game-saved', { location: 'Starlight Safehouse Mansion' });
         }
         if (typeof this._lastContext?.onWantedCooldown === 'function') {
           this._lastContext.onWantedCooldown(5);
+        } else if (typeof window !== 'undefined' && window.__policeSystem) {
+          window.__policeSystem.setWantedLevel(0);
         }
         if (typeof this._lastContext?.onHeal === 'function') {
           this._lastContext.onHeal(100, 0, 100);
+        } else if (typeof window !== 'undefined' && window.__combatSystem) {
+          window.__combatSystem.eatDish({ health: 100, energy: 100, stamina: 100 });
         }
         this._playEffectTone([392.0, 523.25, 659.25], 0.25);
         this._showToast('GAME SAVED · RESTED 6 HOURS · HEALTH RESTORED & WANTED CLEARED', 'rgba(116,255,186,0.92)');
       },
     });
 
-    // ATTACHED GARAGE
     const garX = centerX + 4.4;
     const garZ = cz - 8.2;
     const garTex = this._createCheckerFloorTexture('#2b303a', '#1b1f27', 8);
@@ -2115,7 +2188,7 @@ export class InteriorBuilder {
     const w = 22;
     const d = 18;
     const frontX = 24.35;
-    const centerX = frontX + d * 0.5; // 33.35 (strictly west of seawall 43.32)
+    const centerX = frontX + d * 0.5;
     const floorY = WORLD.curbHeight;
     const ceilY = 4.4;
     const wallH = ceilY - floorY;
@@ -2211,8 +2284,9 @@ export class InteriorBuilder {
       radius: 2.6,
       prompt: '[E] Energy Drink (+25% Sprint Speed · 60s)',
       onUse: ({ playerController }) => {
-        if (typeof playerController?.applySpeedBoost === 'function') {
-          playerController.applySpeedBoost(1.25, 60);
+        const pc = playerController || (typeof window !== 'undefined' ? window.__playerController : null);
+        if (typeof pc?.applySpeedBoost === 'function') {
+          pc.applySpeedBoost(1.25, 60);
         }
         if (typeof window !== 'undefined') {
           window.__viceSprintBoost = { multiplier: 1.25, expiresAt: performance.now() + 60000 };
@@ -2236,7 +2310,30 @@ export class InteriorBuilder {
     this.buildClubVice();
   }
 
-  _applyPaletteToActivePlayer(palette) {
+  _applyPaletteToActivePlayer(palette, pc = null) {
+    const activeChar = pc?.getActive?.();
+    if (activeChar?.pivot) {
+      activeChar.pivot.traverse((obj) => {
+        if (!obj.isMesh && !obj.isSkinnedMesh) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (m.userData?.viceStreetwear) {
+            m.userData.viceStreetwear.jacketColor.set(palette.primary);
+            m.userData.viceStreetwear.pantsColor.set(palette.accent);
+            m.userData.viceStreetwear.shirtColor.set(palette.secondary);
+          } else if (m.userData?.rocketboxEnhance) {
+            m.userData.rocketboxEnhance.jacketTint.set(palette.primary);
+            m.userData.rocketboxEnhance.pantsTint.set(palette.accent);
+            m.userData.rocketboxEnhance.tintWeight = 0.28;
+          } else if (m.color && !/skin|face|eye|hair|shoe|sole/i.test(m.name || '')) {
+            m.color.set(palette.primary);
+          }
+        }
+      });
+      return true;
+    }
+
     const heroNames = ['PlayerMale', 'PlayerFemale', 'Protagonist', 'Marcus', 'Lucia'];
     let applied = false;
     this.scene.traverse((obj) => {
@@ -2270,7 +2367,7 @@ export class InteriorBuilder {
   }
 
   handleInteract() {
-    if (!this._activePrompt) return false;
+    if (!this._activePrompt || this._modalOpen) return false;
     this._triggerActiveInteraction();
     return true;
   }
@@ -2295,45 +2392,36 @@ export class InteriorBuilder {
 
   update(dt, elapsed, context = {}) {
     if (this._isDisposed) return;
-    this._lastContext = context || {};
-    const playerPos = context?.playerPos || null;
+    this._lastContext = { ...this._baseCallbacks, ...(context || {}) };
+    const playerPos = this._lastContext?.playerPos || null;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
 
     for (let i = 0; i < this._staffNpcs.length; i++) {
       const n = this._staffNpcs[i];
       const t = safeElapsed + n.phase;
-      if (n.role === 'chef') {
-        n.char.rightArmPivot.rotation.x = -0.7 + Math.sin(t * 9.5) * 0.42;
-        n.char.head.rotation.x = 0.18;
-      } else if (n.role === 'cook') {
-        const flip = Math.sin(t * (3.5 + this._dinerCookIntensity * 2.5));
-        n.char.rightArmPivot.rotation.x = -0.85 + flip * 0.55;
-        n.char.torso.rotation.y = Math.sin(t * 1.8) * 0.12;
-      } else if (n.role === 'laundry_walk') {
+      if (n.role === 'laundry_walk') {
         const wave = Math.sin(t * 0.85);
         const dir = Math.cos(t * 0.85) >= 0 ? 1 : -1;
         if (n.axis === 'x') {
-          n.char.root.position.x = n.baseX + wave * n.walkSpan;
-          n.char.root.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          n.anchor.position.x = n.baseX + wave * n.walkSpan;
+          n.anchor.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
         } else {
-          n.char.root.position.z = n.baseZ + wave * n.walkSpan;
-          n.char.root.rotation.y = dir > 0 ? 0 : Math.PI;
+          n.anchor.position.z = n.baseZ + wave * n.walkSpan;
+          n.anchor.rotation.y = dir > 0 ? 0 : Math.PI;
         }
-        n.char.leftLeg.rotation.x = Math.sin(t * 5.2) * 0.42;
-        n.char.rightLeg.rotation.x = -Math.sin(t * 5.2) * 0.42;
-      } else if (n.role === 'laundry_fold') {
-        n.char.leftArmPivot.rotation.x = -0.8 + Math.sin(t * 3.0) * 0.25;
-        n.char.rightArmPivot.rotation.x = -0.8 - Math.sin(t * 3.0) * 0.25;
+        n.animator?.play('walk', { fadeDuration: 0.2, timeScale: 0.95 });
       } else if (n.role === 'guard_patrol') {
         const offset = Math.sin(t * 0.6) * n.walkSpan;
-        n.char.root.position.x = n.baseX + offset;
-        n.char.root.rotation.y = Math.cos(t * 0.6) >= 0 ? Math.PI / 2 : -Math.PI / 2;
-        n.char.leftLeg.rotation.x = Math.sin(t * 4.0) * 0.35;
-        n.char.rightLeg.rotation.x = -Math.sin(t * 4.0) * 0.35;
-      } else if (n.role === 'clerk' || n.role === 'guard_watch') {
-        n.char.head.rotation.y = Math.sin(t * 0.9) * 0.35;
+        n.anchor.position.x = n.baseX + offset;
+        n.anchor.rotation.y = Math.cos(t * 0.6) >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        n.animator?.play('walk', { fadeDuration: 0.2, timeScale: 0.85 });
+      } else if (n.role === 'chef' || n.role === 'cook' || n.role === 'laundry_fold') {
+        n.animator?.play('idle', { fadeDuration: 0.2, timeScale: 1.0 + this._dinerCookIntensity * 0.25 });
+      } else {
+        n.animator?.play('idle', { fadeDuration: 0.2, timeScale: 1.0 });
       }
+      n.animator?.update(safeDt);
     }
 
     for (let i = 0; i < this._washerDrums.length; i++) {
@@ -2390,7 +2478,6 @@ export class InteriorBuilder {
       rt.mesh.position.z = rt.baseZ + Math.sin(safeElapsed * 1.4 + rt.phase) * 0.9;
     }
 
-    // Throttled 12 FPS TV canvas texture updates (needsUpdate only when frame advances)
     this._tvAnimAccum += safeDt;
     if (this._tvAnimAccum >= 1 / 12) {
       this._tvAnimAccum = 0;
@@ -2440,7 +2527,7 @@ export class InteriorBuilder {
     let bestItem = null;
     let bestDist = Infinity;
 
-    if (playerPos && !context?.inVehicle && !this._modalOpen) {
+    if (playerPos && !this._lastContext?.inVehicle && !this._modalOpen) {
       for (const item of this.interactables) {
         const dx = playerPos.x - item.x;
         const dz = playerPos.z - item.z;
@@ -2470,8 +2557,13 @@ export class InteriorBuilder {
         this._safehouseCooldownAccum += safeDt;
         if (this._safehouseCooldownAccum >= 1.0) {
           this._safehouseCooldownAccum = 0;
-          if (typeof context?.onWantedCooldown === 'function') {
-            context.onWantedCooldown(1);
+          if (typeof this._lastContext?.onWantedCooldown === 'function') {
+            this._lastContext.onWantedCooldown(1);
+          } else if (typeof window !== 'undefined' && window.__policeSystem && window.__policeSystem.stars > 0) {
+            window.__policeSystem.evadeTimer = (window.__policeSystem.evadeTimer || 0) + 2.0;
+            if (window.__policeSystem.evadeTimer >= window.__policeSystem.evadeRequired) {
+              window.__policeSystem.setWantedLevel(0);
+            }
           }
           this._emitEvent('vice:safehouse-cooldown', { active: true });
         }
@@ -2527,6 +2619,12 @@ export class InteriorBuilder {
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
     }
+
+    for (const s of this._staffNpcs) {
+      s.animator?.dispose?.();
+      s.clone?.dispose?.();
+    }
+    this._staffNpcs.length = 0;
 
     for (const body of this._physicsBodies) {
       this.physicsWorld?.removeBody?.(body);

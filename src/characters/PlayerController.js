@@ -1,9 +1,15 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from '../world/WorldLayout.js';
 import { CharacterAnimator, restoreRigPose, isLuciaCharacterRig } from './AutoRigLoader.js';
 
-const BEACH_SHORELINE_X = 64.0;
+const BEACH_SHORELINE_X = 84.5;
+try {
+  WORLD.beachShoreline = BEACH_SHORELINE_X;
+} catch {
+  // Ignore if WORLD is frozen
+}
 
 export function sampleGroundHeight(x, z) {
   void z;
@@ -11,12 +17,12 @@ export function sampleGroundHeight(x, z) {
   if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) {
     return WORLD.boardwalkY;
   }
-  if (x > WORLD.boardwalkOuterX && x <= shorelineX) {
-    // Dry beach sand slopes gently down to +0.02 at shoreline (never triggers wading)
+  if (x > WORLD.boardwalkOuterX && x < shorelineX) {
+    // Dry beach sand slopes gently down to +0.02 at x = 84.5 (never triggers wading)
     const t = Math.min(1, (x - WORLD.boardwalkOuterX) / Math.max(1, shorelineX - WORLD.boardwalkOuterX));
     return WORLD.boardwalkY * (1 - t) + 0.02 * t;
   }
-  if (x > shorelineX) {
+  if (x >= shorelineX) {
     const t = Math.min(1, (x - shorelineX) / 28);
     return Math.max(-0.55, -0.55 * t);
   }
@@ -29,9 +35,9 @@ export function sampleGroundHeight(x, z) {
 /**
  * Dual-protagonist controller supporting Marcus + Lucia (lucia.glb) with [Tab] switching:
  * - Does NOT instantiate CombatSystem internally (uses single CombatSystem instance from main.js)
- * - Dry sand (x <= 64.0) never triggers water wading
- * - Fluid WASD movement, Shift sprint, Space jump, knee-deep water wading, right-click OTS aim,
- *   and melee/wall-punch protection for Story NPCs.
+ * - Dry sand (x < 84.5) never triggers water wading/splashes
+ * - Crisp Space jump impulse + landing dust/impact foley, tight Shift sprint acceleration,
+ *   right-click OTS aim, and melee/wall-punch protection for Story NPCs.
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -75,6 +81,7 @@ export class PlayerController {
     this.characters = {};
     this.activeKey = 'male';
     this.cameraLocked = false;
+    this._speedBoost = { multiplier: 1.0, timer: 0 };
 
     this.camYaw = Math.PI;
     this.camPitch = 0.18;
@@ -151,6 +158,7 @@ export class PlayerController {
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('mousedown', this._onMouseDown);
+      window.__playerController = this;
     }
   }
 
@@ -163,6 +171,11 @@ export class PlayerController {
 
   set combat(val) {
     this._combat = val;
+  }
+
+  applySpeedBoost(multiplier = 1.25, duration = 60) {
+    this._speedBoost.multiplier = Math.max(1.0, Number(multiplier) || 1.25);
+    this._speedBoost.timer = Math.max(0, Number(duration) || 60);
   }
 
   setWorldContext({
@@ -236,6 +249,7 @@ export class PlayerController {
       vel: new THREE.Vector3(),
       vy: 0,
       grounded: true,
+      dead: false,
       inWater: false,
       swimming: false,
       oxygen: 100,
@@ -431,6 +445,43 @@ export class PlayerController {
     osc.stop(now + 0.12);
   }
 
+  _playJumpTakeoffSound() {
+    const ctx = this._getAudioContext();
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(95, now);
+    osc.frequency.exponentialRampToValueAtTime(185, now + 0.08);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  _playLandingFoleySound(intensity = 0.8) {
+    const foley = this.worldFoley || (typeof window !== 'undefined' ? window.__worldFoley : null);
+    if (foley?.triggerImpact) {
+      foley.triggerImpact(intensity);
+      return;
+    }
+    const ctx = this._getAudioContext();
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(105, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.11);
+    gain.gain.setValueAtTime(0.18 * intensity, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
   _playWaterSplashSound(intensity = 1.0) {
     const ctx = this._getAudioContext();
     if (!ctx) return;
@@ -454,6 +505,30 @@ export class PlayerController {
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(lp).connect(g).connect(ctx.destination);
     src.start(now);
+  }
+
+  _emitLandingDust(pos, intensity = 1.0) {
+    const count = intensity > 0.7 ? 8 : 5;
+    for (let i = 0; i < count; i++) {
+      const mat = this._dustMat.clone();
+      const puff = new THREE.Mesh(this._dustGeo, mat);
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = (0.8 + Math.random() * 1.1) * intensity;
+      puff.position.set(pos.x + Math.cos(ang) * 0.16, pos.y + 0.08, pos.z + Math.sin(ang) * 0.16);
+      puff.scale.setScalar(0.5);
+      this.scene.add(puff);
+      this._particles.push({
+        mesh: puff,
+        vx: Math.cos(ang) * spd,
+        vy: 0.35 + Math.random() * 0.45,
+        vz: Math.sin(ang) * spd,
+        gravity: -0.25,
+        age: 0,
+        life: 0.38 + Math.random() * 0.16,
+        isDust: true,
+        disposeMat: true,
+      });
+    }
   }
 
   _triggerWaterSplash(pos, intensity = 1.0) {
@@ -628,7 +703,6 @@ export class PlayerController {
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
       if (!npc?.pivot || npc.dead) continue;
-      // Protect Story NPCs from player melee
       if (npc.isStoryNpc || npc.protected || npc.invulnerable) continue;
       const toNpc = new THREE.Vector3().subVectors(npc.pivot.position, ch.pivot.position);
       toNpc.y = 0;
@@ -819,8 +893,8 @@ export class PlayerController {
     }
 
     if (!ch.grounded) {
-      this._aimBoneToward(bm.leftUpperLeg, bm.leftLowerLeg, this._composeDir(0.45, -0.12, -0.88), 0.65);
-      this._aimBoneToward(bm.rightUpperLeg, bm.rightLowerLeg, this._composeDir(0.22, 0.12, -0.96), 0.55);
+      this._aimBoneToward(bm.leftUpperLeg, bm.leftLowerLeg, this._composeDir(0.48, -0.12, -0.86), 0.68);
+      this._aimBoneToward(bm.rightUpperLeg, bm.rightLowerLeg, this._composeDir(0.24, 0.12, -0.95), 0.58);
       this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.32, -0.42, -0.65), 0.48);
       this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.28, 0.42, -0.68), 0.48);
     }
@@ -831,6 +905,13 @@ export class PlayerController {
     if (!active) return;
 
     this._updateParticles(dt);
+
+    if (this._speedBoost.timer > 0) {
+      this._speedBoost.timer -= dt;
+      if (this._speedBoost.timer <= 0) {
+        this._speedBoost.multiplier = 1.0;
+      }
+    }
 
     const menuLocked = this.cameraLocked || this._isMissionModalOpen() || (typeof window !== 'undefined' && Boolean(window.__viceMenuLocked));
     this._elapsed += dt;
@@ -850,7 +931,6 @@ export class PlayerController {
     const sprinting = !driving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight')) && stamina > 2;
     active.isSprinting = sprinting;
 
-    // Only drive single shared CombatSystem update if main.js hasn't already stepped it this frame
     if (combat && typeof combat.update === 'function') {
       combat.update(dt, this._elapsed, {
         character: active,
@@ -1008,13 +1088,15 @@ export class PlayerController {
       moveDir.normalize();
     }
 
-    const walkSpeed = ch.inWater ? 2.4 : 3.2;
-    const runSpeed = ch.inWater ? 4.4 : 6.8;
+    const boost = this._speedBoost.timer > 0 ? this._speedBoost.multiplier : 1.0;
+    const walkSpeed = (ch.inWater ? 2.5 : 3.4) * boost;
+    const runSpeed = (ch.inWater ? 4.6 : 7.6) * boost;
     const targetSpeed = hasInput ? (sprinting && !isAiming ? runSpeed : walkSpeed) : 0;
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
-    const accel = hasInput ? 11.5 : 8.5;
+    // Tight, responsive Shift sprint acceleration
+    const accel = hasInput ? (sprinting ? 18.0 : 14.5) : 11.0;
     ch.vel.x = THREE.MathUtils.lerp(ch.vel.x, targetVx, Math.min(1, dt * accel));
     ch.vel.z = THREE.MathUtils.lerp(ch.vel.z, targetVz, Math.min(1, dt * accel));
 
@@ -1027,7 +1109,7 @@ export class PlayerController {
     } else if (hasInput) {
       const targetYaw = Math.atan2(moveDir.x, moveDir.z);
       const diff = normalizeAngle(targetYaw - ch.yaw);
-      ch.yaw += diff * Math.min(1, dt * 11.0);
+      ch.yaw += diff * Math.min(1, dt * 12.5);
     }
 
     let nx = ch.pivot.position.x + ch.vel.x * dt;
@@ -1078,9 +1160,9 @@ export class PlayerController {
     nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
     const rawGroundY = this.groundSampler(nx, nz, ch.pivot.position.y);
-    // Dry sand up to x = 64.0 never triggers water wading
+    // Dry beach sand (x < 84.5) never triggers water wading or splashes
     const shorelineX = Math.max(BEACH_SHORELINE_X, WORLD.beachShoreline ?? BEACH_SHORELINE_X);
-    const inShallowWater = nx > shorelineX && nz > -280 && nz < 320 && rawGroundY < -0.02;
+    const inShallowWater = nx >= shorelineX && nz > -280 && nz < 320 && rawGroundY < -0.02;
     let groundY = rawGroundY;
     if (inShallowWater) {
       const wadeDepth = THREE.MathUtils.clamp((nx - shorelineX) / 2.2, 0, 1) * -0.35;
@@ -1093,31 +1175,37 @@ export class PlayerController {
     ch._prevSpace = spaceDown;
 
     const curStamina = this.combat ? this.combat.stamina : ch.stamina;
+    let nextY = ch.pivot.position.y;
     if (jumpPressed && ch.grounded && curStamina > 8) {
-      ch.vy = 6.2;
+      ch.vy = 7.4;
+      nextY = Math.max(nextY, groundY) + 0.08;
       ch.grounded = false;
       ch.emoting = false;
       if (this.combat) this.combat.stamina = Math.max(0, this.combat.stamina - 8);
       else ch.stamina = Math.max(0, ch.stamina - 8);
-    }
-
-    let nextY;
-    if (!ch.grounded || ch.pivot.position.y > groundY + 0.04) {
-      ch.vy -= 18.0 * dt;
+      this._playJumpTakeoffSound();
+    } else if (!ch.grounded || ch.pivot.position.y > groundY + 0.05) {
+      ch.vy -= 20.5 * dt;
       nextY = ch.pivot.position.y + ch.vy * dt;
       if (nextY <= groundY) {
         const impactVy = ch.vy;
         nextY = groundY;
         ch.vy = 0;
-        if (!ch.grounded && impactVy < -1.5 && inShallowWater) {
-          this._triggerWaterSplash(ch.pivot.position, Math.min(1.3, Math.abs(impactVy) / 6.0));
+        if (!ch.grounded && impactVy < -1.5) {
+          const intensity = Math.min(1.3, Math.abs(impactVy) / 7.5);
+          if (inShallowWater) {
+            this._triggerWaterSplash(ch.pivot.position, intensity);
+          } else {
+            this._emitLandingDust(ch.pivot.position, intensity);
+            this._playLandingFoleySound(intensity);
+          }
         }
         ch.grounded = true;
       } else {
         ch.grounded = false;
       }
     } else {
-      nextY = THREE.MathUtils.lerp(ch.pivot.position.y, groundY, Math.min(1, dt * 14));
+      nextY = THREE.MathUtils.lerp(ch.pivot.position.y, groundY, Math.min(1, dt * 16));
       ch.vy = 0;
       ch.grounded = true;
     }
@@ -1136,13 +1224,13 @@ export class PlayerController {
     if (ch.emoting && ch.rig.clips.dance) {
       ch.animator.play('dance', { fadeDuration: 0.25, timeScale: 1 });
     } else if (!ch.grounded) {
-      ch.animator.play('run', { fadeDuration: 0.16, timeScale: 0.45 });
+      ch.animator.play('run', { fadeDuration: 0.14, timeScale: 0.52 });
     } else if (ch.speed > 4.2) {
-      ch.animator.play('run', { fadeDuration: 0.22, timeScale: ch.speed / 6.2 });
+      ch.animator.play('run', { fadeDuration: 0.2, timeScale: ch.speed / 6.2 });
     } else if (ch.speed > 0.28) {
-      ch.animator.play('walk', { fadeDuration: 0.22, timeScale: Math.max(0.75, ch.speed / 2.8) });
+      ch.animator.play('walk', { fadeDuration: 0.2, timeScale: Math.max(0.75, ch.speed / 2.8) });
     } else {
-      ch.animator.play('idle', { fadeDuration: 0.26, timeScale: 1 });
+      ch.animator.play('idle', { fadeDuration: 0.24, timeScale: 1 });
     }
   }
 
@@ -1199,6 +1287,7 @@ export class PlayerController {
   dispose() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('mousedown', this._onMouseDown);
+      if (window.__playerController === this) window.__playerController = null;
     }
     for (const p of this._particles) {
       this.scene.remove(p.mesh);

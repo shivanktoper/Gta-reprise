@@ -1,5 +1,11 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
+import {
+  buildSemanticBoneMap,
+  captureRigRestPose,
+  restoreRigPose,
+} from '../characters/AutoRigLoader.js';
 
 const HELI_SPAWNS = [
   { id: 'heli_downtown', label: 'Downtown Helipad', x: -112, y: 0.44, z: -104, yaw: 0.4, paint: '#1d2b3a', accent: '#3cf2ff' },
@@ -8,18 +14,19 @@ const HELI_SPAWNS = [
 ];
 
 const BOAT_SPAWNS = [
-  { id: 'boat_marina_a', label: 'Vice Harbor Slip A', x: 68, y: 0.0, z: -172, yaw: -Math.PI * 0.5, hull: '#f4f6fa', stripe: '#ff3b7f' },
-  { id: 'boat_marina_b', label: 'Vice Harbor Slip B', x: 68, y: 0.0, z: -210, yaw: -Math.PI * 0.5, hull: '#171c26', stripe: '#3cf2ff' },
-  { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 74, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
+  { id: 'boat_marina_a', label: 'Vice Harbor Slip A', x: 94, y: 0.0, z: -172, yaw: -Math.PI * 0.5, hull: '#f4f6fa', stripe: '#ff3b7f' },
+  { id: 'boat_marina_b', label: 'Vice Harbor Slip B', x: 96, y: 0.0, z: -210, yaw: -Math.PI * 0.5, hull: '#171c26', stripe: '#3cf2ff' },
+  { id: 'boat_ocean', label: 'Vice Beach Offshore', x: 98, y: 0.0, z: 36, yaw: Math.PI, hull: '#f7efe6', stripe: '#ff9f43' },
 ];
+
+const BOAT_WATER_MIN_X = 87.0;
 
 /**
  * Flyable Helicopters & Drivable Speedboats for Vice City.
- * - Accepts (scene, physicsWorld, options) OR legacy (scene, options)
- * - Helicopters spawn at Downtown Helipad, Vice Harbor, and Desert Airstrip
- * - Speedboats remain strictly in water (x > 66) & exit cleanly onto nearest dock/shore
- * - [F] Board / Exit, [W/S] Collective / Throttle, [A/D] Yaw / Rudder,
- *   [Arrow Keys] Pitch & Camera-Aligned Roll/Strafe, [L] Helicopter Searchlight
+ * - Fixed ArrowLeft/ArrowRight strafe & bank orientation relative to camera view
+ * - Poses pilot skeleton bones onto seated flight / helm controls
+ * - Speedboats spawn in deep harbor water (x >= 92) and clamp strictly to x >= 87.0
+ * - [F] exit places players cleanly onto Pier 2 / dry beach shore
  */
 export class AircraftWatercraftSystem {
   constructor(scene, physicsWorldOrOpts = null, maybeOpts = {}) {
@@ -49,6 +56,8 @@ export class AircraftWatercraftSystem {
     this.crafts = [];
     this.activeCraft = null;
     this.pilot = null;
+    this._pilotBoneMap = null;
+    this._pilotPrevTimeScale = 1;
     this.speedKmh = 0;
     this.altitude = 0;
 
@@ -67,6 +76,15 @@ export class AircraftWatercraftSystem {
     this._tmpVec = new THREE.Vector3();
     this._tmpFwd = new THREE.Vector3();
     this._tmpRight = new THREE.Vector3();
+    this._tmpUp = new THREE.Vector3();
+    this._tmpPosA = new THREE.Vector3();
+    this._tmpPosB = new THREE.Vector3();
+    this._tmpDirCur = new THREE.Vector3();
+    this._tmpDirDst = new THREE.Vector3();
+    this._tmpGoal = new THREE.Vector3();
+    this._tmpQuat = new THREE.Quaternion();
+    this._tmpQuat2 = new THREE.Quaternion();
+    this._tmpQuat3 = new THREE.Quaternion();
 
     this._spawnFleet();
     this._buildWakePool();
@@ -194,7 +212,6 @@ export class AircraftWatercraftSystem {
     const t2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 1.55), darkMetal);
     tailRotor.add(t1, t2);
 
-    // Searchlight & volumetric cone pointing cleanly straight downward (-Y) from nose turret
     const searchPivot = new THREE.Group();
     searchPivot.position.set(0, -0.78, 1.65);
     const searchLight = new THREE.SpotLight('#e6f4ff', 0, 110, Math.PI / 7, 0.45, 1.2);
@@ -211,7 +228,6 @@ export class AircraftWatercraftSystem {
       })
     );
     beamCone.position.set(0, -18, 0);
-    beamCone.rotation.set(0, 0, 0);
     beamCone.visible = false;
     searchPivot.add(searchLight, searchLight.target, beamCone);
 
@@ -242,15 +258,15 @@ export class AircraftWatercraftSystem {
       pitch: 0,
       roll: 0,
       restY: cfg.y + 1.25,
-      seatOffset: new THREE.Vector3(-0.34, -0.38, 0.55),
-      passengerOffset: new THREE.Vector3(0.34, -0.38, 0.55),
+      seatOffset: new THREE.Vector3(-0.34, -0.52, 0.55),
+      passengerOffset: new THREE.Vector3(0.34, -0.52, 0.55),
     };
   }
 
   _createSpeedboat(cfg) {
     const root = new THREE.Group();
     root.name = `Speedboat_${cfg.id}`;
-    root.position.set(Math.max(66.5, cfg.x), cfg.y + 0.25, cfg.z);
+    root.position.set(Math.max(92.0, cfg.x), cfg.y + 0.25, cfg.z);
     root.rotation.y = cfg.yaw;
 
     const bodyGroup = new THREE.Group();
@@ -478,7 +494,7 @@ export class AircraftWatercraftSystem {
       return craft;
     }
 
-    const bx = sx > 67.0 ? sx : 72.0;
+    const bx = sx >= 92.0 ? sx : 94.0;
     const craft = this._createSpeedboat({
       id,
       label: 'Marlin Offshore 38',
@@ -525,6 +541,18 @@ export class AircraftWatercraftSystem {
     if (!craft || this.activeCraft) return false;
     this.activeCraft = craft;
     this.pilot = pilot || null;
+    this._pilotBoneMap = null;
+    if (this.pilot?.pivot) {
+      if (!this.pilot.pivot.userData._restPose) {
+        captureRigRestPose(this.pilot.pivot);
+      }
+      this._pilotBoneMap = buildSemanticBoneMap(this.pilot.pivot).boneMap;
+      if (this.pilot.animator?.mixer) {
+        this._pilotPrevTimeScale = this.pilot.animator.mixer.timeScale ?? 1;
+        this.pilot.animator.play?.('idle', { fadeDuration: 0.1 });
+        this.pilot.animator.mixer.timeScale = 0;
+      }
+    }
     this._ensureAudio();
     if (this._promptEl) this._promptEl.style.opacity = '0';
     return true;
@@ -559,19 +587,20 @@ export class AircraftWatercraftSystem {
     let exitY = this._sampleGround(exitX, exitZ);
 
     if (craft.kind === 'speedboat') {
-      // Place player safely on the nearest dry dock (Vice Harbor Pier) or dry beach shore (x < 64.0)
-      if (cp.z <= -132 && cp.x <= 98) {
-        exitX = 56.0;
+      // Place player safely onto Pier 2 deck (Vice Harbor) or dry beach shore (x <= 62)
+      if (cp.z <= -132 && cp.x <= 130) {
+        exitX = 52.0;
         exitZ = THREE.MathUtils.clamp(cp.z, -258, -136);
       } else {
-        exitX = 60.0;
+        exitX = 62.0;
         exitZ = THREE.MathUtils.clamp(cp.z, -240, 240);
       }
-      exitY = Math.max(0.05, this._sampleGround(exitX, exitZ));
+      exitY = Math.max(0.1, this._sampleGround(exitX, exitZ));
     }
 
     this.activeCraft = null;
     this.pilot = null;
+    this._pilotBoneMap = null;
     this.speedKmh = 0;
 
     if (this._engineGain && this._audioCtx) {
@@ -581,8 +610,12 @@ export class AircraftWatercraftSystem {
 
     if (pilot?.pivot) {
       pilot.pivot.visible = true;
+      restoreRigPose(pilot.pivot);
       pilot.pivot.position.set(exitX, exitY, exitZ);
       pilot.pivot.rotation.set(0, craft.yaw, 0);
+      if (pilot.animator?.mixer) {
+        pilot.animator.mixer.timeScale = this._pilotPrevTimeScale || 1;
+      }
     }
 
     return { driver: pilot, pilot, exitPos: new THREE.Vector3(exitX, exitY, exitZ), craft };
@@ -606,13 +639,107 @@ export class AircraftWatercraftSystem {
     return this.activeCraft ? this.activeCraft.yaw : 0;
   }
 
+  _aimBoneToward(bone, childBone, targetWorldDir) {
+    if (!bone || !childBone) return;
+    bone.updateMatrixWorld(true);
+    childBone.updateMatrixWorld(true);
+
+    bone.getWorldPosition(this._tmpPosA);
+    childBone.getWorldPosition(this._tmpPosB);
+
+    this._tmpDirCur.subVectors(this._tmpPosB, this._tmpPosA);
+    if (this._tmpDirCur.lengthSq() < 1e-6) return;
+    this._tmpDirCur.normalize();
+
+    this._tmpDirDst.copy(targetWorldDir).normalize();
+    this._tmpQuat.setFromUnitVectors(this._tmpDirCur, this._tmpDirDst);
+
+    bone.getWorldQuaternion(this._tmpQuat2);
+    this._tmpQuat2.premultiply(this._tmpQuat);
+
+    if (bone.parent) {
+      bone.parent.getWorldQuaternion(this._tmpQuat3);
+      this._tmpQuat2.premultiply(this._tmpQuat3.invert());
+    }
+    this._tmpQuat2.normalize();
+    bone.quaternion.copy(this._tmpQuat2);
+    bone.updateMatrixWorld(true);
+  }
+
   _syncPilotSeat(craft) {
     if (!this.pilot?.pivot) return;
+    const pivot = this.pilot.pivot;
+    pivot.visible = true;
+
     const seatWorld = this._tmpVec.copy(craft.seatOffset);
     craft.bodyGroup.localToWorld(seatWorld);
-    this.pilot.pivot.position.copy(seatWorld);
-    this.pilot.pivot.rotation.set(0, craft.yaw, 0);
+    pivot.position.copy(seatWorld);
+    craft.bodyGroup.getWorldQuaternion(this._tmpQuat);
+    pivot.quaternion.copy(this._tmpQuat);
+    pivot.updateMatrixWorld(true);
     this.pilot.yaw = craft.yaw;
+
+    const bm = this._pilotBoneMap;
+    if (!bm) return;
+
+    restoreRigPose(pivot);
+    pivot.updateMatrixWorld(true);
+
+    if (bm.hips) {
+      bm.hips.position.y -= 0.14 / Math.max(0.01, pivot.children[0]?.scale?.y || 1);
+      bm.hips.updateMatrixWorld(true);
+    }
+
+    const q = pivot.quaternion;
+    this._tmpFwd.set(0, 0, 1).applyQuaternion(q).normalize();
+    this._tmpUp.set(0, 1, 0).applyQuaternion(q).normalize();
+    this._tmpRight.set(-1, 0, 0).applyQuaternion(q).normalize();
+
+    this._aimBoneToward(
+      bm.spine,
+      bm.spine1 || bm.spine2 || bm.neck,
+      this._tmpGoal.copy(this._tmpUp).multiplyScalar(0.95).addScaledVector(this._tmpFwd, -0.15)
+    );
+    this._aimBoneToward(
+      bm.leftUpperLeg,
+      bm.leftLowerLeg,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.92).addScaledVector(this._tmpUp, 0.25).addScaledVector(this._tmpRight, -0.14)
+    );
+    this._aimBoneToward(
+      bm.rightUpperLeg,
+      bm.rightLowerLeg,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.92).addScaledVector(this._tmpUp, 0.25).addScaledVector(this._tmpRight, 0.14)
+    );
+    this._aimBoneToward(
+      bm.leftLowerLeg,
+      bm.leftFoot,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.45).addScaledVector(this._tmpUp, -0.88)
+    );
+    this._aimBoneToward(
+      bm.rightLowerLeg,
+      bm.rightFoot,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.45).addScaledVector(this._tmpUp, -0.88)
+    );
+    this._aimBoneToward(
+      bm.leftUpperArm,
+      bm.leftLowerArm,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.68).addScaledVector(this._tmpUp, -0.58).addScaledVector(this._tmpRight, -0.28)
+    );
+    this._aimBoneToward(
+      bm.rightUpperArm,
+      bm.rightLowerArm,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.68).addScaledVector(this._tmpUp, -0.58).addScaledVector(this._tmpRight, 0.28)
+    );
+    this._aimBoneToward(
+      bm.leftLowerArm,
+      bm.leftHand,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.85).addScaledVector(this._tmpUp, 0.12).addScaledVector(this._tmpRight, 0.18)
+    );
+    this._aimBoneToward(
+      bm.rightLowerArm,
+      bm.rightHand,
+      this._tmpGoal.copy(this._tmpFwd).multiplyScalar(0.85).addScaledVector(this._tmpUp, 0.12).addScaledVector(this._tmpRight, -0.18)
+    );
   }
 
   update(dt, elapsed, { input = null, playerPos = null, inVehicle = false } = {}) {
@@ -652,12 +779,12 @@ export class AircraftWatercraftSystem {
           const collective = (input.isDown('KeyW') ? 1 : 0) - (input.isDown('KeyS') ? 1 : 0);
           const yawInput = (input.isDown('KeyA') ? 1 : 0) - (input.isDown('KeyD') ? 1 : 0);
           const pitchIn = (input.isDown('ArrowUp') ? 1 : 0) - (input.isDown('ArrowDown') ? 1 : 0);
-          // Inverted ArrowLeft/ArrowRight roll & strafe to match camera perspective
-          const rollIn = (input.isDown('ArrowLeft') ? 1 : 0) - (input.isDown('ArrowRight') ? 1 : 0);
+          // Screen-right = ArrowRight (+1), Screen-left = ArrowLeft (-1) aligned with camera perspective
+          const strafeIn = (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0);
 
           c.yaw += yawInput * 1.75 * safeDt;
           const targetPitch = pitchIn * 0.34;
-          const targetRoll = rollIn * 0.32;
+          const targetRoll = strafeIn * 0.32;
           c.pitch = THREE.MathUtils.lerp(c.pitch, targetPitch, safeDt * 4.5);
           c.roll = THREE.MathUtils.lerp(c.roll, targetRoll, safeDt * 4.5);
 
@@ -674,7 +801,7 @@ export class AircraftWatercraftSystem {
 
           const airThrust = 38.0;
           c.vel.addScaledVector(this._tmpFwd, pitchIn * airThrust * safeDt);
-          c.vel.addScaledVector(this._tmpRight, rollIn * airThrust * 0.72 * safeDt);
+          c.vel.addScaledVector(this._tmpRight, strafeIn * airThrust * 0.72 * safeDt);
 
           c.vel.x *= Math.exp(-0.85 * safeDt);
           c.vel.z *= Math.exp(-0.85 * safeDt);
@@ -688,7 +815,6 @@ export class AircraftWatercraftSystem {
 
           let minFloorY = this._sampleGround(c.root.position.x, c.root.position.z) + 1.25;
 
-          // Building AABB collision: roof landing + lateral wall push-out
           const hPad = 2.8;
           for (let i = 0; i < this.boxObstacles.length; i++) {
             const b = this.boxObstacles[i];
@@ -716,7 +842,6 @@ export class AircraftWatercraftSystem {
             }
           }
 
-          // Low-altitude tree/pole obstacle collision
           if (c.root.position.y < minFloorY + 10.5) {
             for (let i = 0; i < this.obstacles.length; i++) {
               const ob = this.obstacles[i];
@@ -784,12 +909,12 @@ export class AircraftWatercraftSystem {
           const nextX = c.root.position.x + this._tmpFwd.x * c.speed * safeDt;
           const nextZ = c.root.position.z + this._tmpFwd.z * c.speed * safeDt;
 
-          // Keep speedboats strictly in water (x > 66)
-          if (nextX > 66.0) {
-            c.root.position.x = THREE.MathUtils.clamp(nextX, 66.2, maxX + 260);
+          // Keep speedboats strictly in deep water (x >= 87.0) so boats never drive on dry sand
+          if (nextX >= BOAT_WATER_MIN_X) {
+            c.root.position.x = THREE.MathUtils.clamp(nextX, BOAT_WATER_MIN_X, maxX + 260);
             c.root.position.z = THREE.MathUtils.clamp(nextZ, minZ - 160, maxZ + 160);
           } else {
-            c.root.position.x = Math.max(66.2, c.root.position.x);
+            c.root.position.x = Math.max(BOAT_WATER_MIN_X, c.root.position.x);
             c.speed *= 0.25;
           }
 
@@ -805,7 +930,7 @@ export class AircraftWatercraftSystem {
           this._syncPilotSeat(c);
         } else {
           c.speed *= Math.exp(-1.8 * safeDt);
-          c.root.position.x = Math.max(66.2, c.root.position.x);
+          c.root.position.x = Math.max(BOAT_WATER_MIN_X, c.root.position.x);
           c.root.position.y = 0.25 + waveY;
           c.bodyGroup.rotation.z = waveRoll;
           c.bodyGroup.rotation.x = THREE.MathUtils.lerp(c.bodyGroup.rotation.x, 0, safeDt * 4);

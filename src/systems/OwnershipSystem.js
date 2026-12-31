@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 
 const STORAGE_KEY = 'ocean_drive_ownership_v1';
@@ -212,6 +213,10 @@ export class OwnershipSystem {
     return this.districts?.sampleGroundHeight?.(x, z) ?? 0;
   }
 
+  _currentCredits() {
+    return typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+  }
+
   _buildWorldMarkers() {
     const createMarker = (x, z, colorHex, kind, meta, explicitY = null) => {
       const sampled = this._sampleGround(x, z);
@@ -340,14 +345,6 @@ export class OwnershipSystem {
     this.card.append(this.headerEl, this.tabsEl, this.bodyEl);
     this.overlay.appendChild(this.card);
     document.body.appendChild(this.overlay);
-
-    this._onKeyDown = (e) => {
-      if (this.isOpen && e.code === 'Escape') {
-        e.preventDefault();
-        this.close();
-      }
-    };
-    window.addEventListener('keydown', this._onKeyDown);
   }
 
   getNearbyInteraction(pos) {
@@ -422,15 +419,24 @@ export class OwnershipSystem {
 
   _spendCredits(amount) {
     if (amount <= 0) return true;
-    const bal = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+    const bal = this._currentCredits();
     if (bal < amount) return false;
     this.onCreditsChange(-amount);
     return true;
   }
 
+  _applyDisabledBtnStyle(btn, disabled) {
+    btn.disabled = Boolean(disabled);
+    if (disabled) {
+      btn.style.opacity = '0.45';
+      btn.style.cursor = 'not-allowed';
+      btn.style.filter = 'grayscale(0.45)';
+    }
+  }
+
   _renderModal() {
     if (!this.activeHub) return;
-    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+    const credits = this._currentCredits();
     const { kind, propertyId } = this.activeHub;
     const prop = propertyId ? PROPERTIES.find((p) => p.id === propertyId) : null;
 
@@ -515,7 +521,7 @@ export class OwnershipSystem {
   _renderPropertyOverview(prop) {
     const owned = this.state.ownedProperties.includes(prop.id);
     const activeTheme = this.state.propertyThemes[prop.id] || prop.themeOptions[0].id;
-    const credits = typeof window.__viceCredits === 'number' ? window.__viceCredits : this.getCredits();
+    const credits = this._currentCredits();
 
     const info = document.createElement('div');
     info.style.cssText = 'padding:14px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);';
@@ -541,8 +547,9 @@ export class OwnershipSystem {
         fontSize: '12px',
         fontWeight: '600',
         letterSpacing: '0.1em',
-        cursor: canAfford ? 'pointer' : 'not-allowed',
+        cursor: 'pointer',
       });
+      this._applyDisabledBtnStyle(buyBtn, !canAfford);
       buyBtn.addEventListener('click', () => {
         if (!this._spendCredits(prop.price)) return;
         this.state.ownedProperties.push(prop.id);
@@ -625,9 +632,12 @@ export class OwnershipSystem {
   }
 
   _renderShowroom() {
+    const credits = this._currentCredits();
     for (const item of DEALERSHIP_CATALOG) {
       const owned = this.state.ownedVehicles.includes(item.id);
       const isActive = this.state.activeVehicle === item.id;
+      const insufficient = !owned && credits < item.price;
+
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);gap:10px;';
       row.innerHTML = `
@@ -635,11 +645,13 @@ export class OwnershipSystem {
           <div style="font-size:12.5px;font-weight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};">${escapeHtml(item.name)}</div>
           <div style="font-size:10px;color:rgba(238,240,244,0.6);margin-top:2px;">${escapeHtml(item.kind.toUpperCase())} · ${escapeHtml(item.baseStats)}</div>
         </div>
-        <button type="button" style="padding:7px 12px;border-radius:5px;border:1px solid rgba(90,209,232,0.5);background:rgba(90,209,232,0.16);color:#eef0f4;font-size:10px;font-weight:600;cursor:pointer;">
+        <button type="button" style="padding:7px 12px;border-radius:5px;border:1px solid ${insufficient ? 'rgba(255,255,255,0.16)' : 'rgba(90,209,232,0.5)'};background:${insufficient ? 'rgba(255,255,255,0.05)' : 'rgba(90,209,232,0.16)'};color:#eef0f4;font-size:10px;font-weight:600;cursor:pointer;">
           ${isActive ? 'DELIVERED' : owned ? 'SUMMON' : `BUY $${item.price.toLocaleString('en-US')}`}
         </button>
       `;
-      row.querySelector('button').addEventListener('click', async () => {
+      const btn = row.querySelector('button');
+      this._applyDisabledBtnStyle(btn, insufficient);
+      btn.addEventListener('click', async () => {
         if (!owned) {
           if (!this._spendCredits(item.price)) return;
           this.state.ownedVehicles.push(item.id);
@@ -674,9 +686,6 @@ export class OwnershipSystem {
     }
   }
 
-  /**
-   * Delivers owned vehicles cleanly via vehicle.hijackVehicleModel() (never stacking .load()).
-   */
   async _summonOwnedVehicle(item) {
     this.state.activeVehicle = item.id;
     this._saveState();
@@ -725,6 +734,7 @@ export class OwnershipSystem {
 
   _renderCustoms() {
     const c = this.state.customs;
+    const credits = this._currentCredits();
 
     const paintLbl = document.createElement('div');
     paintLbl.style.cssText = 'font-size:10.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;';
@@ -736,10 +746,12 @@ export class OwnershipSystem {
     for (const p of CUSTOMS_PAINTS) {
       const sel = c.paintId === p.id;
       const unlocked = this.state.unlockedPaints.includes(p.id);
+      const insufficient = !unlocked && credits < 500;
       const b = document.createElement('button');
       b.type = 'button';
       b.style.cssText = `display:flex;align-items:center;gap:7px;padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(212,178,106,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(212,178,106,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10.5px;cursor:pointer;`;
       b.innerHTML = `<span style="width:14px;height:14px;border-radius:50%;background:${escapeHtml(p.hex)};border:1px solid rgba(255,255,255,0.3);flex-shrink:0;"></span><span>${escapeHtml(p.name)}${sel ? ' (ACTIVE)' : unlocked ? ' (OWNED)' : ' ($500)'}</span>`;
+      this._applyDisabledBtnStyle(b, insufficient);
       b.addEventListener('click', () => {
         if (!unlocked) {
           if (!this._spendCredits(500)) return;
@@ -764,10 +776,12 @@ export class OwnershipSystem {
     for (const r of CUSTOMS_RIMS) {
       const sel = c.rimId === r.id;
       const unlocked = this.state.unlockedRims.includes(r.id);
+      const insufficient = !unlocked && r.price > 0 && credits < r.price;
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = `${r.name}${sel ? ' ✓' : unlocked ? '' : ` ($${r.price})`}`;
       b.style.cssText = `padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(212,178,106,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(212,178,106,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10px;cursor:pointer;`;
+      this._applyDisabledBtnStyle(b, insufficient);
       b.addEventListener('click', () => {
         if (!unlocked) {
           if (!this._spendCredits(r.price)) return;
@@ -792,11 +806,13 @@ export class OwnershipSystem {
     for (const t of CUSTOMS_TURBO) {
       const sel = c.turboId === t.id;
       const unlocked = this.state.unlockedTurbos.includes(t.id);
+      const insufficient = !unlocked && t.price > 0 && credits < t.price;
       const b = document.createElement('button');
       b.type = 'button';
       const costTxt = sel ? '(EQUIPPED)' : unlocked ? '(OWNED)' : t.price ? `($${t.price.toLocaleString('en-US')})` : '(FREE)';
       b.textContent = `${t.name} ${costTxt}`;
       b.style.cssText = `padding:8px;border-radius:6px;border:1px solid ${sel ? 'rgba(90,209,232,0.75)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(90,209,232,0.16)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10.5px;cursor:pointer;`;
+      this._applyDisabledBtnStyle(b, insufficient);
       b.addEventListener('click', () => {
         if (!unlocked && t.price > 0) {
           if (!this._spendCredits(t.price)) return;
@@ -823,10 +839,12 @@ export class OwnershipSystem {
     for (const n of CUSTOMS_NEON) {
       const sel = c.neonId === n.id;
       const unlocked = this.state.unlockedNeons.includes(n.id);
+      const insufficient = !unlocked && n.price > 0 && credits < n.price;
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = `${n.name.split(' ')[0]}${sel ? ' ✓' : unlocked ? '' : ` ($${n.price})`}`;
       b.style.cssText = `padding:8px 4px;border-radius:6px;border:1px solid ${sel ? 'rgba(226,136,180,0.8)' : 'rgba(255,255,255,0.1)'};background:${sel ? 'rgba(226,136,180,0.18)' : 'rgba(255,255,255,0.04)'};color:#eef0f4;font-size:10px;cursor:pointer;`;
+      this._applyDisabledBtnStyle(b, insufficient);
       b.addEventListener('click', () => {
         if (!unlocked && n.price > 0) {
           if (!this._spendCredits(n.price)) return;
@@ -850,9 +868,19 @@ export class OwnershipSystem {
       <input id="custom-plate-input" type="text" maxlength="8" value="${escapeHtml(c.plate)}" style="padding:6px 10px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.45);color:#eef0f4;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;width:120px;" />
       <button id="save-plate-btn" type="button" style="padding:6px 12px;border-radius:5px;border:1px solid rgba(212,178,106,0.55);background:rgba(212,178,106,0.18);color:#eef0f4;font-size:10.5px;font-weight:600;cursor:pointer;">APPLY PLATE</button>
     `;
-    plateRow.querySelector('#save-plate-btn')?.addEventListener('click', () => {
-      const inp = plateRow.querySelector('#custom-plate-input');
-      const cleaned = String(inp?.value || 'VICE06').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8) || 'VICE06';
+    const plateBtn = plateRow.querySelector('#save-plate-btn');
+    const plateInput = plateRow.querySelector('#custom-plate-input');
+    const syncPlateBtnState = () => {
+      const cleaned = String(plateInput?.value || 'VICE06').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8) || 'VICE06';
+      const needsPay = !this.state.unlockedPlates.includes(cleaned) && this._currentCredits() < 250;
+      plateBtn.disabled = needsPay;
+      plateBtn.style.opacity = needsPay ? '0.45' : '1';
+      plateBtn.style.cursor = needsPay ? 'not-allowed' : 'pointer';
+    };
+    syncPlateBtnState();
+    plateInput?.addEventListener('input', syncPlateBtnState);
+    plateBtn?.addEventListener('click', () => {
+      const cleaned = String(plateInput?.value || 'VICE06').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8) || 'VICE06';
       if (!this.state.unlockedPlates.includes(cleaned)) {
         if (!this._spendCredits(250)) return;
         this.state.unlockedPlates.push(cleaned);
@@ -873,19 +901,25 @@ export class OwnershipSystem {
     const turbo = CUSTOMS_TURBO.find((t) => t.id === c.turboId) || CUSTOMS_TURBO[0];
     const neon = CUSTOMS_NEON.find((n) => n.id === c.neonId) || CUSTOMS_NEON[0];
 
+    const excludeRe = /(glass|window|windshield|headlight|taillight|light|lamp|tire|rubber|brake|caliper|disc|interior|seat|dash|steering|exhaust|grille|plate|badge|emblem|chrome)/i;
+    const rimRe = /(wheel|rim|hub|alloy|spoke)/i;
+    const exteriorRe = /(body|chassis|hood|bonnet|door|fender|bumper|roof|trunk|boot|spoiler|wing|mirror|skirt|quarter|panel|car|paint|shell|frame|exterior|trim|scoop|lip|splitter|diffuser)/i;
+
     const root = this.vehicle.chassisMesh || this.vehicle.root;
     if (root) {
       root.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
-        const name = (obj.name || '').toLowerCase();
+        const name = obj.name || '';
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (!m.color) continue;
-          if (name.includes('wheel') || name.includes('rim') || name.includes('tire')) {
-            if (!name.includes('tire') && !name.includes('rubber')) {
-              m.color.set(rim.color);
-            }
-          } else if (name.includes('body') || name.includes('chassis') || name.includes('hood') || name.includes('door') || m.name?.toLowerCase?.().includes('paint')) {
+          const combined = `${name} ${m.name || ''}`;
+          if (rimRe.test(combined) && !/(tire|rubber)/i.test(combined)) {
+            m.color.set(rim.color);
+            continue;
+          }
+          if (excludeRe.test(combined) || m.transparent) continue;
+          if (exteriorRe.test(combined) || m.metalness >= 0.35 || obj === root) {
             m.color.set(paint.hex);
             if ('metalness' in m) m.metalness = paint.metalness;
             if ('roughness' in m) m.roughness = paint.roughness;
@@ -896,6 +930,8 @@ export class OwnershipSystem {
       if (!this._underglowLight) {
         this._underglowLight = new THREE.PointLight('#2ae8ff', 0, 7.5, 1.8);
         this._underglowLight.position.set(0, 0.2, 0);
+      }
+      if (this._underglowLight.parent !== root) {
         root.add(this._underglowLight);
       }
       if (neon.color) {
@@ -906,7 +942,6 @@ export class OwnershipSystem {
       }
     }
 
-    // Apply turbo tuning boost to acceleration and top speed
     if (typeof this.vehicle.setPerformanceMult === 'function') {
       this.vehicle.setPerformanceMult(turbo.mult);
     } else {
@@ -938,9 +973,11 @@ export class OwnershipSystem {
   }
 
   _renderWardrobe() {
+    const credits = this._currentCredits();
     for (const outfit of WARDROBE_OUTFITS) {
       const owned = this.state.ownedOutfits.includes(outfit.id);
       const equipped = this.state.equippedOutfit === outfit.id;
+      const insufficient = !owned && credits < outfit.price;
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:11px 13px;border-radius:7px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);gap:12px;';
       row.innerHTML = `
@@ -948,11 +985,13 @@ export class OwnershipSystem {
           <div style="font-size:12.5px;font-weight:600;color:${equipped ? '#e288b4' : '#eef0f4'};">${escapeHtml(outfit.name)}</div>
           <div style="font-size:10.5px;color:rgba(238,240,244,0.62);margin-top:2px;">${escapeHtml(outfit.desc)}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:7px 12px;border-radius:5px;border:1px solid rgba(226,136,180,0.55);background:rgba(226,136,180,0.18);color:#eef0f4;font-size:10px;font-weight:600;cursor:pointer;">
+        <button type="button" style="flex-shrink:0;padding:7px 12px;border-radius:5px;border:1px solid ${insufficient ? 'rgba(255,255,255,0.16)' : 'rgba(226,136,180,0.55)'};background:${insufficient ? 'rgba(255,255,255,0.05)' : 'rgba(226,136,180,0.18)'};color:#eef0f4;font-size:10px;font-weight:600;cursor:pointer;">
           ${equipped ? 'EQUIPPED' : owned ? 'EQUIP' : `BUY $${outfit.price.toLocaleString('en-US')}`}
         </button>
       `;
-      row.querySelector('button').addEventListener('click', () => {
+      const btn = row.querySelector('button');
+      this._applyDisabledBtnStyle(btn, insufficient);
+      btn.addEventListener('click', () => {
         if (!owned) {
           if (!this._spendCredits(outfit.price)) return;
           this.state.ownedOutfits.push(outfit.id);
@@ -1004,7 +1043,11 @@ export class OwnershipSystem {
   }
 
   dispose() {
-    window.removeEventListener('keydown', this._onKeyDown);
+    if (this._underglowLight) {
+      this._underglowLight.parent?.remove(this._underglowLight);
+      this._underglowLight.dispose?.();
+      this._underglowLight = null;
+    }
     this.scene.remove(this._markersGroup);
     this.overlay?.remove();
   }

@@ -1,5 +1,14 @@
+
 import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
 import { instantiateCarAsset, loadCarAsset } from '../vehicles/CarAssetLoader.js';
+import {
+  cloneCharacterRig,
+  CharacterAnimator,
+  getRocketboxRoleRig,
+  getCachedCrowdDonorRig,
+  isMannequinRig,
+} from '../characters/AutoRigLoader.js';
 
 const SPAWN_CORNERS = [
   { x: 4.8, z: -120 },
@@ -19,20 +28,20 @@ const WORLD_CRUISER_LIMIT = 1200;
 
 /**
  * 1-5 Star Wanted & VCPD Pursuit System:
- * - G key cycles wanted stars (1..5 -> 0)
- * - 1★–2★: VCPD Patrol Cruisers pursue across [-1200, 1200] map bounds with
- *          suspension-mounted lightbars (bodyBounceGroup), sirens, & colliding roadblocks
- * - 3★–5★: Spawns visible VCPD Attack Helicopter overhead within 65m with building/terrain
- *          clearance, 'YXZ' pitch/yaw stability, downward volumetric searchlight beam
- *          (rotateX(-Math.PI * 0.5)), door-gunner tracer fire damaging player via
- *          window.__GAME__.damagePlayer(dmg), and reliable EVADING countdown timer.
+ * - 1★–2★: VCPD Patrol Cruisers pursue across [-1200, 1200] map bounds; blocks northeast
+ *          Vice Harbor ocean (z <= -130 && x > 56) while keeping southern beach/roads open
+ * - Solid Cannon-es colliders on police roadblocks + real Rocketbox roadblock officers (zero blocky cops)
+ * - 3★–5★: Orbiting VCPD Attack Helicopter overhead inside evade detection radius (cancelEvadeDist = 75m),
+ *          gunner damage routed cleanly to CombatSystem, and 35s cooldown when shot down
  */
 export class WantedSystem {
-  constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null } = {}) {
+  constructor(scene, { obstacles = [], boxObstacles = [], groundSampler = null, physicsWorld = null, combatSystem = null } = {}) {
     this.scene = scene;
     this.obstacles = obstacles;
     this.boxObstacles = boxObstacles;
     this.groundSampler = groundSampler;
+    this.physicsWorld = physicsWorld || (typeof window !== 'undefined' ? window.__physicsWorld : null);
+    this.combatSystem = combatSystem;
 
     this.group = new THREE.Group();
     this.group.name = 'VicePoliceCruisers';
@@ -45,9 +54,13 @@ export class WantedSystem {
     this.flashPhase = 0;
     this.cruisers = [];
     this.roadblocks = [];
+    this._roadblockBodies = [];
+    this._roadblockOfficers = [];
     this._roadblockColliders = [];
     this.onEvaded = null;
     this.onPlayerHit = null;
+
+    this._heliRespawnCooldown = 0;
 
     this.sirenLight = new THREE.PointLight('#3b82ff', 0, 26, 1.5);
     this.scene.add(this.sirenLight);
@@ -69,7 +82,6 @@ export class WantedSystem {
       barHousing: new THREE.MeshStandardMaterial({ color: '#14171f', roughness: 0.35, metalness: 0.7 }),
       redBar: new THREE.MeshBasicMaterial({ color: '#ff243c' }),
       blueBar: new THREE.MeshBasicMaterial({ color: '#247bff' }),
-      swatArmor: new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.45, metalness: 0.6 }),
       heliBody: new THREE.MeshStandardMaterial({ color: '#18202c', roughness: 0.38, metalness: 0.55 }),
       heliStripe: new THREE.MeshStandardMaterial({ color: '#e6ecf2', roughness: 0.4 }),
       heliGlass: new THREE.MeshPhysicalMaterial({
@@ -106,6 +118,15 @@ export class WantedSystem {
     this._buildHUD();
   }
 
+  setPhysicsWorld(physicsWorld) {
+    this.physicsWorld = physicsWorld;
+    this._syncRoadblockColliders();
+  }
+
+  setCombatSystem(combatSystem) {
+    this.combatSystem = combatSystem;
+  }
+
   async loadCarModel(url) {
     this.carAsset = await loadCarAsset(url);
     return this.carAsset;
@@ -113,6 +134,56 @@ export class WantedSystem {
 
   getRoadblockColliders() {
     return this._roadblockColliders;
+  }
+
+  _clearRoadblockPhysics() {
+    const pw = this.physicsWorld || (typeof window !== 'undefined' ? window.__physicsWorld : null);
+    if (pw) {
+      for (const body of this._roadblockBodies) {
+        pw.removeBody(body);
+      }
+    }
+    this._roadblockBodies = [];
+  }
+
+  _clearRoadblockOfficers() {
+    for (const off of this._roadblockOfficers) {
+      this.group.remove(off.pivot);
+      off.animator?.dispose?.();
+      off.clone?.dispose?.();
+    }
+    this._roadblockOfficers = [];
+  }
+
+  _spawnRoadblockOfficer(rb, idx) {
+    const roleKey = idx % 2 === 0 ? 'police_male' : 'police_female';
+    const donor =
+      getRocketboxRoleRig(roleKey) ||
+      getRocketboxRoleRig('police_male') ||
+      getCachedCrowdDonorRig();
+    if (!donor || !donor.hasSkeleton || isMannequinRig(donor)) return;
+
+    const clone = cloneCharacterRig(donor, {
+      allowProtagonistClone: false,
+      attachAccessories: false,
+      roleKey,
+      paletteSlot: idx,
+    });
+    const yaw = rb.root.rotation.y || 0;
+    const offsetX = Math.cos(yaw) * 2.8;
+    const offsetZ = -Math.sin(yaw) * 2.8;
+    const ox = rb.root.position.x + offsetX;
+    const oz = rb.root.position.z + offsetZ;
+    const oy = this._sampleFloorHeight(ox, oz);
+
+    clone.pivot.position.set(ox, oy, oz);
+    clone.pivot.rotation.y = yaw;
+    clone.pivot.name = `VCPDRoadblockOfficer_${idx}`;
+    this.group.add(clone.pivot);
+
+    const animator = new CharacterAnimator(clone.pivot, clone.clips);
+    animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+    this._roadblockOfficers.push({ clone, pivot: clone.pivot, animator });
   }
 
   _syncRoadblockColliders() {
@@ -124,6 +195,10 @@ export class WantedSystem {
       }
     }
     this._roadblockColliders = [];
+    this._clearRoadblockPhysics();
+    this._clearRoadblockOfficers();
+
+    const pw = this.physicsWorld || (typeof window !== 'undefined' ? window.__physicsWorld : null);
 
     for (let i = 0; i < this.roadblocks.length; i++) {
       const rb = this.roadblocks[i];
@@ -147,7 +222,28 @@ export class WantedSystem {
       if (Array.isArray(this.boxObstacles)) {
         this.boxObstacles.push(aabb);
       }
+
+      if (pw) {
+        const rbBody = new CANNON.Body({ mass: 0 });
+        rbBody.addShape(new CANNON.Box(new CANNON.Vec3(1.05, 0.9, 2.35)));
+        rbBody.position.set(pos.x, pos.y + 0.9, pos.z);
+        rbBody.quaternion.setFromEuler(0, yaw, 0);
+        pw.addBody(rbBody);
+        this._roadblockBodies.push(rbBody);
+      }
+
+      this._spawnRoadblockOfficer(rb, i);
     }
+  }
+
+  onHelicopterShotDown(cooldown = 35.0) {
+    this._heliRespawnCooldown = Math.max(0, Number(cooldown) || 35.0);
+    if (this.heli?.root) {
+      this.heli.root.visible = false;
+      this.heli.hp = 240;
+      this.heli.spawnedForStars = false;
+    }
+    this._refreshHUD();
   }
 
   _buildHUD() {
@@ -385,7 +481,7 @@ export class WantedSystem {
       this._sirenOsc.frequency.setTargetAtTime(wail, now, 0.04);
     }
     if (this._heliGain && this._heliOsc) {
-      const heliActive = this.stars >= 3 ? 1 : 0;
+      const heliActive = this.stars >= 3 && this.heli?.root?.visible ? 1 : 0;
       const thump = 28 + Math.sin(this.flashPhase * 3.8) * 9;
       this._heliOsc.frequency.setTargetAtTime(thump, now, 0.03);
       this._heliGain.gain.setTargetAtTime(heliActive * 0.045, now, 0.1);
@@ -488,7 +584,8 @@ export class WantedSystem {
     }
 
     if (this.heli?.root) {
-      this.heli.root.visible = clamped >= 3;
+      const canShowHeli = clamped >= 3 && this._heliRespawnCooldown <= 0;
+      this.heli.root.visible = canShowHeli;
       if (clamped >= 3 && prevStars < 3) {
         this.heli.hp = 240;
         this.heli.spawnedForStars = false;
@@ -497,6 +594,7 @@ export class WantedSystem {
 
     if (clamped === 0) {
       this.sirenLight.intensity = 0;
+      this._heliRespawnCooldown = 0;
       if (this.heli) this.heli.spawnedForStars = false;
       this._updatePursuitAudio(999);
     }
@@ -538,7 +636,7 @@ export class WantedSystem {
       this.statusLabel.textContent = `EVADING (${left}S)`;
       this.statusLabel.style.color = '#d4b26a';
     } else {
-      const heliTag = this.stars >= 3 ? ' · CHOPPER' : '';
+      const heliTag = this.stars >= 3 && this._heliRespawnCooldown <= 0 ? ' · CHOPPER' : '';
       this.statusLabel.style.display = 'block';
       this.statusLabel.textContent = `VCPD PURSUIT · ${this.stars}★${heliTag}`;
       this.statusLabel.style.color = '#eef0f4';
@@ -546,7 +644,9 @@ export class WantedSystem {
   }
 
   _isBlockedPoint(x, z, pad = 1.75) {
-    if (z > -130 && x > 56.0) return true;
+    // Block northeast Vice Harbor ocean (z <= -130 && x > 56) & southern ocean (x > 82), keeping southern beach/roads open
+    if (z <= -130 && x > 56.0) return true;
+    if (z > -130 && x > 82.0) return true;
     if (x < -WORLD_CRUISER_LIMIT || x > WORLD_CRUISER_LIMIT || z < -WORLD_CRUISER_LIMIT || z > WORLD_CRUISER_LIMIT) return true;
 
     for (let i = 0; i < this.boxObstacles.length; i++) {
@@ -590,7 +690,8 @@ export class WantedSystem {
     let nx = pos.x;
     let nz = pos.z;
 
-    if (nz > -130 && nx > 55.5) nx = 55.5;
+    if (nz <= -130 && nx > 55.5) nx = 55.5;
+    else if (nz > -130 && nx > 81.5) nx = 81.5;
 
     const pad = 1.6;
     for (let pass = 0; pass < 2; pass++) {
@@ -656,12 +757,13 @@ export class WantedSystem {
 
     if (Math.hypot(spreadX, spreadZ) < 1.35) {
       const dmg = this.stars >= 5 ? 6 : 4;
-      if (typeof window !== 'undefined' && typeof window.__GAME__?.damagePlayer === 'function') {
-        window.__GAME__.damagePlayer(dmg);
+      const combat = this.combatSystem || (typeof window !== 'undefined' ? window.__combatSystem : null);
+      if (combat && typeof combat.applyDamage === 'function') {
+        combat.applyDamage(dmg, heliPos);
       } else if (typeof this.onPlayerHit === 'function') {
         this.onPlayerHit(dmg, heliPos);
-      } else if (typeof window !== 'undefined' && typeof window.__combatSystem?.applyDamage === 'function') {
-        window.__combatSystem.applyDamage(dmg, heliPos);
+      } else if (typeof window !== 'undefined' && typeof window.__GAME__?.damagePlayer === 'function') {
+        window.__GAME__.damagePlayer(dmg);
       }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('vice:player-hit', { detail: { dmg } }));
@@ -674,8 +776,17 @@ export class WantedSystem {
     if (safeOpts.obstacles) this.obstacles = safeOpts.obstacles;
     if (safeOpts.boxObstacles) this.boxObstacles = safeOpts.boxObstacles;
     if (safeOpts.groundSampler) this.groundSampler = safeOpts.groundSampler;
+    if (safeOpts.combatSystem) this.combatSystem = safeOpts.combatSystem;
 
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+
+    if (this._heliRespawnCooldown > 0) {
+      this._heliRespawnCooldown = Math.max(0, this._heliRespawnCooldown - safeDt);
+    }
+
+    for (const off of this._roadblockOfficers) {
+      off.animator?.update(safeDt);
+    }
 
     for (let i = this._heliTracers.length - 1; i >= 0; i--) {
       const t = this._heliTracers[i];
@@ -724,8 +835,9 @@ export class WantedSystem {
       }
 
       if (distToPlayer > 170 && !this.isEvading) {
-        const candX = THREE.MathUtils.clamp(px + (i % 2 === 0 ? 70 : -70), -1100, 48);
         const candZ = THREE.MathUtils.clamp(pz + (i === 0 ? -95 : 95), -1100, 1100);
+        const maxSpawnX = candZ <= -130 ? 48 : 74;
+        const candX = THREE.MathUtils.clamp(px + (i % 2 === 0 ? 70 : -70), -1100, maxSpawnX);
         c.root.position.set(candX, this._sampleFloorHeight(candX, candZ), candZ);
         this._resolveCruiserCollisions(c.root.position);
         c.root.position.y = this._sampleFloorHeight(c.root.position.x, c.root.position.z);
@@ -816,10 +928,10 @@ export class WantedSystem {
       for (const w of c.wheels) w.rotation.x += spin;
     }
 
-    // 3★–5★ VCPD Attack Helicopter overhead orbit + downward volumetric spotlight + gunner fire
-    if (this.stars >= 3 && this.heli?.root) {
+    // 3★–5★ VCPD Attack Helicopter overhead orbit (when respawn cooldown == 0)
+    if (this.stars >= 3 && this.heli?.root && this._heliRespawnCooldown <= 0) {
       this.heli.root.visible = true;
-      const orbitR = this.isEvading ? 54.0 : 28.0;
+      const orbitR = this.isEvading ? 64.0 : 28.0;
 
       this.heli.orbitAngle += safeDt * (0.42 + this.stars * 0.05);
       const hx = THREE.MathUtils.clamp(px + Math.cos(this.heli.orbitAngle) * orbitR, -1180, 1180);
@@ -834,7 +946,6 @@ export class WantedSystem {
 
       if (!this.heli.spawnedForStars) {
         this.heli.spawnedForStars = true;
-        // Spawn overhead within 65m (~45m diagonal) so chopper is immediately visible
         const spawnX = THREE.MathUtils.clamp(px + 28, -1180, 1180);
         const spawnZ = THREE.MathUtils.clamp(pz - 28, -1180, 1180);
         const spawnAlt = Math.max(safeAlt, this._getBuildingClearanceY(spawnX, spawnZ, 10.0) + 14.0);
@@ -895,8 +1006,8 @@ export class WantedSystem {
       : Infinity;
     const threatDist = Math.min(minDist, heliDist);
 
-    const startEvadeDist = this.stars >= 3 ? 85 : 62;
-    const cancelEvadeDist = this.stars >= 3 ? 52 : 42;
+    const startEvadeDist = this.stars >= 3 ? 95 : 62;
+    const cancelEvadeDist = this.stars >= 3 ? 75 : 42;
 
     if (!this.isEvading && threatDist > startEvadeDist) {
       this.isEvading = true;
@@ -932,6 +1043,8 @@ export class WantedSystem {
         }
       }
     }
+    this._clearRoadblockPhysics();
+    this._clearRoadblockOfficers();
     for (const g of Object.values(this._sharedGeos)) g.dispose();
     for (const m of Object.values(this._sharedMats)) m.dispose();
     for (const c of this.cruisers) c.dispose?.();

@@ -5,13 +5,11 @@ import { WORLD } from './WorldLayout.js';
 /**
  * Upgraded Ocean, Bay & Canyon River Water Shader + Full Swimming & Diving Physics:
  * - 4-wave Gerstner surface displacement & dynamic normals
- * - Beer-Lambert depth absorption (translucent turquoise shallows -> deep indigo)
- * - Fresnel sky/cloud reflection & solar specular sparkle
+ * - Beer-Lambert depth absorption (translucent turquoise-to-emerald shallows -> deep indigo)
+ * - Safe guarded Fresnel sky/cloud reflection & wind-rippled sun-glint specular paths
  * - Animated seabed caustics in shallow/mid water
  * - White shoreline surf foam & wind-driven wave crests
- * - Full swimming/diving controls: Space (swim up/tread/climb out), C/Ctrl (dive), Shift (sprint swim)
- * - Oxygen meter when submerged + underwater volumetric fog & caustic light shafts
- * - Safe per-character wet-clothes PBR sheen (preserving clearcoat 1.0 on eyes & glass)
+ * - Full swimming/diving controls with reliable Pier 2 & shoreline climb-out (surfaceY + 0.95)
  */
 export class OceanSwimmingSystem {
   constructor(scene, { weatherTime = null, atmosphere = null, groundSampler = null } = {}) {
@@ -37,7 +35,7 @@ export class OceanSwimmingSystem {
       uSkyHorizon: { value: new THREE.Color('#ff7445') },
       uSkyZenith: { value: new THREE.Color('#191f4d') },
       uFogColor: { value: new THREE.Color('#5a3050') },
-      uFogDensity: { value: 0.0042 },
+      uFogDensity: { value: 0.0038 },
       uStormFactor: { value: 0.0 },
       uNightFactor: { value: 0.0 },
       uWaterlineX: { value: WORLD.waterlineX - 3.0 },
@@ -63,9 +61,6 @@ export class OceanSwimmingSystem {
     this.weatherTime = wt;
   }
 
-  /**
-   * Builds a unified Gerstner + Beer-Lambert + Fresnel + Caustics + Foam ShaderMaterial.
-   */
   createWaterMaterial({ isRiver = false } = {}) {
     const mat = new THREE.ShaderMaterial({
       name: isRiver ? 'CanyonRiverWaterShader' : 'OceanBeerLambertWaterShader',
@@ -120,7 +115,7 @@ export class OceanSwimmingSystem {
           if (uIsRiver > 0.5) {
             return 1.85;
           }
-          if (wPos.z < -280.0 && wPos.x > 55.0) {
+          if (wPos.z < -280.0 && wPos.x > 54.0) {
             float bayDist = max(0.0, wPos.x - 56.0);
             return clamp(0.45 + bayDist * 0.14, 0.2, 4.4);
           }
@@ -203,47 +198,56 @@ export class OceanSwimmingSystem {
           float c2 = cos(p.y * 2.4 - t * 1.4 + cos(p.x * 1.9 + t * 1.1));
           float c3 = sin((p.x + p.y) * 1.8 + t * 1.9);
           float v = abs(c1 + c2 + c3) * 0.333;
-          return pow(1.0 - clamp(v, 0.0, 1.0), 3.4);
+          return pow(max(1.0 - clamp(v, 0.0, 1.0), 1e-4), 3.4);
         }
 
         void main() {
           vec3 V = normalize(cameraPosition - vWorldPos);
           bool underwaterView = cameraPosition.y < vWorldPos.y;
 
-          vec2 uvA = vWorldPos.xz * 0.32 + vec2(uTime * 0.24, -uTime * 0.16);
-          vec2 uvB = vWorldPos.xz * 0.68 + vec2(-uTime * 0.19, uTime * 0.28);
+          vec2 uvA = vWorldPos.xz * 0.34 + vec2(uTime * 0.24, -uTime * 0.16);
+          vec2 uvB = vWorldPos.xz * 0.85 + vec2(-uTime * 0.21, uTime * 0.30);
           float nA = wFbm(uvA);
           float nB = wFbm(uvB);
-          vec3 rippleN = normalize(vec3((nA - 0.5) * 0.34, 1.0, (nB - 0.5) * 0.34));
-          vec3 N = normalize(mix(vNormal, rippleN, 0.42));
+          float fineGlint = wNoise(vWorldPos.xz * 2.4 + vec2(uTime * 0.45, -uTime * 0.38));
+
+          vec3 rippleN = normalize(vec3((nA - 0.5) * 0.34 + (fineGlint - 0.5) * 0.12, 1.0, (nB - 0.5) * 0.34));
+          vec3 N = normalize(mix(vNormal, rippleN, 0.45));
           if (underwaterView) N = -N;
 
-          float NoV = max(dot(N, V), 0.001);
+          float NoV = clamp(dot(N, V), 0.001, 1.0);
           float F0 = 0.024;
-          float fresnel = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+          float fresnel = F0 + (1.0 - F0) * pow(max(1.0 - NoV, 1e-4), 5.0);
 
-          vec3 shallowColor = uIsRiver > 0.5 ? vec3(0.16, 0.52, 0.54) : vec3(0.16, 0.80, 0.78);
-          vec3 deepColor = uIsRiver > 0.5 ? vec3(0.04, 0.18, 0.26) : vec3(0.03, 0.11, 0.29);
+          // Turquoise-to-emerald shallow-to-mid water palette -> deep Atlantic indigo
+          vec3 shallowTurquoise = uIsRiver > 0.5 ? vec3(0.16, 0.56, 0.52) : vec3(0.11, 0.82, 0.76);
+          vec3 midEmerald = uIsRiver > 0.5 ? vec3(0.08, 0.36, 0.38) : vec3(0.04, 0.48, 0.46);
+          vec3 deepColor = uIsRiver > 0.5 ? vec3(0.03, 0.16, 0.24) : vec3(0.02, 0.11, 0.28);
 
-          vec3 absorption = exp(-vDepth * vec3(0.62, 0.18, 0.075));
+          vec3 absorption = exp(-vDepth * vec3(0.64, 0.17, 0.085));
           vec3 sandBed = vec3(0.76, 0.69, 0.54);
 
           float causticAmt = causticsPattern(vWorldPos.xz, uTime) * smoothstep(4.2, 0.35, vDepth) * clamp(uSunIntensity * 0.42, 0.12, 1.15);
-          vec3 litBed = sandBed * (0.45 + 0.55 * clamp(uSunIntensity * 0.35, 0.15, 1.0)) + vec3(0.38, 0.68, 0.72) * causticAmt;
+          vec3 litBed = sandBed * (0.45 + 0.55 * clamp(uSunIntensity * 0.35, 0.15, 1.0)) + vec3(0.32, 0.72, 0.68) * causticAmt;
 
-          vec3 waterVolume = mix(deepColor, shallowColor, absorption.g);
-          vec3 refracted = mix(waterVolume, litBed * absorption, clamp(absorption.r * 0.75, 0.0, 0.82));
+          vec3 shallowMid = mix(midEmerald, shallowTurquoise, smoothstep(1.9, 0.25, vDepth));
+          vec3 waterVolume = mix(deepColor, shallowMid, absorption.g);
+          vec3 refracted = mix(waterVolume, litBed * absorption, clamp(absorption.r * 0.76, 0.0, 0.84));
 
           vec3 R = reflect(-V, N);
           float reflElev = clamp(R.y, 0.0, 1.0);
           vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.65, reflElev));
           skyRefl = mix(skyRefl, vec3(0.24, 0.28, 0.38), uStormFactor * 0.65);
 
-          vec3 sunDir = normalize(uSunDir);
+          // Wind-rippled sun-glint specular path (tight solar core + broken glitter path)
+          vec3 sunDir = length(uSunDir) > 1e-4 ? normalize(uSunDir) : vec3(0.0, 1.0, 0.0);
           vec3 H = normalize(V + sunDir);
-          float specPower = mix(240.0, 70.0, uStormFactor);
-          float spec = pow(max(dot(N, H), 0.0), specPower) * clamp(uSunIntensity * 0.45, 0.08, 1.35) * (1.0 - uNightFactor * 0.65);
-          vec3 specularCol = uSunColor * spec * 1.35;
+          float NoH = max(dot(N, H), 1e-4);
+          float coreSpec = pow(NoH, mix(320.0, 90.0, uStormFactor));
+          float glintPath = pow(max(dot(normalize(vec3(N.x * 1.4, N.y, N.z * 1.4)), H), 1e-4), mix(36.0, 18.0, uStormFactor));
+          float sparkleGate = smoothstep(0.46, 0.88, fineGlint * 0.6 + nB * 0.4);
+          float sunVis = clamp(uSunIntensity * 0.45, 0.06, 1.35) * (1.0 - uNightFactor * 0.65) * (1.0 - uStormFactor * 0.78);
+          vec3 specularCol = uSunColor * (coreSpec * 1.45 + glintPath * sparkleGate * 0.68) * sunVis;
 
           vec3 surfaceCol = mix(refracted, skyRefl, clamp(fresnel * 0.92, 0.04, 0.92)) + specularCol;
 
@@ -257,7 +261,8 @@ export class OceanSwimmingSystem {
           surfaceCol = mix(surfaceCol, foamCol, totalFoam);
 
           float viewDist = length(cameraPosition - vWorldPos);
-          float fogAmt = 1.0 - exp(-pow(viewDist * uFogDensity, 2.0));
+          float fogArg = viewDist * uFogDensity;
+          float fogAmt = 1.0 - exp(-(fogArg * fogArg));
           if (!underwaterView) {
             surfaceCol = mix(surfaceCol, uFogColor, clamp(fogAmt, 0.0, 1.0));
           } else {
@@ -352,11 +357,8 @@ export class OceanSwimmingSystem {
     }
   }
 
-  /**
-   * Returns exact water surface & depth info at world (x, z) taking bridges/docks into account.
-   */
   getWaterInfoAt(x, z, currentY = 0) {
-    // 1. Mount Leonida Canyon River (Z: -1150..-530, X near -725 + sin(z * 0.012) * 26)
+    // 1. Mount Leonida Canyon River
     if (z >= -1150 && z <= -530) {
       const riverCenterX = -725 + Math.sin(z * 0.012) * 26;
       if (Math.abs(x - riverCenterX) < 25) {
@@ -382,7 +384,7 @@ export class OceanSwimmingSystem {
       }
     }
 
-    // 3. MacArthur Causeway Bridge (y = 10.5) & Causeway Island (radius 42 around (408, -310))
+    // 3. MacArthur Causeway Bridge & Causeway Island
     if (z >= -320 && z <= -300 && x >= -145 && x <= 375 && currentY >= 0.22) {
       return { inWater: false, surfaceY: -0.24, bedY: -3.8, depth: 0, zone: 'none' };
     }
@@ -400,9 +402,9 @@ export class OceanSwimmingSystem {
       return { inWater: depth > 0.05, surfaceY, bedY, depth, zone: 'ocean' };
     }
 
-    // 5. Biscayne Bay Northern Horizon (z < -280, x > 58)
-    if (z < -280 && x > 58) {
-      const bedY = Math.max(-4.0, -0.24 - Math.max(0, x - 58) * 0.16);
+    // 5. Biscayne Bay & Harbor Basin (z < -280 & x > 54, OR harbor water -280 <= z < -130 & x > 56)
+    if ((z < -280 && x > 54) || (z < -130 && z >= -280 && x > 56)) {
+      const bedY = Math.max(-4.0, -0.24 - Math.max(0, x - 54) * 0.16);
       const surfaceY = -0.24;
       const depth = Math.max(0, surfaceY - bedY);
       return { inWater: depth > 0.05, surfaceY, bedY, depth, zone: 'bay' };
@@ -413,16 +415,13 @@ export class OceanSwimmingSystem {
 
   _isNearDockOrShore(x, z, info) {
     if (info.depth < 1.65) return true;
-    // Near Vice Harbor promenade or Pier 1-4 (especially Pier 2 at z = -195)
     if (x >= 10 && x <= 146 && z >= -266 && z <= -128) {
       if (x <= 60) return true;
       for (const pz of [-168, -195, -222, -249]) {
-        if (Math.abs(z - pz) <= 5.5) return true;
+        if (Math.abs(z - pz) <= 6.2) return true;
       }
     }
-    // Near Causeway Island shoreline
     if (Math.hypot(x - 408, z + 310) <= 48) return true;
-    // Near Canyon River banks
     if (info.zone === 'river') {
       const riverCenterX = -725 + Math.sin(z * 0.012) * 26;
       if (Math.abs(x - riverCenterX) > 13.5) return true;
@@ -430,10 +429,6 @@ export class OceanSwimmingSystem {
     return false;
   }
 
-  /**
-   * Safely clones character clothing materials per character instance and modulates sheen
-   * without ever mutating shared scene materials or eye/glass clearcoat (kept at 1.0).
-   */
   applyWetClothesSheen(ch, wetness) {
     if (!ch?.pivot) return;
     const w = THREE.MathUtils.clamp(wetness, 0, 1);
@@ -510,9 +505,6 @@ export class OceanSwimmingSystem {
     src.start(now);
   }
 
-  /**
-   * Drives full 3D swimming & diving physics, oxygen, underwater fog, and smooth shore/pier climb-out.
-   */
   updatePlayerSwimming(ch, dt, input, { camYaw, camPitch, camera, combat, bounds, obstacles, boxObstacles } = {}) {
     if (!ch?.pivot?.position) return false;
 
@@ -591,12 +583,12 @@ export class OceanSwimmingSystem {
     if (diveDown) {
       targetVy = -2.9;
     } else if (swimUp) {
-      if (nearEdge && pos.y >= treadY - 0.35) {
-        targetVy = 3.8;
+      if (nearEdge && pos.y >= treadY - 0.55) {
+        targetVy = 4.2;
       } else if (pos.y < treadY) {
-        targetVy = 3.4;
+        targetVy = 3.5;
       } else {
-        targetVy = 1.6;
+        targetVy = 1.8;
       }
     } else if (pos.y < treadY - 0.08) {
       targetVy = hasInput ? THREE.MathUtils.clamp(-camPitch * 2.2, -1.6, 1.4) : 0.48;
@@ -650,10 +642,10 @@ export class OceanSwimmingSystem {
 
     const nextInfo = this.getWaterInfoAt(nx, nz, ny);
     const minBedY = (nextInfo.inWater ? nextInfo.bedY : info.bedY) + 0.12;
-    const allowClimb = swimUp && (nearEdge || pos.y >= treadY - 0.35);
+    const allowClimb = swimUp && (nearEdge || pos.y >= treadY - 0.55);
     const surfaceRef = nextInfo.inWater ? nextInfo.surfaceY : info.surfaceY;
-    // Allow climbing out smoothly (up to surfaceY + 0.35 near shore/piers, or +0.68 onto Pier 2 at y=0.42)
-    const climbCap = nearEdge ? 0.68 : 0.35;
+    // Raised climbCap (surfaceY + 0.95) ensures smooth step-up onto y = 0.42 Pier 2 even at wave troughs
+    const climbCap = nearEdge ? 0.95 : 0.45;
     const maxSurfaceY = surfaceRef + (allowClimb ? climbCap : -0.62);
     ny = THREE.MathUtils.clamp(ny, minBedY, Math.max(minBedY + 0.2, maxSurfaceY));
 

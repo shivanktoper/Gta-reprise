@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -28,6 +29,12 @@ const cache = new Map();
 
 let sharedGlassMaterial = null;
 let sharedFallbackBulbGeo = null;
+let sharedFallbackHeadlightMat = null;
+let sharedFallbackTaillightMat = null;
+
+const SHARED_PAINT_MATS = new Map();
+const SHARED_HEADLIGHT_MATS = new Map();
+const SHARED_TAILLIGHT_MATS = new Map();
 
 function getSharedGlassMaterial() {
   if (!sharedGlassMaterial) {
@@ -45,6 +52,44 @@ function getSharedGlassMaterial() {
     });
   }
   return sharedGlassMaterial;
+}
+
+function getSharedPaintMaterial(srcMat, paintColor) {
+  const key = `${srcMat.uuid}|${paintColor}`;
+  if (!SHARED_PAINT_MATS.has(key)) {
+    const mat = srcMat.clone();
+    if (mat.color) mat.color.set(paintColor);
+    if (mat.metalness !== undefined) mat.metalness = Math.max(mat.metalness, 0.55);
+    if (mat.roughness !== undefined) mat.roughness = Math.min(mat.roughness, 0.3);
+    SHARED_PAINT_MATS.set(key, mat);
+  }
+  return SHARED_PAINT_MATS.get(key);
+}
+
+function getSharedHeadlightMaterial(srcMat) {
+  const key = srcMat ? srcMat.uuid : 'fallback_hl';
+  if (!SHARED_HEADLIGHT_MATS.has(key)) {
+    const mat = srcMat ? srcMat.clone() : new THREE.MeshBasicMaterial({ color: '#eef6ff' });
+    if (mat.emissive) {
+      mat.emissive = new THREE.Color('#eef6ff');
+      mat.emissiveIntensity = 2.8;
+    }
+    SHARED_HEADLIGHT_MATS.set(key, mat);
+  }
+  return SHARED_HEADLIGHT_MATS.get(key);
+}
+
+function getSharedTaillightMaterial(srcMat) {
+  const key = srcMat ? srcMat.uuid : 'fallback_tl';
+  if (!SHARED_TAILLIGHT_MATS.has(key)) {
+    const mat = srcMat ? srcMat.clone() : new THREE.MeshBasicMaterial({ color: '#ff1a2c' });
+    if (mat.emissive) {
+      mat.emissive = new THREE.Color('#ff1426');
+      mat.emissiveIntensity = 1.4;
+    }
+    SHARED_TAILLIGHT_MATS.set(key, mat);
+  }
+  return SHARED_TAILLIGHT_MATS.get(key);
 }
 
 function getSharedFallbackBulbGeo() {
@@ -69,9 +114,9 @@ export function loadCarAsset(url) {
 
 /**
  * Instantiates any real CC0 / Ferrari .glb vehicle model normalized to targetLength (+Z forward),
- * configures shared clearcoat PBR glass & paint materials, attaches wheel pivots directly to
- * bodyBounceGroup so wheel rotation.x always aligns with the lateral axle (+X) regardless of
- * GLB orientation, and returns { root, bodyBounceGroup, model, wheels, headlightMats, taillightMats, url, bounds }.
+ * configures shared cached clearcoat PBR glass, paint, headlight & taillight materials,
+ * attaches wheel pivots directly to bodyBounceGroup so wheel rotation.x always aligns with
+ * the lateral axle (+X) regardless of GLB orientation.
  */
 export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   paintColor = null,
@@ -116,7 +161,6 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   const wheels = [];
   const headlightMats = [];
   const taillightMats = [];
-  const disposableMats = [];
   const sharedGlass = getSharedGlassMaterial();
 
   const candidateWheels = [];
@@ -133,20 +177,14 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
         const tag = `${mName} ${oName}`;
 
         if (/taillight|brake|rear_?light|lights_red/i.test(tag)) {
-          const mat = srcMat.clone();
-          mat.emissive = new THREE.Color('#ff1426');
-          mat.emissiveIntensity = 1.4;
-          taillightMats.push(mat);
-          disposableMats.push(mat);
+          const mat = getSharedTaillightMaterial(srcMat);
+          if (!taillightMats.includes(mat)) taillightMats.push(mat);
           return mat;
         }
 
         if (/headlight|projector|front_?light|turn_?signal|^leds?$|^lights$/i.test(tag)) {
-          const mat = srcMat.clone();
-          mat.emissive = new THREE.Color('#eef6ff');
-          mat.emissiveIntensity = 2.8;
-          headlightMats.push(mat);
-          disposableMats.push(mat);
+          const mat = getSharedHeadlightMaterial(srcMat);
+          if (!headlightMats.includes(mat)) headlightMats.push(mat);
           return mat;
         }
 
@@ -155,12 +193,7 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
         }
 
         if (paintColor && (/body_?color|paint|carpaint|chassis/i.test(tag) || /^body$/i.test(oName))) {
-          const mat = srcMat.clone();
-          if (mat.color) mat.color.set(paintColor);
-          if (mat.metalness !== undefined) mat.metalness = Math.max(mat.metalness, 0.55);
-          if (mat.roughness !== undefined) mat.roughness = Math.min(mat.roughness, 0.3);
-          disposableMats.push(mat);
-          return mat;
+          return getSharedPaintMaterial(srcMat, paintColor);
         }
 
         return srcMat;
@@ -196,19 +229,22 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
   }
 
   if (headlightMats.length === 0) {
-    const hlMat = new THREE.MeshBasicMaterial({ color: '#eef6ff' });
-    const tlMat = new THREE.MeshBasicMaterial({ color: '#ff1a2c' });
+    if (!sharedFallbackHeadlightMat) {
+      sharedFallbackHeadlightMat = new THREE.MeshBasicMaterial({ color: '#eef6ff' });
+    }
+    if (!sharedFallbackTaillightMat) {
+      sharedFallbackTaillightMat = new THREE.MeshBasicMaterial({ color: '#ff1a2c' });
+    }
     const bulbGeo = getSharedFallbackBulbGeo();
     for (const sx of [-0.62, 0.62]) {
-      const hl = new THREE.Mesh(bulbGeo, hlMat);
+      const hl = new THREE.Mesh(bulbGeo, sharedFallbackHeadlightMat);
       hl.position.set(sx, 0.54, targetLength * 0.47);
-      const tl = new THREE.Mesh(bulbGeo, tlMat);
+      const tl = new THREE.Mesh(bulbGeo, sharedFallbackTaillightMat);
       tl.position.set(sx, 0.6, -targetLength * 0.47);
       bodyBounceGroup.add(hl, tl);
     }
-    headlightMats.push(hlMat);
-    taillightMats.push(tlMat);
-    disposableMats.push(hlMat, tlMat);
+    headlightMats.push(sharedFallbackHeadlightMat);
+    taillightMats.push(sharedFallbackTaillightMat);
   }
 
   const finalBounds = new THREE.Box3().setFromObject(root);
@@ -223,7 +259,7 @@ export function instantiateCarAsset(assetRecord, targetLength = 4.4, {
     url: sourceUrl,
     bounds: finalBounds,
     dispose() {
-      for (const m of disposableMats) m?.dispose?.();
+      // Cached paint, glass, headlight & taillight materials are shared across vehicles
     },
   };
 }
