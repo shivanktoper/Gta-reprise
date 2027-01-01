@@ -961,7 +961,50 @@ class OceanDriveGame {
       this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
       logBootStep(6, 'shadow setup ready for first render');
       this._updateVirtualPointLightPool(true);
+      let lightCount = 0;
+      let visibleLocalLights = 0;
+      let simplifiedMaterials = 0;
+      this.scene.traverse((obj) => {
+        if (obj.isLight) {
+          lightCount++;
+          const keepSunShadow = Boolean(obj.isDirectionalLight && obj === this.atmosphere?.sunLight);
+          obj.castShadow = keepSunShadow;
+          if (obj.isPointLight || obj.isSpotLight) {
+            if (obj.visible && visibleLocalLights >= 3) obj.visible = false;
+            if (obj.visible) visibleLocalLights++;
+          }
+        }
+        if (!obj.isMesh || !obj.material) return;
+        const oldMaterials = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const nextMaterials = oldMaterials.map((mat) => {
+          if (!mat) return mat;
+          if (typeof mat.onBeforeCompile === 'function') {
+            mat.onBeforeCompile = () => {};
+            mat.customProgramCacheKey = () => 'boot-fast-standard';
+            simplifiedMaterials++;
+          }
+          if (!mat.isMeshPhysicalMaterial) return mat;
+          const standard = new THREE.MeshStandardMaterial();
+          standard.copy(mat);
+          standard.map = mat.map || null;
+          standard.normalMap = mat.normalMap || null;
+          standard.roughnessMap = mat.roughnessMap || null;
+          standard.metalnessMap = mat.metalnessMap || null;
+          standard.color.copy(mat.color);
+          standard.emissive.copy(mat.emissive);
+          standard.roughness = mat.roughness;
+          standard.metalness = mat.metalness;
+          standard.onBeforeCompile = () => {};
+          standard.customProgramCacheKey = () => 'boot-fast-standard';
+          simplifiedMaterials++;
+          return standard;
+        });
+        obj.material = Array.isArray(obj.material) ? nextMaterials : nextMaterials[0];
+      });
+      console.info(`[BOOT GPU] Frame-one budget: ${lightCount} lights (${visibleLocalLights} local visible), ${simplifiedMaterials} materials simplified`);
+      console.time('FIRST_RENDER');
       this.atmosphere.render();
+      console.timeEnd('FIRST_RENDER');
       logBootStep(6, 'first render complete');
       this._scheduleStaggeredShaderWarmup();
 

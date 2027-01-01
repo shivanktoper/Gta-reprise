@@ -35,6 +35,9 @@ export class OceanSwimmingSystem {
     this._attachedMaterials = new Set();
     this._clonedWetMaterials = new Set();
     this._wetMaterialsCache = new WeakMap();
+    this._waterMaterials = new Set();
+    this._waterNormalMap = this._createFastWaterNormalMap();
+    this._waterNightColor = new THREE.Color('#122d48');
 
     this.waterUniforms = {
       uTime: { value: 0 },
@@ -72,220 +75,44 @@ export class OceanSwimmingSystem {
   }
 
   createWaterMaterial({ isRiver = false } = {}) {
-    const mat = new THREE.ShaderMaterial({
-      name: isRiver ? 'CanyonRiverWaterShader' : 'OceanBeerLambertWaterShader',
-      uniforms: {
-        ...this.waterUniforms,
-        uIsRiver: { value: isRiver ? 1.0 : 0.0 },
-      },
+    const material = new THREE.MeshStandardMaterial({
+      name: isRiver ? 'CanyonRiverFastWater' : 'OceanFastWater',
+      color: isRiver ? '#397e91' : '#267b91',
+      roughness: isRiver ? 0.32 : 0.24,
+      metalness: 0.04,
+      normalMap: this._waterNormalMap,
+      normalScale: new THREE.Vector2(isRiver ? 0.32 : 0.48, isRiver ? 0.32 : 0.48),
       transparent: true,
+      opacity: isRiver ? 0.9 : 0.88,
       depthWrite: false,
       side: THREE.DoubleSide,
-      fog: false,
-      vertexShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uStormFactor;
-        uniform float uWaterlineX;
-        uniform float uIsRiver;
-
-        varying vec3 vWorldPos;
-        varying vec3 vNormal;
-        varying float vDepth;
-        varying float vFoamCrest;
-
-        vec3 gerstnerWave(vec2 pos, vec2 dir, float steepness, float wavelength, float speed, float time, inout vec3 tangent, inout vec3 binormal) {
-          float k = 6.2831853 / wavelength;
-          float c = sqrt(9.8 / k) * speed;
-          vec2 d = normalize(dir);
-          float f = k * (dot(d, pos) - c * time);
-          float a = steepness / k;
-
-          float cosF = cos(f);
-          float sinF = sin(f);
-
-          tangent += vec3(
-            -d.x * d.x * (steepness * sinF),
-            d.x * (steepness * cosF),
-            -d.x * d.y * (steepness * sinF)
-          );
-          binormal += vec3(
-            -d.x * d.y * (steepness * sinF),
-            d.y * (steepness * cosF),
-            -d.y * d.y * (steepness * sinF)
-          );
-
-          return vec3(
-            d.x * (a * cosF),
-            a * sinF,
-            d.y * (a * cosF)
-          );
-        }
-
-        float estimateBathymetry(vec3 wPos) {
-          if (uIsRiver > 0.5) {
-            return 1.85;
-          }
-          if (wPos.z < -280.0 && wPos.x > 54.0) {
-            float bayDist = max(0.0, wPos.x - 56.0);
-            return clamp(0.45 + bayDist * 0.14, 0.2, 4.4);
-          }
-          float shoreDist = wPos.x - uWaterlineX;
-          return clamp(0.18 + max(0.0, shoreDist) * 0.22, 0.08, 4.8);
-        }
-
-        void main() {
-          vec4 baseWorld = modelMatrix * vec4(position, 1.0);
-          float depth = estimateBathymetry(baseWorld.xyz);
-          vDepth = depth;
-
-          float waveAmp = mix(0.25, 1.0, smoothstep(0.1, 1.8, depth)) * (1.0 + uStormFactor * 1.15);
-          if (uIsRiver > 0.5) waveAmp *= 0.32;
-
-          vec3 tangent = vec3(1.0, 0.0, 0.0);
-          vec3 binormal = vec3(0.0, 0.0, 1.0);
-          vec3 disp = vec3(0.0);
-
-          disp += gerstnerWave(baseWorld.xz, vec2(-0.92, 0.38), 0.14 * waveAmp, 14.0, 1.05, uTime, tangent, binormal);
-          disp += gerstnerWave(baseWorld.xz, vec2(-0.78, -0.62), 0.10 * waveAmp, 8.5, 1.18, uTime, tangent, binormal);
-          disp += gerstnerWave(baseWorld.xz, vec2(-0.98, 0.15), 0.07 * waveAmp, 4.4, 1.25, uTime, tangent, binormal);
-          disp += gerstnerWave(baseWorld.xz, vec2(-0.45, 0.89), 0.05 * waveAmp, 2.7, 1.4, uTime, tangent, binormal);
-
-          vec3 displacedWorld = baseWorld.xyz + disp;
-          vWorldPos = displacedWorld;
-          vNormal = normalize(cross(binormal, tangent));
-          vFoamCrest = smoothstep(0.18, 0.58, disp.y);
-
-          gl_Position = projectionMatrix * viewMatrix * vec4(displacedWorld, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform float uSunIntensity;
-        uniform vec3 uSkyHorizon;
-        uniform vec3 uSkyZenith;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        uniform float uStormFactor;
-        uniform float uNightFactor;
-        uniform float uIsRiver;
-
-        varying vec3 vWorldPos;
-        varying vec3 vNormal;
-        varying float vDepth;
-        varying float vFoamCrest;
-
-        float wHash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-        }
-
-        float wNoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x),
-            mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
-        }
-
-        float wFbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          for (int i = 0; i < 3; i++) {
-            v += a * wNoise(p);
-            p *= 2.05;
-            a *= 0.5;
-          }
-          return v;
-        }
-
-        float causticsPattern(vec2 uv, float t) {
-          vec2 p = uv * 0.65;
-          float c1 = sin(p.x * 2.1 + t * 1.6 + sin(p.y * 1.7 - t * 1.2));
-          float c2 = cos(p.y * 2.4 - t * 1.4 + cos(p.x * 1.9 + t * 1.1));
-          float c3 = sin((p.x + p.y) * 1.8 + t * 1.9);
-          float v = abs(c1 + c2 + c3) * 0.333;
-          return pow(max(1.0 - clamp(v, 0.0, 1.0), 1e-4), 3.4);
-        }
-
-        void main() {
-          vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
-          bool underwaterView = cameraPosition.y < vWorldPos.y;
-
-          vec2 uvA = vWorldPos.xz * 0.34 + vec2(uTime * 0.24, -uTime * 0.16);
-          vec2 uvB = vWorldPos.xz * 0.85 + vec2(-uTime * 0.21, uTime * 0.30);
-          float nA = wFbm(uvA);
-          float nB = wFbm(uvB);
-          float fineGlint = wNoise(vWorldPos.xz * 2.4 + vec2(uTime * 0.45, -uTime * 0.38));
-
-          vec3 rippleN = normalize(vec3((nA - 0.5) * 0.34 + (fineGlint - 0.5) * 0.12, 1.0, (nB - 0.5) * 0.34));
-          vec3 N = normalize(mix(vNormal, rippleN, 0.45) + vec3(1e-5));
-          if (underwaterView) N = -N;
-
-          float NoV = clamp(dot(N, V), 0.001, 1.0);
-          float F0 = 0.024;
-          float fresnel = F0 + (1.0 - F0) * pow(max(1.0 - NoV, 1e-4), 5.0);
-
-          vec3 shallowTurquoise = uIsRiver > 0.5 ? vec3(0.16, 0.56, 0.52) : vec3(0.11, 0.82, 0.76);
-          vec3 midEmerald = uIsRiver > 0.5 ? vec3(0.08, 0.36, 0.38) : vec3(0.04, 0.48, 0.46);
-          vec3 deepColor = uIsRiver > 0.5 ? vec3(0.03, 0.16, 0.24) : vec3(0.02, 0.11, 0.28);
-
-          vec3 absorption = exp(-vDepth * vec3(0.64, 0.17, 0.085));
-          vec3 sandBed = vec3(0.76, 0.69, 0.54);
-
-          float shallowMask = 1.0 - smoothstep(0.35, 4.2, vDepth);
-          float causticAmt = causticsPattern(vWorldPos.xz, uTime) * shallowMask * clamp(uSunIntensity * 0.42, 0.12, 1.15);
-          vec3 litBed = sandBed * (0.45 + 0.55 * clamp(uSunIntensity * 0.35, 0.15, 1.0)) + vec3(0.32, 0.72, 0.68) * causticAmt;
-
-          vec3 shallowMid = mix(midEmerald, shallowTurquoise, 1.0 - smoothstep(0.25, 1.9, vDepth));
-          vec3 waterVolume = mix(deepColor, shallowMid, absorption.g);
-          vec3 refracted = mix(waterVolume, litBed * absorption, clamp(absorption.r * 0.76, 0.0, 0.84));
-
-          vec3 R = reflect(-V, N);
-          float reflElev = clamp(R.y, 0.0, 1.0);
-          vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.02, 0.65, reflElev));
-          skyRefl = mix(skyRefl, vec3(0.24, 0.28, 0.38), uStormFactor * 0.65);
-
-          vec3 sunDir = length(uSunDir) > 1e-4 ? normalize(uSunDir) : vec3(0.0, 1.0, 0.0);
-          vec3 H = normalize(V + sunDir + vec3(1e-5));
-          float NoH = max(dot(N, H), 1e-4);
-          float coreSpec = pow(NoH, mix(320.0, 90.0, uStormFactor));
-          float glintPath = pow(max(dot(normalize(vec3(N.x * 1.4, N.y, N.z * 1.4)), H), 1e-4), mix(36.0, 18.0, uStormFactor));
-          float sparkleGate = smoothstep(0.46, 0.88, fineGlint * 0.6 + nB * 0.4);
-          float sunVis = clamp(uSunIntensity * 0.45, 0.06, 1.35) * (1.0 - uNightFactor * 0.65) * (1.0 - uStormFactor * 0.78);
-          vec3 specularCol = uSunColor * (coreSpec * 1.45 + glintPath * sparkleGate * 0.68) * sunVis;
-
-          vec3 surfaceCol = mix(refracted, skyRefl, clamp(fresnel * 0.92, 0.04, 0.92)) + specularCol;
-
-          float foamNoise = wFbm(vWorldPos.xz * 0.45 + vec2(-uTime * 0.35, uTime * 0.12));
-          float shoreWave = sin(vDepth * 9.0 - uTime * 2.8 + foamNoise * 3.0) * 0.5 + 0.5;
-          float shoreFoam = (1.0 - smoothstep(0.05, 0.62, vDepth)) * smoothstep(0.32, 0.78, foamNoise + shoreWave * 0.32);
-          float crestFoam = vFoamCrest * smoothstep(0.45, 0.85, foamNoise) * (0.28 + uStormFactor * 0.72);
-          float totalFoam = clamp(shoreFoam + crestFoam, 0.0, 0.92) * (1.0 - uIsRiver * 0.55);
-
-          vec3 foamCol = mix(vec3(0.92, 0.96, 1.0), vec3(0.55, 0.62, 0.72), uNightFactor * 0.65);
-          surfaceCol = mix(surfaceCol, foamCol, totalFoam);
-
-          float viewDist = length(cameraPosition - vWorldPos);
-          float fogArg = viewDist * uFogDensity;
-          float fogAmt = 1.0 - exp(-(fogArg * fogArg));
-          if (!underwaterView) {
-            surfaceCol = mix(surfaceCol, uFogColor, clamp(fogAmt, 0.0, 1.0));
-          } else {
-            surfaceCol = mix(surfaceCol, vec3(0.06, 0.32, 0.48), 0.38);
-          }
-
-          float alpha = clamp(mix(0.68, 0.98, 1.0 - absorption.r) + totalFoam * 0.35 + fresnel * 0.22, 0.62, 0.99);
-          gl_FragColor = vec4(surfaceCol, alpha);
-        }
-      `,
     });
+    material.userData.isRiver = isRiver;
+    this._waterMaterials.add(material);
+    return material;
 
-    this._attachedMaterials.add(mat);
-    return mat;
+
+  }
+
+  _createFastWaterNormalMap() {
+    const size = 64;
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i = (y * size + x) * 4;
+        const rippleA = Math.sin((x / size) * Math.PI * 8 + Math.sin(y * 0.17)) * 0.13;
+        const rippleB = Math.cos((y / size) * Math.PI * 7 + Math.sin(x * 0.11)) * 0.13;
+        data[i] = Math.round(128 + rippleA * 255);
+        data[i + 1] = Math.round(128 + rippleB * 255);
+        data[i + 2] = 250;
+        data[i + 3] = 255;
+      }
+    }
+    const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(6, 6);
+    texture.needsUpdate = true;
+    return texture;
   }
 
   _createUnderwaterShafts() {
@@ -855,6 +682,9 @@ export class OceanSwimmingSystem {
   update(dt, elapsed) {
     this.elapsed = elapsed;
     this.waterUniforms.uTime.value = elapsed;
+    if (this._waterNormalMap) {
+      this._waterNormalMap.offset.set((elapsed * 0.012) % 1, (-elapsed * 0.008) % 1);
+    }
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
     const wt = this.weatherTime || (typeof window !== 'undefined' ? window.__weatherTime : null);
@@ -898,6 +728,17 @@ export class OceanSwimmingSystem {
         this.waterUniforms.uFogDensity.value = this.scene.fog.density;
       }
     }
+
+    const night = this.waterUniforms.uNightFactor.value;
+    const storm = this.waterUniforms.uStormFactor.value;
+    const waterDarkening = Math.min(0.72, night * 0.62 + storm * 0.2);
+    for (const material of this._waterMaterials) {
+      material.color
+        .set(material.userData.isRiver ? '#397e91' : '#267b91')
+        .lerp(this._waterNightColor, waterDarkening);
+      material.roughness = THREE.MathUtils.lerp(0.24, 0.42, Math.min(1, storm));
+      material.opacity = THREE.MathUtils.lerp(0.88, 0.96, Math.min(1, storm));
+    }
   }
 
   dispose() {
@@ -932,6 +773,10 @@ export class OceanSwimmingSystem {
       wm?.dispose?.();
     }
     this._clonedWetMaterials.clear();
+    for (const material of this._waterMaterials) material.dispose();
+    this._waterMaterials.clear();
+    this._waterNormalMap?.dispose();
+    this._waterNormalMap = null;
 
     if (this._hudEl && this._hudEl.parentNode) {
       this._hudEl.parentNode.removeChild(this._hudEl);

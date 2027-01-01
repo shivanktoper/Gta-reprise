@@ -225,6 +225,9 @@ export class AtmospherePipeline {
     this.scene = scene;
     this.camera = camera;
     this.quality = normalizeQualityTier(quality);
+    // The composer is available to tools that explicitly opt in, but the
+    // shipped fast path renders directly to avoid a multi-pass frame-one compile.
+    this.enableComposer = false;
 
     this.envRenderTarget = null;
     this._pmremGenerator = null;
@@ -307,114 +310,19 @@ export class AtmospherePipeline {
     this.skyUniforms = this.volumetricSky.uniforms;
     this.scene.add(this.skyMesh);
 
-    this._pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this._pmremGenerator.compileEquirectangularShader?.();
-
-    this._envScene = new THREE.Scene();
-    this._envSky = createVolumetricSky('low');
-    this._envSky.uniforms.uSunDiscStrength.value = 0;
-    this._envSky.uniforms.uCloudSteps.value = 0;
-    this._envSky.mesh.scale.setScalar(80);
-    this._envScene.add(this._envSky.mesh);
-
-    const makeBounce = (w, h, px, py, pz) => {
-      const mat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0.5, 0.5, 0.5),
-        side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-      mesh.position.set(px, py, pz);
-      mesh.lookAt(0, 0, 0);
-      this._envScene.add(mesh);
-      return mesh;
-    };
-
-    this._bounceWest = makeBounce(18, 8, -14, 4, 0);
-    this._bounceEast = makeBounce(18, 8, 14, 3, -8);
-    this._bounceNorth = makeBounce(16, 6, -8, 6, -15);
-    this._bounceGround = makeBounce(28, 28, 0, -9, 0);
-
-    this.forcePMREMBake();
+    // Avoid synchronous six-face PMREM compilation during startup. The scene
+    // uses direct hemisphere/sun lighting until an explicitly supported bake is
+    // requested; this keeps the first frame responsive on ANGLE/D3D drivers.
+    this.scene.environment = null;
   }
 
   forcePMREMBake() {
-    if (!this._pmremGenerator || !this._envScene || !this._envSky || !this.skyUniforms) return;
-
-    const src = this.skyUniforms;
-    const dst = this._envSky.uniforms;
-    dst.uSunDir.value.copy(src.uSunDir.value);
-    dst.uMoonDir.value.copy(src.uMoonDir.value);
-    dst.uZenithColor.value.copy(src.uZenithColor.value);
-    dst.uMidColor.value.copy(src.uMidColor.value);
-    dst.uHorizonColor.value.copy(src.uHorizonColor.value);
-    dst.uSunGlowColor.value.copy(src.uSunGlowColor.value);
-    dst.uOceanBounce.value.copy(src.uOceanBounce.value);
-    dst.uFogHorizonColor.value.copy(src.uFogHorizonColor.value);
-    dst.uNightFactor.value = src.uNightFactor.value;
-    dst.uStormFactor.value = src.uStormFactor.value;
-    dst.uCloudCoverage.value = src.uCloudCoverage.value;
-    dst.uSunDiscStrength.value = 0;
-    dst.uCloudSteps.value = 0;
-
-    const night = src.uNightFactor.value;
-    const storm = src.uStormFactor.value;
-
-    this._bounceWest.material.color
-      .copy(src.uHorizonColor.value)
-      .lerp(this._tmpColor.set('#2c4d7a'), night * 0.78)
-      .lerp(this._tmpColor.set('#4c5766'), storm * 0.75)
-      .multiplyScalar(0.78 - night * 0.36);
-
-    this._bounceEast.material.color
-      .copy(src.uOceanBounce.value)
-      .lerp(this._tmpColor.set('#5ab0d4'), (1.0 - night) * (1.0 - storm) * 0.5)
-      .lerp(this._tmpColor.set('#1d4b6e'), night * 0.5)
-      .multiplyScalar(0.88 - night * 0.34);
-
-    this._bounceNorth.material.color
-      .copy(src.uSunGlowColor.value)
-      .lerp(src.uZenithColor.value, night * 0.78)
-      .lerp(this._tmpColor.set('#5d6878'), storm * 0.76)
-      .multiplyScalar(0.82 - night * 0.42);
-
-    this._bounceGround.material.color
-      .set('#484744')
-      .lerp(this._tmpColor.set('#141b26'), night * 0.85)
-      .lerp(this._tmpColor.set('#2a3038'), storm * 0.65)
-      .multiplyScalar(0.65);
-
-    const prevTarget = this.envRenderTarget;
-    const nextTarget = this._pmremGenerator.fromScene(this._envScene, 0.025, 0.1, 200);
-    this.envRenderTarget = nextTarget;
-    this.scene.environment = nextTarget.texture;
-    if (prevTarget && prevTarget !== nextTarget) {
-      prevTarget.dispose();
-    }
-
-    this._lastBakedSunY = src.uSunDir.value.y;
-    this._lastBakedNight = night;
-    this._lastBakedStorm = storm;
-    this._lastBakedHorizon.copy(src.uHorizonColor.value);
-    this._lastBakeTime = this._elapsedNow;
+    // PMREM stays disabled on this WebGL fast path to avoid synchronous
+    // six-face shader compilation on integrated GPUs.
   }
 
   _maybeRebakePMREM() {
-    if (!this.skyUniforms) return;
-    const timeSince = this._elapsedNow - this._lastBakeTime;
-    if (timeSince < 1.15) return;
-
-    const u = this.skyUniforms;
-    const dSunY = Math.abs(u.uSunDir.value.y - this._lastBakedSunY);
-    const dNight = Math.abs(u.uNightFactor.value - this._lastBakedNight);
-    const dStorm = Math.abs(u.uStormFactor.value - this._lastBakedStorm);
-    const dCol =
-      Math.abs(u.uHorizonColor.value.r - this._lastBakedHorizon.r) +
-      Math.abs(u.uHorizonColor.value.g - this._lastBakedHorizon.g) +
-      Math.abs(u.uHorizonColor.value.b - this._lastBakedHorizon.b);
-
-    if (dSunY > 0.045 || dNight > 0.055 || dStorm > 0.07 || dCol > 0.12) {
-      this.forcePMREMBake();
-    }
+    // Kept as a no-op for compatibility with older callers.
   }
 
   _buildLights() {
@@ -748,7 +656,7 @@ export class AtmospherePipeline {
   }
 
   render() {
-    if (this.composer && this.quality === 'high') {
+    if (this.enableComposer && this.composer && this.quality === 'high') {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
