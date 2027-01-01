@@ -184,7 +184,7 @@ function createDowntownGrimeTexture() {
  * - Safe shared cache reference tracking (never disposes window.__glbAssetCache textures)
  */
 export class DistrictExpander {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null, deferBuild = false } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
@@ -236,6 +236,9 @@ export class DistrictExpander {
       uRainIntensity: { value: 0.0 },
       uTime: { value: 0.0 },
     };
+    this._deferredBuild = deferBuild;
+    this._buildChunks = null;
+    this._buildChunkIndex = 0;
 
     this.pierZs = [-168, -195, -222, -249];
     this.dockZones = [
@@ -251,15 +254,16 @@ export class DistrictExpander {
       (typeof window !== 'undefined' && window.__oceanSystem) ||
       null;
 
-    this._convertInfinitePlaneToUrbanSlab();
-
-    this._buildTextures();
-    this._buildRoadGrid();
-    this._buildDowntownUrbanGrounds();
-    this._buildDowntownVicePlaza();
-    this._buildViceHarborMarina();
-    this._buildNorthernBayHorizon();
-    this._buildDowntownGrimeDecals();
+    if (!this._deferredBuild) {
+      this._convertInfinitePlaneToUrbanSlab();
+      this._buildTextures();
+      this._buildRoadGrid();
+      this._buildDowntownUrbanGrounds();
+      this._buildDowntownVicePlaza();
+      this._buildViceHarborMarina();
+      this._buildNorthernBayHorizon();
+      this._buildDowntownGrimeDecals();
+    }
 
     const boundSampler = this.sampleGroundHeight.bind(this);
     if (this.oceanSystem?.setGroundSampler) {
@@ -271,6 +275,25 @@ export class DistrictExpander {
       window.__weatherTime?.setGroundSampler?.(boundSampler);
     }
 
+  }
+
+  buildNextChunk() {
+    if (!this._deferredBuild || this._disposed) return true;
+    if (!this._buildChunks) {
+      this._buildChunks = [
+        () => this._convertInfinitePlaneToUrbanSlab(),
+        () => this._buildTextures(),
+        () => this._buildRoadGrid(),
+        () => this._buildDowntownUrbanGrounds(),
+        () => this._buildDowntownVicePlaza(),
+        () => this._buildViceHarborMarina(),
+        () => this._buildNorthernBayHorizon(),
+        () => this._buildDowntownGrimeDecals(),
+      ];
+    }
+    if (this._buildChunkIndex >= this._buildChunks.length) return true;
+    this._buildChunks[this._buildChunkIndex++]();
+    return this._buildChunkIndex >= this._buildChunks.length;
   }
 
   startAssetHydration() {

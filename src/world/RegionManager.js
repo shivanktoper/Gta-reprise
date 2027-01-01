@@ -277,7 +277,7 @@ function createWaterfallMistTexture() {
  * - Safe shared cache reference tracking (never disposes window.__glbAssetCache textures)
  */
 export class RegionManager {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, deferBuild = false } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
@@ -286,6 +286,9 @@ export class RegionManager {
     this._cullableGroups = [];
     this._meadowTimeUniform = { value: 0 };
     this._disposed = false;
+    this._deferredBuild = deferBuild;
+    this._buildChunks = null;
+    this._buildChunkIndex = 0;
 
     this.group = new THREE.Group();
     this.group.name = 'Leonida5RegionWorld';
@@ -383,22 +386,45 @@ export class RegionManager {
 
     this._disposables = [];
 
-    this._buildTextures();
-    this._buildSculptedRegionsTerrain();
-    this._buildTransitional4000mSkirt();
-    this._buildHighwayLoopAndConnectors();
-    this._buildDowntownRooftopsAndCauseway();
-    this._buildStarlightHillsRegion();
-    this._buildMountLeonidaRegion();
-    this._buildRedrockDesertRegion();
-    this._buildOceanDriveSouthExtension();
-    this._buildExpanded2400Perimeter();
+    if (!this._deferredBuild) {
+      this._buildTextures();
+      this._buildSculptedRegionsTerrain();
+      this._buildTransitional4000mSkirt();
+      this._buildHighwayLoopAndConnectors();
+      this._buildDowntownRooftopsAndCauseway();
+      this._buildStarlightHillsRegion();
+      this._buildMountLeonidaRegion();
+      this._buildRedrockDesertRegion();
+      this._buildOceanDriveSouthExtension();
+      this._buildExpanded2400Perimeter();
+    }
 
     if (typeof window !== 'undefined') {
       window.__regionManager = this;
     }
 
     this._hydrationStarted = false;
+  }
+
+  buildNextChunk() {
+    if (!this._deferredBuild || this._disposed) return true;
+    if (!this._buildChunks) {
+      this._buildChunks = [
+        () => this._buildTextures(),
+        () => this._buildSculptedRegionsTerrain(),
+        () => this._buildTransitional4000mSkirt(),
+        () => this._buildHighwayLoopAndConnectors(),
+        () => this._buildDowntownRooftopsAndCauseway(),
+        () => this._buildStarlightHillsRegion(),
+        () => this._buildMountLeonidaRegion(),
+        () => this._buildRedrockDesertRegion(),
+        () => this._buildOceanDriveSouthExtension(),
+        () => this._buildExpanded2400Perimeter(),
+      ];
+    }
+    if (this._buildChunkIndex >= this._buildChunks.length) return true;
+    this._buildChunks[this._buildChunkIndex++]();
+    return this._buildChunkIndex >= this._buildChunks.length;
   }
 
   _addBody(body) {

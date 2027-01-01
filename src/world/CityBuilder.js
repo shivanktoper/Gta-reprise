@@ -385,7 +385,7 @@ function createTransitMapTexture() {
  * - Safe shared cache reference tracking (never disposes window.__glbAssetCache textures)
  */
 export class CityBuilder {
-  constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true, oceanSystem = null } = {}) {
+  constructor(scene, physicsWorld, { maxAnisotropy = 8, createPerimeterWalls = true, oceanSystem = null, deferBuild = false } = {}) {
     this.scene = scene;
     this.physicsWorld = physicsWorld;
     this.maxAnisotropy = maxAnisotropy;
@@ -448,19 +448,36 @@ export class CityBuilder {
 
     this.shallowWaterMaxX = WORLD.waterlineX + 10.0;
     this._buoyWarningCooldown = 0;
+    this.foley = null;
+    this.wildlife = null;
+    this._deferredBuild = deferBuild;
+    this._buildComplete = false;
+    if (!deferBuild) {
+      this._initializeWorldSupport();
+      this._buildAllSync();
+      this._buildComplete = true;
+    }
+  }
 
-    this.foley = new WorldPhysicsFoley(this.scene, this.physicsWorld, {
-      maxAnisotropy: this.maxAnisotropy,
-    });
-    this.wildlife = new WildlifeSystem(this.scene, {
-      groundSampler: (x, z) => {
-        if (typeof window !== 'undefined' && typeof window.__worldGroundSampler === 'function') {
-          return window.__worldGroundSampler(x, z);
-        }
-        return this._localGroundHeight(x, z);
-      },
-    });
+  _initializeWorldSupport() {
+    if (!this.foley) {
+      this.foley = new WorldPhysicsFoley(this.scene, this.physicsWorld, {
+        maxAnisotropy: this.maxAnisotropy,
+      });
+    }
+    if (!this.wildlife) {
+      this.wildlife = new WildlifeSystem(this.scene, {
+        groundSampler: (x, z) => {
+          if (typeof window !== 'undefined' && typeof window.__worldGroundSampler === 'function') {
+            return window.__worldGroundSampler(x, z);
+          }
+          return this._localGroundHeight(x, z);
+        },
+      });
+    }
+  }
 
+  _buildAllSync() {
     this._buildTextures();
     this._buildRoadAndGround();
     this._buildCrosswalks();
@@ -472,11 +489,34 @@ export class CityBuilder {
     this._buildStreetPropsAndLamps();
     this._buildBusSheltersAndAlleyProps();
     this._buildStreetLitterAndGrimeDecals();
+    if (this.createPerimeterWalls) this._buildPhysicsBounds();
+  }
 
-    if (this.createPerimeterWalls) {
-      this._buildPhysicsBounds();
+  async buildProgressively(yieldFrame = () => new Promise((resolve) => requestAnimationFrame(resolve)), onProgress = () => {}) {
+    if (this._buildComplete || this._disposed) return;
+    this._initializeWorldSupport();
+    const phases = [
+      ['PBR textures', () => this._buildTextures()],
+      ['roads and ground', () => this._buildRoadAndGround()],
+      ['crosswalks', () => this._buildCrosswalks()],
+      ['Art Deco hotels', () => this._buildArtDecoHotels()],
+      ['background skyline', () => this._buildBackgroundSkyline()],
+      ['boardwalk and coastal park', () => this._buildCoastalParkAndBoardwalk()],
+      ['beach and ocean', () => this._buildBeachAndOcean()],
+      ['trees and undergrowth', () => this._buildTreesAndUndergrowth()],
+      ['street props and lamps', () => this._buildStreetPropsAndLamps()],
+      ['bus shelters and alley props', () => this._buildBusSheltersAndAlleyProps()],
+      ['street details', () => this._buildStreetLitterAndGrimeDecals()],
+    ];
+    for (let i = 0; i < phases.length; i++) {
+      if (this._disposed) return;
+      onProgress(phases[i][0], i + 1, phases.length);
+      await yieldFrame();
+      phases[i][1]();
+      await yieldFrame();
     }
-
+    if (this.createPerimeterWalls) this._buildPhysicsBounds();
+    this._buildComplete = true;
   }
 
   startAssetHydration() {

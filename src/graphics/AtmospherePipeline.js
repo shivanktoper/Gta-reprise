@@ -641,6 +641,7 @@ export class AtmospherePipeline {
     if (this.skyMesh) {
       if (this.camera && this.camera.position) {
         this.skyMesh.position.copy(this.camera.position);
+        this.skyMesh.scale.setScalar(Math.max(100, this.camera.far * 0.85));
       } else if (focusPos) {
         this.skyMesh.position.set(focusPos.x, focusPos.y || 0, focusPos.z);
       }

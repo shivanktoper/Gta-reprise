@@ -799,6 +799,9 @@ export class CrowdManager {
     for (let s = 0; s < STORY_NPCS.length; s++) {
       const spec = STORY_NPCS[s];
       const roleRig = spec.roleKey ? getRocketboxRoleRig(spec.roleKey) : null;
+      // Do not create a male Marcus stand-in for Lucia during initial boot.
+      // Her real female GLB is streamed after Ocean Drive becomes playable.
+      if (spec.preferFemale && !roleRig && femaleTemplates.length === 0) continue;
       const tplList = spec.preferFemale
         ? (femaleTemplates.length > 0 ? femaleTemplates : crowdTemplates)
         : (maleTemplates.length > 0 ? maleTemplates : crowdTemplates);

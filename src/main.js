@@ -92,7 +92,7 @@ const MAX_SUBSTEPS = 3;
 const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
 const CHUNK_CULL_RADIUS_SQ = 230 * 230;
 const OCEAN_DRIVE_SHADOW_EXTENT = 85;
-const QUALITY_MAX_DPR = { high: 1.1, medium: 0.85, low: 0.7 };
+const QUALITY_MAX_DPR = { high: 1.1, medium: 0.65, low: 0.5 };
 const SETTINGS_STORAGE_KEY = 'ocean_drive_settings_v1';
 const SAVE_SLOT_PREFIX = 'ocean_drive_save_v1_';
 
@@ -394,6 +394,8 @@ function checkWebGL2() {
   return Boolean(gl);
 }
 
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
 function isTypingInField() {
   const el = document.activeElement;
   return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
@@ -502,6 +504,10 @@ class OceanDriveGame {
     this._tmpFocus = new THREE.Vector3();
     this._warmUpTimer = null;
     this._warmUpIdleId = 0;
+    this._virtualPointLights = [];
+    this._virtualPointLightSet = new WeakSet();
+    this._virtualLightPool = [];
+    this._nextVirtualLightUpdate = 0;
   }
 
   async init() {
@@ -522,8 +528,12 @@ class OceanDriveGame {
 
     try {
       setLoading(10, 'Creating WebGL2 renderer & sleeping physics world…');
+      const yieldBoot = async (progress, label) => {
+        setLoading(progress, label);
+        await nextFrame();
+      };
 
-      const initialQuality = qualitySelect.value || 'medium';
+      const initialQuality = qualitySelect.value || qualitySelect.dataset?.value || 'medium';
       const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.1;
 
       this.renderer = new THREE.WebGLRenderer({
@@ -538,6 +548,7 @@ class OceanDriveGame {
         this.renderer.shadowMap.autoUpdate = false;
         this.renderer.shadowMap.needsUpdate = true;
       }
+      await yieldBoot(16, 'Renderer online · preparing physics world…');
 
       this.scene = new THREE.Scene();
       this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 2400);
@@ -554,6 +565,7 @@ class OceanDriveGame {
       window.__physicsWorld = this.physicsWorld;
 
       this.input = new InputManager(canvas);
+      await yieldBoot(20, 'Input and physics ready · requesting Marcus and Ferrari…');
 
       // Start the two required assets before the synchronous world build so their
       // network and decoder work overlaps city construction instead of extending boot.
@@ -580,6 +592,7 @@ class OceanDriveGame {
         quality: initialQuality,
       });
       this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
+      await yieldBoot(24, 'Atmosphere ready · initializing weather and ocean…');
 
       this.volumetricSky = this.atmosphere.volumetricSky || null;
 
@@ -598,32 +611,39 @@ class OceanDriveGame {
           atmosphere: this.atmosphere,
         });
       }
+      await yieldBoot(29, 'Weather and ocean systems ready · building Ocean Drive…');
 
-      setLoading(32, 'Building 5-region open world…');
+      setLoading(32, 'Building Ocean Drive beachfront…');
       const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
       this.city = new CityBuilder(this.scene, this.physicsWorld, {
         maxAnisotropy: maxAniso,
         createPerimeterWalls: false,
         createInteriors: false,
         oceanSystem: this.oceanSwimming,
+        deferBuild: true,
       });
+      await this.city.buildProgressively(nextFrame, (phase, index, total) => {
+        setLoading(32 + Math.round((index / total) * 10), `Ocean Drive · ${phase}…`);
+      });
+      await yieldBoot(43, 'Ocean Drive ready · streaming downtown after spawn…');
       this.districts = new DistrictExpander(this.scene, this.physicsWorld, {
         maxAnisotropy: maxAniso,
         createInteriors: false,
         oceanSystem: this.oceanSwimming,
+        deferBuild: true,
       });
 
-      this.regionManager =
-        this.districts.regionManager ||
-        (RegionManagerCtor
-          ? new RegionManagerCtor(this.scene, this.physicsWorld, {
-              maxAnisotropy: maxAniso,
-            })
-          : null);
+      this.regionManager = RegionManagerCtor
+        ? new RegionManagerCtor(this.scene, this.physicsWorld, {
+            maxAnisotropy: maxAniso,
+            deferBuild: true,
+          })
+        : null;
       logBootStep(4, 'world constructed');
       if (this.districts && !this.districts.regionManager && this.regionManager) {
         this.districts.regionManager = this.regionManager;
       }
+      await yieldBoot(44, 'Downtown and outer-region chunks deferred · preparing traffic…');
 
       const sharedIntObstacles = [];
       const sharedIntBoxObstacles = [];
@@ -646,18 +666,21 @@ class OceanDriveGame {
       }
 
       setLoading(48, 'Loading protagonists, animations & vehicles in parallel…');
+      await nextFrame();
       this.traffic = new TrafficManager(this.scene, this.districts.getTrafficLoops(), {
         obstacles: [...this.city.obstacles, ...this.districts.obstacles],
         boxObstacles: [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])],
         groundSampler: (x, z, currentY = 0) => this.districts.sampleGroundHeight(x, z, currentY),
         physicsWorld: this.physicsWorld,
       });
+      await yieldBoot(49, 'Traffic initialized · yielding before police systems…');
       this.wanted = new WantedSystem(this.scene, {
         obstacles: [...this.city.obstacles, ...this.districts.obstacles],
         boxObstacles: [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])],
         groundSampler: (x, z, currentY = 0) => this.districts.sampleGroundHeight(x, z, currentY),
         physicsWorld: this.physicsWorld,
       });
+      await yieldBoot(46, 'Traffic and police systems ready · waiting for hero assets…');
 
       const [manifest, maleRig, heroLoaded] = await Promise.all([
         withTimeout(manifestPromise, 2500, null, 'asset manifest'),
@@ -666,10 +689,7 @@ class OceanDriveGame {
       ]);
       logBootStep(5, `critical assets settled (hero vehicle ${heroLoaded ? 'ready' : 'fallback'})`);
       if (!maleRig) throw new Error('Marcus GLB could not be loaded before the startup deadline.');
-      const npcRig = maleRig;
-      const maleAnimations = null;
-      const femaleAnimations = null;
-
+      await yieldBoot(68, 'Hero assets ready · initializing playable protagonist…');
       setLoading(82, 'Wiring Ghost HUD, 50-Mission Campaign & Rain Occlusion…');
       const allOccluders = [
         ...this.city.cameraOccluders,
@@ -743,6 +763,7 @@ class OceanDriveGame {
       this.player.onCharacterSwitch = (next) => this._updateCharacterBadge(next);
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
+      await yieldBoot(78, 'Marcus spawned · preparing crowd and game systems…');
 
       logBootStep(5, 'player initialized; populating initial crowd');
       this.crowd = new CrowdManager(this.scene, allObstacles, {
@@ -750,8 +771,7 @@ class OceanDriveGame {
         enableInteractions: false,
         boxObstacles: allBoxObstacles,
       });
-      this.crowd.populate([npcRig]);
-      logBootStep(5, 'initial crowd populated');
+      logBootStep(5, 'crowd system ready; pedestrian population deferred');
 
       this.emoteController = new EmoteController(this.scene, this.crowd);
 
@@ -906,6 +926,7 @@ class OceanDriveGame {
         },
       });
       logBootStep(5, 'game systems initialized');
+      await yieldBoot(88, 'Playable Ocean Drive ready · preparing first frame…');
 
       this._configurePhysicsSleep();
       this._loadSettings();
@@ -939,6 +960,7 @@ class OceanDriveGame {
       logBootStep(6, 'atmosphere ready for first render');
       this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
       logBootStep(6, 'shadow setup ready for first render');
+      this._updateVirtualPointLightPool(true);
       this.atmosphere.render();
       logBootStep(6, 'first render complete');
       this._scheduleStaggeredShaderWarmup();
@@ -1067,7 +1089,40 @@ class OceanDriveGame {
       }
       this._registerWeatherOccluders();
     };
+    const buildDistrictChunk = () => {
+      const done = this.districts?.buildNextChunk?.() ?? true;
+      if (done && !this._districtWorldBuildComplete) {
+        this._districtWorldBuildComplete = true;
+        for (const obstacle of this.districts?.obstacles || []) {
+          if (!this._allObstacles.includes(obstacle)) this._allObstacles.push(obstacle);
+        }
+        for (const obstacle of this.districts?.boxObstacles || []) {
+          if (!this._allBoxObstacles.includes(obstacle)) this._allBoxObstacles.push(obstacle);
+        }
+        for (const occluder of this.districts?.cameraOccluders || []) {
+          if (this.player && !this.player.occluders.includes(occluder)) this.player.occluders.push(occluder);
+        }
+        if (this.traffic) {
+          this.traffic.obstacles = this._allObstacles;
+          this.traffic.boxObstacles = this._allBoxObstacles;
+        }
+        if (this.wanted) {
+          this.wanted.obstacles = this._allObstacles;
+          this.wanted.boxObstacles = this._allBoxObstacles;
+        }
+        this._registerWeatherOccluders();
+      }
+      return done;
+    };
     const jobs = [
+      () => {
+        if (!this.crowd?._initialPopulationStarted) {
+          this.crowd._initialPopulationStarted = true;
+          this.crowd.populate([this.player?.characters?.male?.rig].filter(Boolean));
+        }
+      },
+      ...Array.from({ length: 8 }, () => buildDistrictChunk),
+      ...Array.from({ length: 10 }, () => () => this.regionManager?.buildNextChunk?.()),
       buildInterior('buildStarlightSafehouse'),
       buildInterior('buildViceOceanDiner'),
       buildInterior('buildSunburstLaundromat'),
@@ -1161,6 +1216,70 @@ class OceanDriveGame {
     };
 
     runIdle(step);
+  }
+
+  _updateVirtualPointLightPool(force = false) {
+    if (!this.scene || !this.camera) return;
+    const now = performance.now();
+    if (!force && now < this._nextVirtualLightUpdate) return;
+    this._nextVirtualLightUpdate = now + 200;
+
+    if (this._virtualLightPool.length === 0) {
+      for (let i = 0; i < 3; i++) {
+        const light = new THREE.PointLight('#ffffff', 0, 1, 2);
+        light.name = `VirtualPointLightPool_${i + 1}`;
+        light.castShadow = false;
+        light.userData.__virtualPointLightPool = true;
+        this.scene.add(light);
+        this._virtualLightPool.push(light);
+      }
+    }
+
+    this.scene.updateMatrixWorld(true);
+    this.scene.traverse((light) => {
+      if (!light.isPointLight || light.userData.__virtualPointLightPool) return;
+      if (!this._virtualPointLightSet.has(light)) {
+        this._virtualPointLightSet.add(light);
+        this._virtualPointLights.push({ light, enabled: light.visible !== false });
+      }
+      light.visible = false;
+      light.castShadow = false;
+    });
+
+    const candidates = [];
+    const sourcePosition = new THREE.Vector3();
+    for (const source of this._virtualPointLights) {
+      const light = source.light;
+      if (!light.parent || !source.enabled || light.intensity <= 0) continue;
+      let ancestor = light.parent;
+      let ancestorsVisible = true;
+      while (ancestor && ancestor !== this.scene) {
+        if (!ancestor.visible) { ancestorsVisible = false; break; }
+        ancestor = ancestor.parent;
+      }
+      if (!ancestorsVisible) continue;
+      light.getWorldPosition(sourcePosition);
+      candidates.push({ source, distanceSq: sourcePosition.distanceToSquared(this.camera.position) });
+    }
+    candidates.sort((a, b) => a.distanceSq - b.distanceSq);
+    for (let i = 0; i < this._virtualLightPool.length; i++) {
+      const pooled = this._virtualLightPool[i];
+      const source = candidates[i]?.source.light;
+      if (!source) {
+        pooled.visible = false;
+        pooled.intensity = 0;
+        continue;
+      }
+      source.getWorldPosition(pooled.position);
+      pooled.color.copy(source.color);
+      pooled.intensity = source.intensity;
+      pooled.distance = source.distance;
+      pooled.decay = source.decay;
+      pooled.visible = true;
+      pooled.castShadow = false;
+    }
+    window.__virtualPointLightCount = candidates.length;
+    window.__activePointLightCount = Math.min(3, candidates.length);
   }
 
   _tightenShadowFrustum(extent = OCEAN_DRIVE_SHADOW_EXTENT) {
@@ -2700,6 +2819,7 @@ class OceanDriveGame {
     }
     try {
 
+    this._updateVirtualPointLightPool();
     this._handleGlobalActions();
 
     if (this.pauseOpen) {
@@ -3089,6 +3209,10 @@ class OceanDriveGame {
     window.removeEventListener('vice:weather-change', this._onWeatherChangeEvt);
     this.audioManager?.dispose?.();
     this._resizeObserver?.disconnect();
+    for (const light of this._virtualLightPool) {
+      if (light.parent) light.parent.remove(light);
+    }
+    this._virtualLightPool.length = 0;
     this.input?.dispose();
     this.phone?.dispose();
     this.ownership?.dispose();
