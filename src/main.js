@@ -496,7 +496,7 @@ class OceanDriveGame {
     try {
       setLoading(10, 'Creating WebGL2 renderer & sleeping physics world…');
 
-      const initialQuality = qualitySelect.value || 'high';
+      const initialQuality = qualitySelect.value || 'medium';
       const maxDpr = QUALITY_MAX_DPR[initialQuality] ?? 1.1;
 
       this.renderer = new THREE.WebGLRenderer({
@@ -514,6 +514,8 @@ class OceanDriveGame {
 
       this.scene = new THREE.Scene();
       this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.15, 2400);
+      this.camera.far = initialQuality === 'high' ? 850 : 550;
+      this.camera.updateProjectionMatrix();
 
       this.physicsWorld = new CANNON.World({
         gravity: new CANNON.Vec3(0, -14.8, 0),
@@ -620,9 +622,7 @@ class OceanDriveGame {
         loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' }),
         this.vehicle.load('/models/cars/ferrari.glb'),
       ]);
-      let femaleRig = AutoRigLoader.cloneCharacterRig(maleRig);
       const npcRig = maleRig;
-      const npcAltRig = femaleRig;
       const maleAnimations = null;
       const femaleAnimations = null;
 
@@ -695,11 +695,6 @@ class OceanDriveGame {
         spawn: WORLD.spawns.male,
         accentColor: '#c9a763',
       });
-      this.player.registerProtagonist('female', femaleRig, {
-        displayName: 'LUCIA',
-        spawn: WORLD.spawns.female,
-        accentColor: '#e288b4',
-      });
 
       this.player.onCharacterSwitch = (next) => this._updateCharacterBadge(next);
       this._updateCharacterBadge(this.player.getActive());
@@ -710,7 +705,7 @@ class OceanDriveGame {
         enableInteractions: false,
         boxObstacles: allBoxObstacles,
       });
-      this.crowd.populate([npcRig, npcAltRig]);
+      this.crowd.populate([npcRig]);
 
       this.emoteController = new EmoteController(this.scene, this.crowd);
 
@@ -748,7 +743,6 @@ class OceanDriveGame {
             this._updateCharacterBadge(this.player.getActive());
           },
         });
-        this.companionAI.spawn([femaleRig, maleRig], new THREE.Vector3(-14.2, 0.2, 18.0));
       }
 
       if (NpcInteractionSystemCtor) {
@@ -1006,6 +1000,17 @@ class OceanDriveGame {
         const old = this.player?.characters?.female;
         if (old) { this.scene.remove(old.pivot); old.rig?.dispose?.(); }
         this.player?.registerProtagonist('female', lucia, { displayName: 'LUCIA', spawn: WORLD.spawns.female, accentColor: '#e288b4' });
+        this.companionAI?.spawn?.([lucia, this.player?.characters?.male?.rig].filter(Boolean), new THREE.Vector3(-14.2, 0.2, 18.0));
+      },
+      async () => {
+        const clips = await loadAnimationSet('/models/chars/animations/rocketbox-anims-male.glb');
+        applyAnimationSet(this.player?.characters?.male?.rig, clips);
+        for (const npc of this.crowd?.npcs || []) {
+          applyAnimationSet(npc.clone, clips);
+          npc.animator = new AutoRigLoader.CharacterAnimator(npc.pivot, npc.clone.clips);
+          npc.animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+          npc.animator.update(0.016);
+        }
       },
       () => this.traffic?.loadModels?.(['/models/cars/red-sports-car.glb', '/models/cars/silver-sedan-car.glb', '/models/cars/black-suv.glb', '/models/cars/1990s-family-sedan.glb']),
       () => this.wanted?.loadCarModel?.('/models/cars/black-and-white-police-car.glb'),
@@ -1295,6 +1300,8 @@ class OceanDriveGame {
     const dpr = Math.min(window.devicePixelRatio || 1, QUALITY_MAX_DPR[q] ?? 1.1);
     this.renderer.setPixelRatio(dpr);
     this.atmosphere.setQuality(q);
+    this.camera.far = q === 'high' ? 850 : 550;
+    this.camera.updateProjectionMatrix();
     this.weatherTime?.setQuality?.(q);
     this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
     const valEl = document.getElementById('pause-quality-val');
@@ -2578,6 +2585,15 @@ class OceanDriveGame {
     const rawDt = Math.min(Math.max((now - this.lastTime) * 0.001, 0.001), 0.1);
     this.lastTime = now;
     const dt = Math.min(rawDt, 0.05);
+    this.fpsFrames++;
+    this.fpsAccum += rawDt;
+    if (this.fpsAccum >= 0.45) {
+      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+      if (fpsCounter) fpsCounter.textContent = `${this.currentFps} FPS`;
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+    }
+    try {
 
     this._handleGlobalActions();
 
@@ -2887,6 +2903,18 @@ class OceanDriveGame {
       boxObstacles: this._allBoxObstacles,
       groundSampler: this._groundSampler,
     });
+    for (const npc of this.crowd?.npcs || []) {
+      if (!npc.pivot) continue;
+      const dx = npc.pivot.position.x - playerWorldPos.x;
+      const dz = npc.pivot.position.z - playerWorldPos.z;
+      npc.pivot.visible = dx * dx + dz * dz <= 100 * 100;
+    }
+    for (const car of this.traffic?.vehicles || []) {
+      if (!car.root) continue;
+      const dx = car.root.position.x - playerWorldPos.x;
+      const dz = car.root.position.z - playerWorldPos.z;
+      car.root.visible = dx * dx + dz * dz <= 135 * 135;
+    }
 
     this.wanted.update(worldDt, {
       playerPos: playerWorldPos,
@@ -2946,13 +2974,8 @@ class OceanDriveGame {
     this.input.clearJustPressed();
     this._updateHUD(dt);
 
-    this.fpsFrames++;
-    this.fpsAccum = Math.min(this.fpsAccum + Math.min(rawDt, 0.25), 1.0);
-    if (this.fpsAccum >= 0.45) {
-      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
-      fpsCounter.textContent = `${this.currentFps} FPS`;
-      this.fpsFrames = 0;
-      this.fpsAccum = 0;
+    } catch (error) {
+      console.error('[OceanDrive] Frame update recovered:', error);
     }
   };
 

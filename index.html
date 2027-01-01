@@ -228,12 +228,17 @@
 
       /* Top-Center: Borderless typographic mission objective — never touches top-left */
       .hud-topcenter {
-        flex: 1 1 320px;
-        min-width: 0;
-        max-width: 520px;
+        position: fixed;
+        top: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(560px, calc(100vw - 32px));
+        max-width: 560px;
         display: flex;
         justify-content: center;
-        padding-top: 1px;
+        padding: 0;
+        z-index: 80;
+        pointer-events: none;
       }
 
       .mission-objective-bar {
@@ -1194,8 +1199,8 @@
               class="quality-pill-btn"
               tabindex="0"
               aria-label="Cycle Graphics Quality"
-              data-value="high"
-            >HIGH</button>
+              data-value="medium"
+            >MEDIUM</button>
           </div>
 
           <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">

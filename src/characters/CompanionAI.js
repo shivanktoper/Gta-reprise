@@ -436,8 +436,8 @@ export class CompanionAI {
     if (pool.length === 0) return null;
 
     const preferred =
-      getRocketboxRoleRig('companion_female') ||
       pool.find((r) => isLuciaCharacterRig(r)) ||
+      getRocketboxRoleRig('companion_female') ||
       pool[0];
 
     const clone = cloneCharacterRig(preferred, {

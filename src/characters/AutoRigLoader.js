@@ -1064,6 +1064,15 @@ function attachHeadAccessories(headBone, rigScale, {
 
 function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {}) {
   const isFemale = isFemaleCharacterRig(rig) || isLuciaCharacterRig(rig);
+  if (isFemale) {
+    rig.model?.traverse?.((obj) => {
+      if (/beard|stubble|moustache|mustache|facial_hair/i.test(`${obj.name} ${obj.parent?.name || ''}`)) obj.visible = false;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (mat?.userData?.rocketboxEnhance) mat.userData.rocketboxEnhance.stubbleAmount = 0;
+      }
+    });
+  }
   const presets = {
     marcus_vice: {
       skinColor: new THREE.Color('#d49572'),
