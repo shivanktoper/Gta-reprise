@@ -1,7 +1,12 @@
 import * as THREE from 'three';
+import { enqueueAssetLoad } from '../core/AssetLoadQueue.js';
 
 const localPbrLoader = new THREE.TextureLoader();
 const pbrSetCache = new Map();
+const pbrImageQueue = [];
+let pbrQueueTimer = 0;
+let pbrQueueRunning = false;
+let pbrHydrationEnabled = false;
 
 const MAX_ANISOTROPY_CAP = 4;
 
@@ -42,6 +47,13 @@ export const ALL_2K_PBR_MAPS = ALL_2K_PBR_PREFIXES.flatMap((prefix) => [
   `/textures/${prefix}_nor_gl_2k.jpg`,
   `/textures/${prefix}_roughness_2k.jpg`,
 ]);
+
+export function enablePbrTextureHydration() {
+  pbrHydrationEnabled = true;
+  if (pbrImageQueue.length && !pbrQueueTimer && !pbrQueueRunning) {
+    pbrQueueTimer = setTimeout(startNextPbrImage, 0);
+  }
+}
 
 /**
  * Alias table resolving all legacy Stage 11 / Ultra / bare texture requests
@@ -166,42 +178,66 @@ function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
   const aniso = capAnisotropy(maxAnisotropy);
   let base = _pbrBaseTextureCache.get(url);
   if (!base) {
-    base = localPbrLoader.load(
-      url,
-      (tex) => {
-        if (tex.image && tex.image.width > 1024 && typeof document !== 'undefined') {
-          const canvas = document.createElement('canvas');
-          canvas.width = 1024;
-          canvas.height = 1024;
-          const ctx = canvas.getContext('2d', { alpha: false });
-          ctx?.drawImage(tex.image, 0, 0, 1024, 1024);
-          if (ctx) tex.image = canvas;
-        }
-        tex.needsUpdate = true;
-        const waiting = tex.userData?.__pbrClonesWaiting || [];
-        for (const clone of waiting) {
-          clone.image = tex.image;
-          clone.needsUpdate = true;
-        }
-        if (tex.userData) tex.userData.__pbrClonesWaiting = [];
-      },
-      undefined,
-      () => {
-        // Verified prefix table guarantees valid paths; avoid secondary 404 SPA fallback requests.
-      }
-    );
-    base.wrapS = THREE.RepeatWrapping;
-    base.wrapT = THREE.RepeatWrapping;
-    base.generateMipmaps = true;
-    base.minFilter = THREE.LinearMipmapLinearFilter;
-    base.magFilter = THREE.LinearFilter;
-    base.anisotropy = aniso;
-    if (isColor) {
-      base.colorSpace = THREE.SRGBColorSpace;
+    const placeholder = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    if (placeholder) {
+      placeholder.width = 1;
+      placeholder.height = 1;
+      const ctx = placeholder.getContext('2d');
+      if (ctx) { ctx.fillStyle = '#777'; ctx.fillRect(0, 0, 1, 1); }
     }
+    base = new THREE.Texture(placeholder);
+    base.userData ||= {};
+    pbrImageQueue.push({ url, base, isColor, aniso });
     _pbrBaseTextureCache.set(url, base);
   }
+  base.wrapS = THREE.RepeatWrapping;
+  base.wrapT = THREE.RepeatWrapping;
+  base.generateMipmaps = true;
+  base.minFilter = THREE.LinearMipmapLinearFilter;
+  base.magFilter = THREE.LinearFilter;
+  base.anisotropy = aniso;
+  if (isColor) base.colorSpace = THREE.SRGBColorSpace;
   return base;
+}
+
+function startNextPbrImage() {
+      if (!pbrHydrationEnabled) { pbrQueueTimer = 0; return; }
+      pbrQueueTimer = 0;
+      if (pbrQueueRunning) return;
+      const task = pbrImageQueue.shift();
+      if (!task) return;
+      pbrQueueRunning = true;
+      const finish = () => {
+        pbrQueueRunning = false;
+        if (pbrImageQueue.length && !pbrQueueTimer) pbrQueueTimer = setTimeout(startNextPbrImage, 250);
+      };
+      void enqueueAssetLoad(() => new Promise((resolve) => localPbrLoader.load(task.url, (loaded) => {
+          const tex = task.base;
+          tex.image = loaded.image;
+          if (tex.image && tex.image.width > 1024 && typeof document !== 'undefined') {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1024;
+            canvas.height = 1024;
+            const ctx = canvas.getContext('2d', { alpha: false });
+            ctx?.drawImage(tex.image, 0, 0, 1024, 1024);
+            if (ctx) tex.image = canvas;
+          }
+          tex.needsUpdate = true;
+          const waiting = tex.userData?.__pbrClonesWaiting || [];
+          for (const clone of waiting) {
+            clone.image = tex.image;
+            clone.needsUpdate = true;
+          }
+          if (tex.userData) tex.userData.__pbrClonesWaiting = [];
+          finish();
+          resolve();
+        }, undefined, () => {
+          // Failed textures remain lightweight placeholders; continue draining the queue.
+          finish();
+          resolve();
+      }))).catch(() => {
+        finish();
+      });
 }
 
 /**

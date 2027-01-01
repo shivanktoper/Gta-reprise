@@ -477,7 +477,12 @@ export class CityBuilder {
       this._buildPhysicsBounds();
     }
 
-    this._hydrateFromRuntimeManifest();
+  }
+
+  startAssetHydration() {
+    if (this._assetHydrationStarted || this._disposed) return;
+    this._assetHydrationStarted = true;
+    void this._hydrateFromRuntimeManifest();
   }
 
   _localGroundHeight(x, z) {

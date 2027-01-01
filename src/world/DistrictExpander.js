@@ -271,7 +271,12 @@ export class DistrictExpander {
       window.__weatherTime?.setGroundSampler?.(boundSampler);
     }
 
-    this._hydrateMarinaFromManifest();
+  }
+
+  startAssetHydration() {
+    if (this._assetHydrationStarted || this._disposed) return;
+    this._assetHydrationStarted = true;
+    void this._hydrateMarinaFromManifest();
   }
 
   setRegionManager(regionManager) {

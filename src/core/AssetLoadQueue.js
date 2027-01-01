@@ -1,7 +1,8 @@
 const pending = [];
-let active = 0;
-const LIMIT = 2;
+let active = false;
+let pacingTimer = 0;
 
+/** A single shared loader lane for GLBs and PBR images, paced after each task. */
 export function enqueueAssetLoad(task) {
   return new Promise((resolve, reject) => {
     pending.push({ task, resolve, reject });
@@ -10,12 +11,17 @@ export function enqueueAssetLoad(task) {
 }
 
 function pump() {
-  while (active < LIMIT && pending.length) {
-    const item = pending.shift();
-    active++;
-    Promise.resolve().then(item.task).then(item.resolve, item.reject).finally(() => {
-      active--;
-      pump();
+  if (active || pacingTimer || pending.length === 0) return;
+  const item = pending.shift();
+  active = true;
+  Promise.resolve()
+    .then(item.task)
+    .then(item.resolve, item.reject)
+    .finally(() => {
+      active = false;
+      if (pending.length) pacingTimer = setTimeout(() => {
+        pacingTimer = 0;
+        pump();
+      }, 250);
     });
-  }
 }

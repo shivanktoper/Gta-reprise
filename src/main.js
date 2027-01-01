@@ -18,6 +18,7 @@ import { DialogueSystem } from './ui/DialogueSystem.js';
 import { CinematicCutsceneSystem } from './ui/CinematicCutsceneSystem.js';
 import { MissionManager } from './systems/MissionManager.js';
 import { PhoneSystem } from './ui/PhoneSystem.js';
+import { enablePbrTextureHydration } from './world/ProceduralTextures.js';
 
 const { loadCharacterRig, loadAnimationSet, applyAnimationSet } = AutoRigLoader;
 
@@ -701,7 +702,7 @@ class OceanDriveGame {
       this.player.snapCameraToActive();
 
       this.crowd = new CrowdManager(this.scene, allObstacles, {
-        count: 15,
+        count: 10,
         enableInteractions: false,
         boxObstacles: allBoxObstacles,
       });
@@ -883,7 +884,10 @@ class OceanDriveGame {
       });
 
       // Render first frame immediately for <8s cold boot; stagger compileAsync across post-boot idle frames
-      this.atmosphere.update(0, this.player.getActive().pivot.position);
+      const firstFocus = this.player.getActive().pivot.position;
+      // Cull the distant world before the first GPU upload/render, not 250 ms into RAF.
+      this._updateRegionChunkCulling(firstFocus);
+      this.atmosphere.update(0, firstFocus);
       this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
       this.atmosphere.render();
       this._scheduleStaggeredShaderWarmup();
@@ -992,42 +996,60 @@ class OceanDriveGame {
   _streamSecondaryAssets() {
     const jobs = [
       async () => {
-        const [lucia, animations] = await Promise.all([
-          loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' }),
-          loadAnimationSet('/models/chars/animations/rocketbox-anims-female.glb'),
-        ]);
-        applyAnimationSet(lucia, animations);
+        const lucia = await loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' });
         const old = this.player?.characters?.female;
         if (old) { this.scene.remove(old.pivot); old.rig?.dispose?.(); }
         this.player?.registerProtagonist('female', lucia, { displayName: 'LUCIA', spawn: WORLD.spawns.female, accentColor: '#e288b4' });
         this.companionAI?.spawn?.([lucia, this.player?.characters?.male?.rig].filter(Boolean), new THREE.Vector3(-14.2, 0.2, 18.0));
       },
       async () => {
+        const clips = await loadAnimationSet('/models/chars/animations/rocketbox-anims-female.glb');
+        applyAnimationSet(this.player?.characters?.female?.rig, clips);
+        const female = this.player?.characters?.female;
+        if (female?.pivot && female.rig?.clips?.idle) {
+          female.animator = new AutoRigLoader.CharacterAnimator(female.pivot, female.rig.clips);
+          female.animator.play('idle', { fadeDuration: 0, timeScale: 1 });
+          female.animator.update(0.016);
+        }
+      },
+      async () => {
         const clips = await loadAnimationSet('/models/chars/animations/rocketbox-anims-male.glb');
         applyAnimationSet(this.player?.characters?.male?.rig, clips);
-        for (const npc of this.crowd?.npcs || []) {
+        const npcs = (this.crowd?.npcs || []).filter((npc) => npc?.clone && !npc._idleClipsBound);
+        for (const npc of npcs) jobs.push(async () => {
+          if (npc._idleClipsBound) return;
           applyAnimationSet(npc.clone, clips);
           npc.animator = new AutoRigLoader.CharacterAnimator(npc.pivot, npc.clone.clips);
           npc.animator.play('idle', { fadeDuration: 0, timeScale: 1 });
           npc.animator.update(0.016);
-        }
+          npc._idleClipsBound = true;
+        });
       },
       () => this.traffic?.loadModels?.(['/models/cars/red-sports-car.glb', '/models/cars/silver-sedan-car.glb', '/models/cars/black-suv.glb', '/models/cars/1990s-family-sedan.glb']),
       () => this.wanted?.loadCarModel?.('/models/cars/black-and-white-police-car.glb'),
-      () => AutoRigLoader.preloadRocketboxCast?.(),
+      () => this.city?.startAssetHydration?.(),
+      () => this.districts?.startAssetHydration?.(),
+      () => enablePbrTextureHydration(),
+      () => AutoRigLoader.enableRocketboxCastHydration?.(),
     ];
+    if (this._secondaryStreamStarted) return;
+    this._secondaryStreamStarted = true;
     let next = 0;
-    const worker = async () => {
-      while (next < jobs.length) {
-        const job = jobs[next++];
-        try { await job(); } catch (error) { console.warn('[Asset stream] Secondary asset skipped:', error); }
+    const runNext = async () => {
+      if (this.disposed || next >= jobs.length) return;
+      const job = jobs[next++];
+      try { await job(); } catch (error) { console.warn('[Asset stream] Secondary asset skipped:', error); }
+      if (!this.disposed && next < jobs.length) {
+        this._secondaryStreamTimer = setTimeout(runNext, 250);
       }
     };
-    void Promise.all([worker(), worker()]);
+    this._secondaryStreamTimer = setTimeout(runNext, 250);
   }
 
   _scheduleStaggeredShaderWarmup() {
-    if (!this.renderer || typeof this.renderer.compileAsync !== 'function') return;
+    // Shader warmup can enqueue hundreds of variants at once on integrated GPUs.
+    // Keep MED/LOW responsive and let the renderer compile shaders on first visibility.
+    if (qualitySelect?.value !== 'high' || !this.renderer || typeof this.renderer.compileAsync !== 'function') return;
     const runIdle = (fn) => {
       if (typeof window.requestIdleCallback === 'function') {
         this._warmUpIdleId = window.requestIdleCallback(fn, { timeout: 600 });
@@ -1051,7 +1073,7 @@ class OceanDriveGame {
         // Ignore non-compilable helper nodes
       }
       if (idx < groups.length) {
-        runIdle(step);
+        this._warmUpTimer = setTimeout(() => runIdle(step), 500);
       }
     };
 
@@ -2933,22 +2955,6 @@ class OceanDriveGame {
     this.regionManager?.update?.(dt, this.elapsed, playerWorldPos);
 
     this._tmpFocus.copy(playerWorldPos);
-    if (this._shadowFrame % 60 === 1) {
-      this.scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.material) return;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m && typeof m.transmission === 'number' && m.transmission > 0) {
-            m.transmission = 0;
-            m.thickness = 0;
-            m.transparent = true;
-            m.opacity = Math.min(typeof m.opacity === 'number' ? m.opacity : 0.48, 0.55);
-            m.depthWrite = false;
-            m.needsUpdate = true;
-          }
-        }
-      });
-    }
     this.atmosphere.update(this.elapsed, this._tmpFocus);
     this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
 
@@ -2981,6 +2987,7 @@ class OceanDriveGame {
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this._secondaryStreamTimer);
     cancelAnimationFrame(this.rafId);
     clearTimeout(this._toastTimer);
     clearTimeout(this._warmUpTimer);

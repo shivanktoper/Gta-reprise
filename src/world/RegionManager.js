@@ -663,7 +663,7 @@ export class RegionManager {
       maxZ: -280,
       segX: 120,
       segZ: 120,
-      physStep: 10,
+      physStep: 16,
       texture: this.grassTex,
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.02, z * 0.02, 2);
@@ -692,7 +692,7 @@ export class RegionManager {
       maxZ: 280,
       segX: 100,
       segZ: 88,
-      physStep: 10,
+      physStep: 16,
       texture: this.grassTex,
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.015, z * 0.015, 2);
@@ -708,7 +708,7 @@ export class RegionManager {
       maxZ: 1192,
       segX: 160,
       segZ: 86,
-      physStep: 16,
+      physStep: 40,
       forceNz: 57,
       texture: this.canyonRockTex,
       colorFn: (x, y, z, out) => {

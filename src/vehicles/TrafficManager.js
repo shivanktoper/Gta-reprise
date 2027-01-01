@@ -800,16 +800,25 @@ export class TrafficManager {
   }
 
   async loadModels(urls) {
-    this.carUrls = Array.isArray(urls) ? urls.filter(Boolean) : [];
-    const results = await Promise.allSettled(this.carUrls.map((url) => loadCarAsset(url)));
-    this.carAssets = results
-      .filter((r) => r.status === 'fulfilled' && r.value)
-      .map((r) => r.value);
+    const requested = Array.isArray(urls) ? urls.filter(Boolean) : [];
+    this.carUrls = [...new Set([...this.carUrls, ...requested])];
+    for (const url of requested) {
+      if (this.carAssets.some((asset) => asset?.url === url)) continue;
+      try {
+        const asset = await loadCarAsset(url);
+        if (asset) this.carAssets.push(asset);
+      } catch (error) {
+        console.warn('[Traffic] Car asset skipped:', url, error);
+      }
+      if (requested.indexOf(url) < requested.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
     this.modelsLoaded = this.carAssets.length > 0;
-    if (this.modelsLoaded) {
-      const fleetCount = Math.max(10, this.carAssets.length * 2);
-      this._spawnTraffic(fleetCount);
-      this._spawnParkedFleet();
+    if (this.modelsLoaded && !this._fleetSpawned) {
+      this._fleetSpawned = true;
+      this._spawnTraffic(8);
+      this._spawnParkedFleet(2);
     }
     return this.carAssets.length;
   }
@@ -871,9 +880,9 @@ export class TrafficManager {
     }
   }
 
-  _spawnParkedFleet() {
+  _spawnParkedFleet(maxCount = REGION_PARKING_SPOTS.length) {
     if (!this.carAssets.length) return;
-    for (let i = 0; i < REGION_PARKING_SPOTS.length; i++) {
+    for (let i = 0; i < Math.min(maxCount, REGION_PARKING_SPOTS.length); i++) {
       const spot = REGION_PARKING_SPOTS[i];
       const y = this._sampleGround(spot.x, spot.z);
       const built = this._buildCarMesh(i + 1);

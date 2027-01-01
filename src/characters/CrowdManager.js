@@ -951,33 +951,7 @@ export class CrowdManager {
       this.npcs.push(npcEntry);
     }
 
-    preloadRocketboxCast().then((castMap) => {
-      if (!castMap || this.npcs.length === 0) return;
-      for (const r of castMap.values()) {
-        if (!this.baseRigs.includes(r)) this.baseRigs.push(r);
-      }
-      const roleCycle = [
-        'companion_female',
-        'companion_male',
-        'formal_female',
-        'construction',
-        'police_male',
-        'police_female',
-      ];
-      for (const npc of this.npcs) {
-        if (npc.isStoryNpc) continue;
-        const desiredRole = roleCycle[npc.id % roleCycle.length];
-        const rig = castMap.get(desiredRole);
-        if (rig && npc.roleKey !== desiredRole) {
-          this._upgradePedestrianWithCast(npc, rig, desiredRole);
-        } else if (npc.animator && Object.keys(npc.animator.actions).length === 0) {
-          const donor = getCachedMaleDonorRig() || getCachedFemaleDonorRig();
-          if (donor) {
-            this._upgradePedestrianWithCast(npc, donor, npc.roleKey || desiredRole);
-          }
-        }
-      }
-    }).catch(() => {});
+    // Donor rigs are hydrated by the game's post-boot paced asset stream.
   }
 
   _gridKey(cx, cz) {

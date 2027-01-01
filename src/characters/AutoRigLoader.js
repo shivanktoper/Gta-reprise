@@ -86,6 +86,8 @@ let sharedFabricNormalMap = null;
 let cachedCrowdDonorRig = null;
 let cachedFemaleCrowdDonorRig = null;
 let rocketboxCastPromise = null;
+let rocketboxCastHydrationEnabled = false;
+let deferredRocketboxCastWaiters = [];
 const rocketboxRoleRigs = new Map();
 const loadedRigRegistry = new Set();
 export const roles = {};
@@ -243,7 +245,23 @@ function resolveManifestAssetUrl(rawUrl, manifestPath) {
   return `/models/chars/${cleaned}`;
 }
 
-export async function preloadRocketboxCast() {
+export function enableRocketboxCastHydration() {
+  if (rocketboxCastHydrationEnabled) return rocketboxCastPromise || Promise.resolve(rocketboxRoleRigs);
+  rocketboxCastHydrationEnabled = true;
+  const waiters = deferredRocketboxCastWaiters;
+  deferredRocketboxCastWaiters = [];
+  const promise = preloadRocketboxCast();
+  promise.then(
+    (value) => waiters.forEach((w) => w.resolve(value)),
+    (error) => waiters.forEach((w) => w.reject(error))
+  );
+  return promise;
+}
+
+export function preloadRocketboxCast() {
+  if (!rocketboxCastHydrationEnabled) {
+    return new Promise((resolve, reject) => deferredRocketboxCastWaiters.push({ resolve, reject }));
+  }
   if (rocketboxCastPromise) return rocketboxCastPromise;
 
   rocketboxCastPromise = (async () => {
@@ -283,9 +301,8 @@ export async function preloadRocketboxCast() {
 
     const donorKeys = ['companion_male', 'companion_female', 'police_male', 'construction'];
     const entries = donorKeys.map((key) => [key, ROCKETBOX_ROLES[key]]);
-    await Promise.all(
-      entries.map(async ([roleKey, file]) => {
-        if (rocketboxRoleRigs.has(roleKey)) return;
+    for (const [roleKey, file] of entries) {
+        if (rocketboxRoleRigs.has(roleKey)) continue;
         const candidates = [];
         if (manifestMap.has(roleKey)) {
           for (const u of manifestMap.get(roleKey)) {
@@ -317,8 +334,10 @@ export async function preloadRocketboxCast() {
             // Try next candidate URL
           }
         }
-      })
-    );
+        if (entries.some(([key]) => !rocketboxRoleRigs.has(key))) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+    }
 
     const maleDonor =
       getCachedMaleDonorRig()?.clips?.walk
@@ -346,6 +365,8 @@ export async function preloadRocketboxCast() {
         if (rig.hasSkeleton && (!rig.clips?.idle || !rig.clips?.walk)) {
           const donor = isFemaleCharacterRig(rig) ? (femaleDonor || fallbackDonor) : (maleDonor || fallbackDonor);
           retargetMissingClips(rig, donor, targetStates);
+          // Retarget one rig, then yield so gameplay and rendering stay responsive.
+          await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
     }
