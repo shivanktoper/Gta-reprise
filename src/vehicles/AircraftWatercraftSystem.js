@@ -23,6 +23,7 @@ const BOAT_WATER_MIN_X = Math.max(88.5, BEACH_SHORELINE_X + 3.5);
 
 /**
  * Flyable Helicopters & Drivable Speedboats for Vice City.
+ * - Suppresses duplicate internal [F] DOM prompt so main.js's single contextual prompt renders cleanly
  * - Single-source input via main.js (KeyL toggles searchlight cleanly)
  * - ArrowLeft/ArrowRight strafe & bank orientation aligned with camera view
  * - Helicopter rotor downwash dust/water spray when flying low (< 12m)
@@ -82,7 +83,6 @@ export class AircraftWatercraftSystem {
     this._boatHornActive = false;
 
     this._hudEl = null;
-    this._promptEl = null;
     this._nearestCraft = null;
 
     this._tmpVec = new THREE.Vector3();
@@ -478,27 +478,6 @@ export class AircraftWatercraftSystem {
     ].join(';');
     document.body.appendChild(hud);
     this._hudEl = hud;
-
-    const prompt = document.createElement('div');
-    prompt.style.cssText = [
-      'position:fixed',
-      'left:50%',
-      'bottom:195px',
-      'transform:translateX(-50%)',
-      'padding:7px 15px',
-      'border-radius:999px',
-      'background:rgba(10,14,24,0.82)',
-      'backdrop-filter:blur(8px)',
-      'border:1px solid rgba(255,207,72,0.55)',
-      'color:#fff7dc',
-      'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
-      'pointer-events:none',
-      'opacity:0',
-      'transition:opacity 0.18s ease',
-      'z-index:1196',
-    ].join(';');
-    document.body.appendChild(prompt);
-    this._promptEl = prompt;
   }
 
   _ensureAudio() {
@@ -642,7 +621,6 @@ export class AircraftWatercraftSystem {
       }
     }
     this._ensureAudio();
-    if (this._promptEl) this._promptEl.style.opacity = '0';
     return true;
   }
 
@@ -797,7 +775,6 @@ export class AircraftWatercraftSystem {
       this._tmpGoal.copy(this._tmpUp).multiplyScalar(0.95).addScaledVector(this._tmpFwd, -0.15)
     );
 
-    // Pilot neck/head look-at aim aligned with forward flight horizon & bank turn
     const turnLookBias = craft.kind === 'helicopter' ? -(craft.roll || 0) * 0.45 : 0;
     const pitchLookBias = craft.kind === 'helicopter' ? -(craft.pitch || 0) * 0.35 : 0;
     this._aimBoneToward(
@@ -859,21 +836,9 @@ export class AircraftWatercraftSystem {
     const maxZ = (WORLD?.bounds?.maxZ ?? 260) - 4;
 
     if (!this.activeCraft && !inVehicle && playerPos) {
-      const near = this.findNearestCraft(playerPos, 5.2);
-      this._nearestCraft = near;
-      if (this._promptEl) {
-        if (near) {
-          this._promptEl.textContent = near.kind === 'helicopter'
-            ? `[F] Fly ${near.label} · Helicopter (W/S Lift · A/D Yaw · Arrows Fly · L Light)`
-            : `[F] Pilot ${near.label} · Speedboat (W/S Throttle · A/D Rudder · H Horn)`;
-          this._promptEl.style.opacity = '1';
-        } else {
-          this._promptEl.style.opacity = '0';
-        }
-      }
-    } else if (this._promptEl) {
+      this._nearestCraft = this.findNearestCraft(playerPos, 5.2);
+    } else {
       this._nearestCraft = null;
-      this._promptEl.style.opacity = '0';
     }
 
     for (const c of this.crafts) {
@@ -1126,7 +1091,6 @@ export class AircraftWatercraftSystem {
       this._audioCtx.close().catch(() => {});
     }
     this._hudEl?.remove();
-    this._promptEl?.remove();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

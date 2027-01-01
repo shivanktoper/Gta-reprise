@@ -19,7 +19,7 @@ function normalizeSkyQuality(quality) {
  * - Spherical planet-curvature cloud shell ray-intersection (eliminates ~486m horizon cutoff seam)
  * - Grounded Leonida coastal Rayleigh + Mie scatter (zero oversaturated purple washout)
  * - 8-step (HIGH) / 4-step (MED) / gradient-only (LOW) blue-noise dithered cloud raymarch
- * - Anti-aliased multi-magnitude twinkling starfield (fwidth filtered)
+ * - Continuous-derivative anti-aliased multi-magnitude starfield (zero fract(p) grid seams)
  * - Smooth cosine twilight light-source blend across horizon (no hard sun->moon flip)
  */
 export function createVolumetricSky(quality = 'high') {
@@ -156,16 +156,20 @@ export function createVolumetricSky(quality = 'high') {
 
       vec3 evalStarLayer(vec3 dir, float scale, float densityThresh, float brightness, float timeVal) {
         vec3 p = dir * scale;
+        // Compute screen-space derivative on continuous p BEFORE floor/fract to prevent
+        // fwidth(dist) cell-boundary derivative spikes and grid seams across the sky.
+        float aa = clamp(length(fwidth(p)) * 0.55, 0.025, 0.085);
+
         vec3 cell = floor(p);
         vec3 f = fract(p);
         vec3 rnd = vcHash33(cell);
         if (rnd.x < densityThresh) return vec3(0.0);
 
-        vec3 starCenter = 0.22 + 0.56 * rnd;
+        // Keep star disc comfortably inside cell bounds [0.24, 0.76] so AA halo never crosses cell edges
+        vec3 starCenter = 0.24 + 0.52 * rnd;
         float dist = length(f - starCenter);
-        float aa = max(fwidth(dist) * 1.35, 0.035);
-        float radius = mix(0.065, 0.145, smoothstep(densityThresh, 1.0, rnd.x));
-        float disc = 1.0 - smoothstep(radius - aa, radius + aa, dist);
+        float radius = mix(0.06, 0.135, smoothstep(densityThresh, 1.0, rnd.x));
+        float disc = 1.0 - smoothstep(max(0.0, radius - aa), radius + aa, dist);
         if (disc <= 0.001) return vec3(0.0);
 
         float twinkle = 0.72 + 0.28 * sin(timeVal * (1.8 + rnd.y * 4.2) + rnd.z * 62.8);
@@ -200,6 +204,10 @@ export function createVolumetricSky(quality = 'high') {
         float sunCos = max(dot(d, sunDir), 0.0);
         float moonCos = max(dot(d, moonDir), 0.0);
 
+        // Precompute continuous star layers outside conditional branch so fwidth(p) stays uniform
+        vec3 starMag1 = evalStarLayer(d, 72.0, 0.976, 1.32, uTime);
+        vec3 starMag2 = evalStarLayer(d + vec3(0.37, 0.19, 0.51), 135.0, 0.962, 0.6, uTime * 1.2);
+
         // 1. Rayleigh + Mie atmospheric scatter blended with grounded Leonida coastal sky
         float zenithFade = pow(max(h, 1e-4), 0.48);
         vec3 rayleighCol = mix(uHorizonColor, uMidColor, smoothstep(0.02, 0.34, h));
@@ -230,9 +238,7 @@ export function createVolumetricSky(quality = 'high') {
         // 2. Anti-aliased multi-magnitude starfield & moon disc
         if (uNightFactor > 0.02 && d.y > 0.015) {
           float starClear = (1.0 - uStormFactor * 0.92) * smoothstep(0.02, 0.34, d.y);
-          vec3 mag1 = evalStarLayer(d, 72.0, 0.976, 1.32, uTime);
-          vec3 mag2 = evalStarLayer(d + vec3(0.37, 0.19, 0.51), 135.0, 0.962, 0.6, uTime * 1.2);
-          skyCol += (mag1 + mag2) * uNightFactor * starClear;
+          skyCol += (starMag1 + starMag2) * uNightFactor * starClear;
         }
 
         float moonVis = smoothstep(-0.08, 0.14, moonDir.y) * uNightFactor * (1.0 - uStormFactor * 0.85);
@@ -259,7 +265,6 @@ export function createVolumetricSky(quality = 'high') {
             float jitter = vcBlueJitter(gl_FragCoord.xy, uTime);
             float t = tStart + jitter * stepSize;
 
-            // Smooth cosine twilight blend for cloud light direction (zero hard flip)
             float sunLightMix = smoothstep(-0.08, 0.12, sunDir.y);
             vec3 lightDir = normalize(mix(moonDir, sunDir, sunLightMix));
             float cosLight = dot(d, lightDir);

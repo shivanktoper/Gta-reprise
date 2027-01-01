@@ -93,10 +93,11 @@ const RADIO_STATIONS = [
   { id: 'espantoso', name: 'Radio Espantoso', freq: '103.5', genre: 'Latin Jazz & Salsa', bpm: 124, root: 246.94, color: '#68d391' },
 ];
 
+// Land-safe Fast Travel Landmarks (Vice Harbor positioned on dry Marina promenade at (40, -165))
 const FAST_TRAVEL_LANDMARKS = [
   { id: 'ocean_drive', name: 'Ocean Drive Strip', x: 4, z: 18, color: '#d4b26a' },
   { id: 'downtown', name: 'Downtown Bank Plaza', x: -172, z: 0, color: '#5ad1e8' },
-  { id: 'harbor', name: 'Vice Harbor Pier 2', x: 46, z: -195, color: '#68d391' },
+  { id: 'harbor', name: 'Vice Harbor Promenade', x: 40, z: -165, color: '#68d391' },
   { id: 'leonida', name: 'Mount Leonida Crest', x: -520, z: -480, color: '#86d98a' },
   { id: 'starlight', name: 'Starlight Hills Villa', x: -680, z: -120, color: '#e288b4' },
   { id: 'redrock', name: 'Redrock Outpost', x: -560, z: 540, color: '#f6ad55' },
@@ -460,7 +461,7 @@ export class PhoneSystem {
       flexShrink: '0',
     });
     this.statusBar.innerHTML = `
-      <span id="phone-clock" style="font-weight:600;color:#d4b26a;">18:10</span>
+      <span id="phone-clock" style="fontWeight:600;color:#d4b26a;">18:10</span>
       <span id="phone-carrier" style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.58);">VICE-5G</span>
       <button id="phone-close-btn" type="button" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:#eef0f4;border-radius:4px;padding:1px 6px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">[P / ESC]</button>
     `;
@@ -501,8 +502,8 @@ export class PhoneSystem {
       <button data-nav="home" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Home</button>
       <button data-nav="contacts" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Calls</button>
       <button data-nav="map" type="button" style="background:none;border:none;color:rgba(238,240,244,0.72);font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;">Map</button>
-      <button data-nav="bank" type="button" style="background:none;border:none;color:#68d391;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;font-weight:600;">Bank</button>
-      <button data-nav="missions" type="button" style="background:none;border:none;color:#d4b26a;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;font-weight:600;">Ops</button>
+      <button data-nav="bank" type="button" style="background:none;border:none;color:#68d391;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;fontWeight:600;">Bank</button>
+      <button data-nav="missions" type="button" style="background:none;border:none;color:#d4b26a;font-size:10px;letter-spacing:0.12em;cursor:pointer;text-transform:uppercase;fontWeight:600;">Ops</button>
     `;
 
     this.shell.append(this.statusBar, this.callBanner, this.screen, this.navBar);
@@ -649,7 +650,7 @@ export class PhoneSystem {
     this.callBanner.style.display = 'flex';
     this.callBanner.innerHTML = `
       <div>
-        <div style="font-weight:600;color:${escapeHtml(color)};letter-spacing:0.08em;text-transform:uppercase;">${escapeHtml(name)}</div>
+        <div style="fontWeight:600;color:${escapeHtml(color)};letter-spacing:0.08em;text-transform:uppercase;">${escapeHtml(name)}</div>
         <div style="font-size:9px;letter-spacing:0.14em;color:rgba(238,240,244,0.65);">${escapeHtml(status)}…</div>
       </div>
       <button id="phone-hangup-btn" type="button" style="background:rgba(224,90,104,0.22);border:1px solid rgba(224,90,104,0.55);color:#eef0f4;border-radius:4px;padding:3px 8px;font-size:9px;letter-spacing:0.1em;cursor:pointer;">END</button>
@@ -866,10 +867,10 @@ export class PhoneSystem {
     });
     header.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;">${escapeHtml(this._regionText)}</span>
-        <span style="font-size:10px;font-weight:600;color:#68d391;">$${Number(credits).toLocaleString('en-US')}</span>
+        <span style="font-size:9px;letter-spacing:0.16em;color:#d4b26a;fontWeight:600;">${escapeHtml(this._regionText)}</span>
+        <span style="font-size:10px;fontWeight:600;color:#68d391;">$${Number(credits).toLocaleString('en-US')}</span>
       </div>
-      <div style="font-size:19px;font-weight:600;letter-spacing:0.06em;margin:2px 0;">${escapeHtml(this._clockText)}</div>
+      <div style="font-size:19px;fontWeight:600;letter-spacing:0.06em;margin:2px 0;">${escapeHtml(this._clockText)}</div>
       <div style="font-size:10px;color:rgba(238,240,244,0.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
         ${activeM ? `Active: M${String(activeM.id).padStart(2, '0')} · ${escapeHtml(activeM.title)}` : `Neon Tide: ${completedCount}/50 Missions`}
       </div>
@@ -910,8 +911,8 @@ export class PhoneSystem {
         cursor: 'pointer',
       });
       btn.innerHTML = `
-        <div style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:${escapeHtml(app.accent)};margin-bottom:3px;">${escapeHtml(app.icon)}</div>
-        <div style="font-size:11.5px;font-weight:600;">${escapeHtml(app.title)}</div>
+        <div style="font-size:8.5px;fontWeight:700;letter-spacing:0.14em;color:${escapeHtml(app.accent)};margin-bottom:3px;">${escapeHtml(app.icon)}</div>
+        <div style="font-size:11.5px;fontWeight:600;">${escapeHtml(app.title)}</div>
         <div style="font-size:9.5px;color:rgba(238,240,244,0.55);margin-top:1px;">${escapeHtml(app.sub)}</div>
       `;
       btn.addEventListener('click', () => {
@@ -925,7 +926,7 @@ export class PhoneSystem {
 
   _renderContacts() {
     const title = document.createElement('div');
-    title.style.cssText = 'font-size:11px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
+    title.style.cssText = 'font-size:11px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
     title.textContent = 'Contacts & Live Dispatch';
     this.screen.appendChild(title);
 
@@ -943,10 +944,10 @@ export class PhoneSystem {
       });
       card.innerHTML = `
         <div style="min-width:0;">
-          <div style="font-size:11.5px;font-weight:600;color:${escapeHtml(c.color)};">${escapeHtml(c.name)}</div>
+          <div style="font-size:11.5px;fontWeight:600;color:${escapeHtml(c.color)};">${escapeHtml(c.name)}</div>
           <div style="font-size:9.5px;color:rgba(238,240,244,0.62);margin-top:2px;">${escapeHtml(c.number)} · ${escapeHtml(c.actionLabel)}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:5px 10px;border-radius:6px;border:1px solid ${escapeHtml(c.color)}66;background:${escapeHtml(c.color)}22;color:#eef0f4;font-size:9.5px;font-weight:600;letter-spacing:0.1em;cursor:pointer;">CALL</button>
+        <button type="button" style="flex-shrink:0;padding:5px 10px;border-radius:6px;border:1px solid ${escapeHtml(c.color)}66;background:${escapeHtml(c.color)}22;color:#eef0f4;font-size:9.5px;fontWeight:600;letter-spacing:0.1em;cursor:pointer;">CALL</button>
       `;
       card.querySelector('button').addEventListener('click', () =>
         this.placeCall(c.id, { overrideCode: c.overrideCode || null })
@@ -968,7 +969,7 @@ export class PhoneSystem {
       minHeight: '40px',
     });
     const numSpan = document.createElement('span');
-    numSpan.style.cssText = 'font-size:17px;font-weight:600;letter-spacing:0.14em;color:#eef0f4;';
+    numSpan.style.cssText = 'font-size:17px;fontWeight:600;letter-spacing:0.14em;color:#eef0f4;';
     numSpan.textContent = this.dialBuffer || 'ENTER #';
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -1120,10 +1121,10 @@ export class PhoneSystem {
       });
       row.innerHTML = `
         <div style="min-width:0;">
-          <div style="font-size:10.5px;font-weight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
+          <div style="font-size:10.5px;fontWeight:600;color:${isActive ? '#d4b26a' : '#eef0f4'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.code)} · ${escapeHtml(m.title)}</div>
           <div style="font-size:9px;color:rgba(238,240,244,0.56);">${escapeHtml(m.type.toUpperCase())} · +$${m.reward}${medalBadge}</div>
         </div>
-        <button type="button" style="flex-shrink:0;padding:4px 8px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);background:rgba(212,178,106,0.15);color:#eef0f4;font-size:9px;font-weight:600;cursor:pointer;">${isActive ? 'RESET' : 'GO'}</button>
+        <button type="button" style="flex-shrink:0;padding:4px 8px;border-radius:4px;border:1px solid rgba(212,178,106,0.45);background:rgba(212,178,106,0.15);color:#eef0f4;font-size:9px;fontWeight:600;cursor:pointer;">${isActive ? 'RESET' : 'GO'}</button>
       `;
       row.querySelector('button').addEventListener('click', () => {
         this.missions?.startMission?.(m.id);
@@ -1180,7 +1181,6 @@ export class PhoneSystem {
     ctx.lineTo(rd3.x, rd3.y);
     ctx.stroke();
 
-    // Non-overlapping district circles and label offsets
     const regions = [
       {
         name: 'OCEAN DR',
@@ -1321,8 +1321,8 @@ export class PhoneSystem {
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div>
-          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;font-weight:600;">VICE CITY 2,400M SATELLITE GPS</div>
-          <div style="font-size:16px;font-weight:600;">Interactive Map &amp; Fast Travel</div>
+          <div style="font-size:10px;letter-spacing:0.18em;color:#d4b26a;fontWeight:600;">VICE CITY 2,400M SATELLITE GPS</div>
+          <div style="font-size:16px;fontWeight:600;">Interactive Map &amp; Fast Travel</div>
         </div>
         <button id="fs-map-close" type="button" style="padding:6px 12px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.07);color:#eef0f4;font-size:10px;cursor:pointer;">CLOSE [ESC]</button>
       </div>
@@ -1364,7 +1364,7 @@ export class PhoneSystem {
     const side = document.createElement('div');
     Object.assign(side.style, { display: 'flex', flexDirection: 'column', gap: '7px' });
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;';
     hdr.textContent = 'FAST TRAVEL LANDMARKS';
     side.appendChild(hdr);
 
@@ -1432,8 +1432,8 @@ export class PhoneSystem {
     const hdrRow = document.createElement('div');
     hdrRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;';
     hdrRow.innerHTML = `
-      <span style="font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;">2,400m GPS · Tap Pin</span>
-      <button id="expand-map-btn" type="button" style="padding:3px 7px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#d4b26a;font-size:9px;font-weight:600;cursor:pointer;">FULLSCREEN</button>
+      <span style="font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;">2,400m GPS · Tap Pin</span>
+      <button id="expand-map-btn" type="button" style="padding:3px 7px;border-radius:4px;border:1px solid rgba(212,178,106,0.5);background:rgba(212,178,106,0.16);color:#d4b26a;font-size:9px;fontWeight:600;cursor:pointer;">FULLSCREEN</button>
     `;
     hdrRow.querySelector('#expand-map-btn')?.addEventListener('click', () => this._openFullScreenMap());
     this.screen.appendChild(hdrRow);
@@ -1520,14 +1520,14 @@ export class PhoneSystem {
       border: '1px solid rgba(104,211,145,0.4)',
     });
     card.innerHTML = `
-      <div style="font-size:9px;letter-spacing:0.16em;color:#68d391;font-weight:700;">MAZE / VICE BANK PORTAL</div>
-      <div style="font-size:20px;font-weight:700;margin-top:3px;">$${Number(credits).toLocaleString('en-US')}</div>
+      <div style="font-size:9px;letter-spacing:0.16em;color:#68d391;fontWeight:700;">MAZE / VICE BANK PORTAL</div>
+      <div style="font-size:20px;fontWeight:700;margin-top:3px;">$${Number(credits).toLocaleString('en-US')}</div>
       <div style="font-size:9.5px;color:rgba(238,240,244,0.65);margin-top:2px;">Instant Wire &amp; LCN Equity Exchange</div>
     `;
     this.screen.appendChild(card);
 
     const stockHdr = document.createElement('div');
-    stockHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;';
+    stockHdr.style.cssText = 'font-size:9.5px;fontWeight:600;letter-spacing:0.12em;color:#d4b26a;text-transform:uppercase;';
     stockHdr.textContent = 'Investment Portfolio';
     this.screen.appendChild(stockHdr);
 
@@ -1548,8 +1548,8 @@ export class PhoneSystem {
       });
       row.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:11px;font-weight:700;">${escapeHtml(s.symbol)} <span style="font-weight:400;font-size:9.5px;color:rgba(238,240,244,0.58);">(${shares} sh)</span></span>
-          <span style="font-size:10.5px;font-weight:600;color:${up ? '#68d391' : '#e05a68'};">$${s.price.toFixed(2)} ${up ? '▲' : '▼'}</span>
+          <span style="font-size:11px;fontWeight:700;">${escapeHtml(s.symbol)} <span style="fontWeight:400;font-size:9.5px;color:rgba(238,240,244,0.58);">(${shares} sh)</span></span>
+          <span style="font-size:10.5px;fontWeight:600;color:${up ? '#68d391' : '#e05a68'};">$${s.price.toFixed(2)} ${up ? '▲' : '▼'}</span>
         </div>
         <div style="display:flex;gap:6px;">
           <button data-act="buy" type="button" style="flex:1;padding:4px;border-radius:4px;border:1px solid rgba(104,211,145,0.5);background:rgba(104,211,145,0.16);color:#eef0f4;font-size:9.5px;cursor:${canBuy ? 'pointer' : 'not-allowed'};opacity:${canBuy ? '1' : '0.4'};" ${canBuy ? '' : 'disabled'}>BUY 1</button>
@@ -1607,9 +1607,8 @@ export class PhoneSystem {
     });
     this.screen.appendChild(transferBtn);
 
-    // Render Bank Transaction Ledger (txLog)
     const txHdr = document.createElement('div');
-    txHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.68);text-transform:uppercase;margin-top:4px;';
+    txHdr.style.cssText = 'font-size:9.5px;fontWeight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.68);text-transform:uppercase;margin-top:4px;';
     txHdr.textContent = 'Recent Ledger Activity';
     this.screen.appendChild(txHdr);
 
@@ -1634,7 +1633,7 @@ export class PhoneSystem {
 
   _renderCamera() {
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
     hdr.textContent = 'Camera & Photo Gallery';
     this.screen.appendChild(hdr);
 
@@ -1708,7 +1707,7 @@ export class PhoneSystem {
 
     if (this.gallery.length) {
       const galHdr = document.createElement('div');
-      galHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.65);text-transform:uppercase;margin-top:4px;';
+      galHdr.style.cssText = 'font-size:9.5px;fontWeight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.65);text-transform:uppercase;margin-top:4px;';
       galHdr.textContent = `Saved Snapshots (${this.gallery.length})`;
       this.screen.appendChild(galHdr);
 
@@ -1737,7 +1736,7 @@ export class PhoneSystem {
 
   _renderSocial() {
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#5ad1e8;text-transform:uppercase;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#5ad1e8;text-transform:uppercase;';
     hdr.textContent = 'Vice Social · Bleeter Feed';
     this.screen.appendChild(hdr);
 
@@ -1789,7 +1788,7 @@ export class PhoneSystem {
       });
       card.innerHTML = `
         <div style="display:flex;justify-content:space-between;font-size:9.5px;">
-          <span style="font-weight:700;color:#5ad1e8;">${escapeHtml(p.author)}</span>
+          <span style="fontWeight:700;color:#5ad1e8;">${escapeHtml(p.author)}</span>
           <span style="color:rgba(238,240,244,0.45);">${escapeHtml(p.time)}</span>
         </div>
         <div style="font-size:10.5px;line-height:1.4;margin-top:3px;color:rgba(238,240,244,0.88);">${escapeHtml(p.text)}</div>
@@ -1801,7 +1800,7 @@ export class PhoneSystem {
 
   _renderRadio() {
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#e288b4;text-transform:uppercase;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#e288b4;text-transform:uppercase;';
     hdr.textContent = 'Vice Radio Tuner';
     this.screen.appendChild(hdr);
 
@@ -1823,10 +1822,10 @@ export class PhoneSystem {
       });
       btn.innerHTML = `
         <div>
-          <div style="font-size:11px;font-weight:600;color:${escapeHtml(st.color)};">${escapeHtml(st.name)}</div>
+          <div style="font-size:11px;fontWeight:600;color:${escapeHtml(st.color)};">${escapeHtml(st.name)}</div>
           <div style="font-size:9.5px;color:rgba(238,240,244,0.6);">${escapeHtml(st.genre)}</div>
         </div>
-        <span style="font-size:10px;font-weight:600;color:${active ? '#68d391' : 'rgba(238,240,244,0.5)'};">${active ? 'LIVE' : escapeHtml(st.freq)}</span>
+        <span style="font-size:10px;fontWeight:600;color:${active ? '#68d391' : 'rgba(238,240,244,0.5)'};">${active ? 'LIVE' : escapeHtml(st.freq)}</span>
       `;
       btn.addEventListener('click', () => this.setRadioStation(st.id));
       this.screen.appendChild(btn);
@@ -1835,7 +1834,7 @@ export class PhoneSystem {
 
   _renderAchievements() {
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
     hdr.textContent = `Vice City Trophies (${this.unlockedAchievements.size}/${ACHIEVEMENT_DEFS.length})`;
     this.screen.appendChild(hdr);
 
@@ -1851,7 +1850,7 @@ export class PhoneSystem {
       });
       card.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:11px;font-weight:600;color:${got ? '#d4b26a' : '#eef0f4'};">${got ? '★ ' : ''}${escapeHtml(a.title)}</span>
+          <span style="font-size:11px;fontWeight:600;color:${got ? '#d4b26a' : '#eef0f4'};">${got ? '★ ' : ''}${escapeHtml(a.title)}</span>
           <span style="font-size:9px;color:#68d391;">+$${a.reward.toLocaleString('en-US')}</span>
         </div>
         <div style="font-size:9.5px;color:rgba(238,240,244,0.65);margin-top:2px;">${escapeHtml(a.desc)}</div>
@@ -1862,7 +1861,7 @@ export class PhoneSystem {
 
   _renderWeather() {
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'font-size:10px;font-weight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
+    hdr.style.cssText = 'font-size:10px;fontWeight:600;letter-spacing:0.14em;color:#d4b26a;text-transform:uppercase;';
     hdr.textContent = 'Weather & 24H Clock';
     this.screen.appendChild(hdr);
 

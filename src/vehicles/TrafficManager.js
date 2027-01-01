@@ -9,6 +9,9 @@ const MAX_SKIDMARKS = 180;
 const MAX_SMOKE_PUFFS = 72;
 const MAX_DAMAGE_SPARKS = 36;
 
+const _scratchTirePos = new THREE.Vector3();
+const _scratchExhaustPos = new THREE.Vector3();
+
 const RADIO_STATIONS = [
   { id: 'off', name: 'RADIO OFF', genre: 'SILENT', bpm: 0, accent: '#8e95a3' },
   { id: 'wave103', name: 'WAVE 103', genre: '80s SYNTHWAVE', bpm: 118, accent: '#ff4eb8' },
@@ -29,12 +32,12 @@ const DEFAULT_FLEET_PAINTS = [
 ];
 
 const REGION_PARKING_SPOTS = [
-  { x: -16.5, z: -38.0, yaw: 0.0 },         // Oceanfront Strip
-  { x: -62.0, z: -14.0, yaw: Math.PI / 2 }, // City Center
-  { x: -96.0, z: 98.0, yaw: 0.0 },          // Highway Plaza
-  { x: -168.0, z: -148.0, yaw: 0.8 },       // Mountain Trailhead
-  { x: -188.0, z: 72.0, yaw: -0.4 },        // Desert Outskirts
-  { x: -12.0, z: 62.0, yaw: Math.PI },      // South Boardwalk
+  { x: -16.5, z: -38.0, yaw: 0.0 },
+  { x: -62.0, z: -14.0, yaw: Math.PI / 2 },
+  { x: -96.0, z: 98.0, yaw: 0.0 },
+  { x: -168.0, z: -148.0, yaw: 0.8 },
+  { x: -188.0, z: 72.0, yaw: -0.4 },
+  { x: -12.0, z: 62.0, yaw: Math.PI },
 ];
 
 /**
@@ -42,12 +45,9 @@ const REGION_PARKING_SPOTS = [
  * - Real .glb car models with solid Cannon-es kinematic collision bodies (traffic + parked),
  *   intersection traffic-light obedience, active siren yielding, per-car independent
  *   brake/headlight states, and [F] hijack support
- * - Player Vehicle FX & Audio Suite (attaches automatically to VehiclePhysics & AircraftWatercraft):
- *   - Drift skidmarks & billowing tire smoke
- *   - Exhaust backfire flames, light flash & audio crack on decel/downshift
- *   - Collision damage sparks (suppressed during enter/exit/hijack), engine smoke & vehicle health
- *   - Car Horn ([H]) with pedestrian/traffic reaction
- *   - Vice City Radio Stations ([N] / [Z] — Synthwave, Latin Pop, Hip-Hop, Talk Radio)
+ * - Zero hot-loop Vector3 allocations in per-frame FX loops
+ * - Player Vehicle FX & Audio Suite (Drift skidmarks & smoke, exhaust backfire,
+ *   collision damage sparks & engine smoke, [H] horn, [N]/[Z] Vice City Radio)
  */
 export class TrafficManager {
   constructor(scene, loops = [], { obstacles = [], boxObstacles = [], groundSampler = null, physicsWorld = null } = {}) {
@@ -70,7 +70,6 @@ export class TrafficManager {
     this.modelsLoaded = false;
     this._elapsed = 0;
 
-    // Player Vehicle FX, Horn, Radio & Damage Subsystems
     this.radioIndex = 0;
     this._radioTimer = 0;
     this._radioStep = 0;
@@ -576,7 +575,6 @@ export class TrafficManager {
     const vel = vp.chassisBody.velocity;
     const curVel = this._tmpA.set(vel.x, vel.y, vel.z);
 
-    // Suppress false crash sparks & velocity spikes during enter / exit / hijack transitions
     if (vp.state !== 'driving') {
       this._wasDrivingForDamage = false;
       this._prevCarVel.copy(curVel);
@@ -630,11 +628,11 @@ export class TrafficManager {
         this._skidEmitAccum = 0;
         const yaw = vp.getYaw();
         for (const sx of [-0.82, 0.82]) {
-          const tirePos = new THREE.Vector3(sx, 0.0, 1.48);
-          vp.root.localToWorld(tirePos);
-          const gy = this._sampleGround(tirePos.x, tirePos.z);
-          this._emitSkidmark(tirePos.x, gy, tirePos.z, yaw);
-          this._emitSmokePuff(tirePos.x, gy + 0.18, tirePos.z, '#e8ecf2', 0.36, 1.8);
+          _scratchTirePos.set(sx, 0.0, 1.48);
+          vp.root.localToWorld(_scratchTirePos);
+          const gy = this._sampleGround(_scratchTirePos.x, _scratchTirePos.z);
+          this._emitSkidmark(_scratchTirePos.x, gy, _scratchTirePos.z, yaw);
+          this._emitSmokePuff(_scratchTirePos.x, gy + 0.18, _scratchTirePos.z, '#e8ecf2', 0.36, 1.8);
         }
       }
     }
@@ -655,9 +653,9 @@ export class TrafficManager {
       const carQuat = vp.root.quaternion;
       const exOffsets = [-0.46, 0.46];
       for (let k = 0; k < 2; k++) {
-        const p = new THREE.Vector3(exOffsets[k], 0.3, 2.22);
-        vp.root.localToWorld(p);
-        this._backfireFlames[k].position.copy(p);
+        _scratchExhaustPos.set(exOffsets[k], 0.3, 2.22);
+        vp.root.localToWorld(_scratchExhaustPos);
+        this._backfireFlames[k].position.copy(_scratchExhaustPos);
         this._backfireFlames[k].quaternion.copy(carQuat);
         this._backfireFlames[k].scale.set(1, 1, 0.8 + Math.random() * 0.7);
         this._backfireFlames[k].visible = true;

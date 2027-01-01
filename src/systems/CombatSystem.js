@@ -820,7 +820,6 @@ export class CombatSystem {
         if (npc.hp <= 0) {
           npc.dead = true;
           npc.pausedTimer = 18.0;
-          npc.pivot.rotation.x = -Math.PI * 0.48;
           this.hitMarkerLethal = true;
           this._escalateWantedForCivilianAttack(wanted, true);
         } else {
@@ -836,7 +835,6 @@ export class CombatSystem {
         this.hitMarkerTimer = 0.14;
         if (h.hp <= 0) {
           h.dead = true;
-          h.pivot.rotation.x = -Math.PI * 0.48;
           this.hitMarkerLethal = true;
         }
       }
@@ -1102,7 +1100,6 @@ export class CombatSystem {
     const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
     const placedPos = hitPos.clone().addScaledVector(n, 0.018);
 
-    // Deduplicate overlapping bullet-hole decals (e.g. shotgun pellets hitting same spot)
     for (let i = 0; i < this._decalPool.length; i++) {
       const existing = this._decalPool[i];
       if (existing.visible && existing.position.distanceToSquared(placedPos) < 0.0036) {
@@ -1533,7 +1530,6 @@ export class CombatSystem {
       checkCars(trafficCars, false);
       checkCars(policeCruisers, true);
 
-      // Independently raycast against ALL active VCPD helicopters (helis[0] and helis[1])
       for (let hi = 0; hi < heliList.length; hi++) {
         const wHeli = heliList[hi];
         if (!wHeli?.root?.visible || (wHeli.hp ?? 240) <= 0) continue;
@@ -1601,8 +1597,6 @@ export class CombatSystem {
           if (npc.hp <= 0) {
             npc.dead = true;
             npc.pausedTimer = 18.0;
-            npc.pivot.rotation.x = -Math.PI * 0.48;
-            npc.pivot.position.y += 0.14;
             this.hitMarkerLethal = true;
             if (hitTarget.kind === 'npc') {
               this._escalateWantedForCivilianAttack(wanted, true);
@@ -1983,7 +1977,7 @@ export class CombatSystem {
     }
 
     if (!menuLocked) {
-      if (sprinting && character?.isMoving && !driving) {
+      if (sprinting && character?.isMoving && !driving && !character?.isCrouching && !character?.inWater) {
         this.stamina = Math.max(0, this.stamina - 16 * dt);
         this.energy = Math.max(0, this.energy - 0.8 * dt);
       } else {
@@ -2016,10 +2010,19 @@ export class CombatSystem {
     this.isAiming = canAim && this._mouseRightDown;
     this.aimBlend = THREE.MathUtils.lerp(this.aimBlend, this.isAiming ? 1 : 0, Math.min(1, dt * 12));
 
+    const sprintFovActive = Boolean(
+      !this.isAiming &&
+      !driving &&
+      character?.isSprinting &&
+      character?.isMoving &&
+      !character?.isCrouching &&
+      !character?.inWater &&
+      character?.grounded
+    );
     if (this.camera && !menuLocked) {
-      const targetFov = this.isAiming ? def.aimFov : this.baseFov;
+      const targetFov = this.isAiming ? def.aimFov : (sprintFovActive ? 66 : this.baseFov);
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * (this.isAiming ? 12 : 8.5)));
         this.camera.updateProjectionMatrix();
       }
     }
@@ -2080,6 +2083,7 @@ export class CombatSystem {
     if (this._weaponGroup.parent) {
       this._weaponGroup.parent.remove(this._weaponGroup);
     }
+    this._weaponMeshes = {};
     for (const res of this._weaponResources) {
       res?.dispose?.();
     }

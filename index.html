@@ -8,16 +8,17 @@
     <link rel="stylesheet" href="/src/styles.css" />
     <style id="minimalist-hud-theme">
       :root {
-        --hud-bg: rgba(9, 11, 15, 0.62);
-        --hud-bg-strong: rgba(9, 11, 15, 0.88);
-        --hud-hairline: rgba(255, 255, 255, 0.09);
+        --hud-bg: rgba(9, 11, 15, 0.45);
+        --hud-bg-strong: rgba(9, 11, 15, 0.84);
+        --hud-hairline: rgba(255, 255, 255, 0.08);
         --hud-border: 1px solid var(--hud-hairline);
-        --hud-text: #eceef2;
-        --hud-muted: rgba(236, 238, 242, 0.56);
-        --hud-gold: #c9a763;
+        --hud-text: #f2f4f8;
+        --hud-muted: rgba(242, 244, 248, 0.62);
+        --hud-gold: #d4b26a;
         --hud-health: #63c78a;
         --hud-armor: #58b8cc;
         --hud-stamina: #df9b4f;
+        --hud-shadow: 0 1px 6px rgba(0, 0, 0, 0.88), 0 0 14px rgba(0, 0, 0, 0.52);
         --hud-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
       }
 
@@ -142,81 +143,73 @@
         font-family: var(--hud-font);
       }
 
-      /* Safe Viewport Top Bar Container — prevents left/right edge clipping on all resolutions */
+      /* Safe 20px Viewport Padding Top Bar — borderless whisper-quiet layout */
       .hud-safe-top {
         position: fixed;
         top: 0;
         left: 0;
         right: 0;
-        padding: 18px 24px 0 24px;
+        padding: 18px 20px 0 20px;
         box-sizing: border-box;
         display: flex;
         align-items: flex-start;
         justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 12px;
+        gap: 16px;
         pointer-events: none;
         z-index: 25;
       }
 
-      /* RDR2 / GTA 6 Intelligent HUD Auto-Fade */
+      /* RDR2 / GTA 6 Ghost HUD Auto-Fade: fades completely to opacity 0 during peaceful roaming */
       .hud-fade-group {
-        transition: opacity 0.45s ease;
+        transition: opacity 0.55s ease;
         opacity: 1;
       }
 
       .hud.hud-peaceful-fade .hud-fade-group {
-        opacity: 0.14;
+        opacity: 0;
       }
 
       .hud-topleft {
-        flex: 1 1 240px;
+        flex: 0 1 280px;
         min-width: 0;
-        max-width: 100%;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
-        gap: 4px;
+        gap: 3px;
       }
 
       .location-strip {
         display: inline-flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
         max-width: 100%;
-        padding: 6px 11px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-left: 2px solid var(--hud-gold);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        font-size: 10px;
-        font-weight: 500;
-        letter-spacing: 0.14em;
+        padding: 0;
+        background: transparent;
+        border: none;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.15em;
         text-transform: uppercase;
         color: var(--hud-text);
-        white-space: normal;
-        word-break: break-word;
+        text-shadow: var(--hud-shadow);
       }
 
       .char-line {
         display: inline-flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 5px;
         max-width: 100%;
-        padding: 4px 10px;
-        background: rgba(9, 11, 15, 0.44);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 2px;
+        padding: 0;
+        background: transparent;
+        border: none;
         font-size: 9.5px;
         font-weight: 500;
-        letter-spacing: 0.12em;
+        letter-spacing: 0.13em;
         text-transform: uppercase;
-        color: rgba(236, 238, 242, 0.82);
-        white-space: normal;
+        color: rgba(242, 244, 248, 0.78);
+        text-shadow: var(--hud-shadow);
       }
 
       .char-dot {
@@ -233,29 +226,30 @@
         letter-spacing: 0.06em;
       }
 
+      /* Top-Center: Borderless typographic mission objective — never touches top-left */
       .hud-topcenter {
-        flex: 0 1 460px;
+        flex: 1 1 320px;
         min-width: 0;
-        max-width: 100%;
+        max-width: 520px;
         display: flex;
         justify-content: center;
+        padding-top: 1px;
       }
 
       .mission-objective-bar {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
         max-width: 100%;
-        padding: 6px 14px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        font-size: 10px;
-        letter-spacing: 0.11em;
+        padding: 0;
+        background: transparent;
+        border: none;
+        font-size: 10.5px;
+        font-weight: 500;
+        letter-spacing: 0.12em;
         text-transform: uppercase;
         color: var(--hud-text);
+        text-shadow: var(--hud-shadow);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -263,7 +257,7 @@
 
       .mission-objective-bar .mission-tag {
         color: var(--hud-gold);
-        font-weight: 600;
+        font-weight: 700;
         flex-shrink: 0;
       }
 
@@ -272,36 +266,38 @@
         text-overflow: ellipsis;
       }
 
+      .mission-dist {
+        color: rgba(242, 244, 248, 0.65);
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      /* Top-Right: Compact minimalist cluster tucked cleanly inside 20px safe padding */
       .hud-topright {
-        flex: 1 1 260px;
+        flex: 0 1 280px;
         min-width: 0;
-        max-width: 100%;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
-        gap: 5px;
+        gap: 4px;
         pointer-events: auto;
       }
 
       .status-row {
         display: inline-flex;
         align-items: center;
-        flex-wrap: wrap;
         justify-content: flex-end;
-        gap: 10px;
-        max-width: 100%;
-        padding: 5px 11px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
+        gap: 9px;
+        padding: 0;
+        background: transparent;
+        border: none;
+        text-shadow: var(--hud-shadow);
       }
 
       .credits-pill {
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 600;
-        letter-spacing: 0.1em;
+        letter-spacing: 0.09em;
         color: var(--hud-gold);
         font-variant-numeric: tabular-nums;
       }
@@ -325,12 +321,14 @@
         color: var(--hud-muted);
       }
 
+      /* Ultra-thin 2px hairline bars */
       .vital-track {
         width: 34px;
-        height: 3px;
-        background: rgba(255, 255, 255, 0.12);
+        height: 2px;
+        background: rgba(255, 255, 255, 0.16);
         border-radius: 1px;
         overflow: hidden;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
       }
 
       .health-fill {
@@ -357,26 +355,22 @@
       .telemetry-row {
         display: inline-flex;
         align-items: center;
-        flex-wrap: wrap;
         justify-content: flex-end;
-        gap: 8px;
-        max-width: 100%;
-        padding: 4px 10px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        font-size: 9.5px;
+        gap: 6px;
+        padding: 0;
+        background: transparent;
+        border: none;
+        font-size: 9px;
         font-weight: 500;
-        letter-spacing: 0.11em;
+        letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--hud-text);
+        color: rgba(242, 244, 248, 0.78);
+        text-shadow: var(--hud-shadow);
       }
 
       .weapon-icon {
-        font-size: 10px;
-        opacity: 0.85;
+        font-size: 9.5px;
+        opacity: 0.8;
       }
 
       .ammo-pill {
@@ -390,7 +384,7 @@
       }
 
       .perf-sep {
-        color: rgba(255, 255, 255, 0.18);
+        color: rgba(255, 255, 255, 0.24);
       }
 
       .quality-pill-btn {
@@ -407,35 +401,33 @@
         outline: none;
         color: var(--hud-gold);
         font-family: var(--hud-font);
-        font-size: 9.5px;
+        font-size: 9px;
         font-weight: 600;
         letter-spacing: 0.12em;
         text-transform: uppercase;
+        text-shadow: var(--hud-shadow);
         cursor: pointer;
-        padding: 1px 6px;
+        padding: 1px 4px;
         border-radius: 2px;
-        transition: background 0.15s ease;
+        transition: color 0.15s ease;
       }
 
       .quality-pill-btn:hover,
       .quality-pill-btn:focus-visible {
-        background: rgba(201, 167, 99, 0.18);
-        outline: 1px solid rgba(201, 167, 99, 0.45);
+        color: #fff;
       }
 
       .wanted-row {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        padding: 4px 10px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
+        padding: 0;
+        background: transparent;
+        border: none;
         font-size: 11px;
         letter-spacing: 0.14em;
-        color: rgba(255, 255, 255, 0.16);
+        color: rgba(255, 255, 255, 0.18);
+        text-shadow: var(--hud-shadow);
         white-space: nowrap;
       }
 
@@ -443,18 +435,19 @@
         color: var(--hud-gold);
       }
 
+      /* Subtle corner radar — always visible even in Ghost HUD */
       .minimap-wrap {
         position: fixed;
-        left: 24px;
-        bottom: 48px;
-        width: clamp(134px, 15vw, 168px);
-        height: clamp(134px, 15vw, 168px);
-        background: var(--hud-bg);
-        border: var(--hud-border);
+        left: 20px;
+        bottom: 20px;
+        width: clamp(128px, 14vw, 156px);
+        height: clamp(128px, 14vw, 156px);
+        background: rgba(9, 11, 15, 0.56);
+        border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 6px;
         overflow: hidden;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
       }
 
       #minimap-canvas {
@@ -480,12 +473,11 @@
         bottom: 4px;
         left: 50%;
         transform: translateX(-50%);
-        padding: 2px 8px;
-        background: rgba(9, 11, 15, 0.88);
-        border: 1px solid rgba(201, 167, 99, 0.45);
-        border-radius: 3px;
-        font-size: 9px;
-        font-weight: 700;
+        padding: 1px 7px;
+        background: rgba(9, 11, 15, 0.78);
+        border-radius: 2px;
+        font-size: 8.5px;
+        font-weight: 600;
         letter-spacing: 0.08em;
         color: #5ad1e8;
         white-space: nowrap;
@@ -494,16 +486,14 @@
 
       .speedo-card {
         position: fixed;
-        right: 24px;
-        bottom: 48px;
-        min-width: 176px;
-        padding: 10px 14px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
+        right: 20px;
+        bottom: 20px;
+        min-width: 164px;
+        padding: 6px 8px;
+        background: transparent;
+        border: none;
         text-align: right;
+        text-shadow: var(--hud-shadow);
       }
 
       .speedo-main {
@@ -514,9 +504,9 @@
       }
 
       .speed-val {
-        font-size: 28px;
+        font-size: 30px;
         font-weight: 600;
-        letter-spacing: 0.06em;
+        letter-spacing: 0.05em;
         line-height: 1;
         color: var(--hud-text);
       }
@@ -528,12 +518,12 @@
       }
 
       .speedo-meta {
-        margin-top: 7px;
+        margin-top: 5px;
         display: flex;
         align-items: center;
         justify-content: flex-end;
         gap: 7px;
-        font-size: 9.5px;
+        font-size: 9px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
         color: var(--hud-muted);
@@ -541,64 +531,61 @@
 
       .gear-pill,
       .ind-pill {
-        padding: 2px 5px;
-        border: var(--hud-border);
-        border-radius: 2px;
-        background: rgba(255, 255, 255, 0.04);
+        padding: 1px 5px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.18);
         color: var(--hud-text);
       }
 
       .ind-pill.on {
         color: var(--hud-gold);
-        border-color: rgba(201, 167, 99, 0.35);
+        border-bottom-color: rgba(212, 178, 106, 0.6);
       }
 
       .paint-label {
-        max-width: 190px;
+        max-width: 180px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
-      /* Dialogue stacked cleanly below Phone (74) and Pause/Modals (85) */
-      #dialogue-hud-anchor {
+      /* Safe bottom-center stack: never collides with Diving O2 or [P] Smartphone */
+      .hud-bottom-stack {
         position: fixed;
         left: 50%;
-        bottom: 84px;
+        bottom: 20px;
         transform: translateX(-50%);
-        width: min(620px, calc(100vw - 360px));
+        width: min(500px, calc(100vw - 420px));
+        max-width: min(500px, calc(100vw - 420px));
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
         pointer-events: none;
         z-index: 68;
       }
 
-      .hud-bottomcenter {
-        position: fixed;
-        left: 50%;
-        bottom: 14px;
-        transform: translateX(-50%);
+      #dialogue-hud-anchor {
+        width: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 6px;
-        max-width: calc(100vw - 48px);
-        z-index: 32;
+        pointer-events: none;
       }
 
+      /* Clean borderless contextual action prompt */
       .prompt-pill {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 5px 12px;
-        background: var(--hud-bg-strong);
-        border: 1px solid rgba(201, 167, 99, 0.38);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        font-size: 9.5px;
-        font-weight: 500;
-        letter-spacing: 0.13em;
+        gap: 7px;
+        padding: 2px 6px;
+        background: transparent;
+        border: none;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
         text-transform: uppercase;
         color: var(--hud-text);
+        text-shadow: var(--hud-shadow);
         white-space: nowrap;
         pointer-events: none;
         transition: opacity 0.18s ease;
@@ -608,46 +595,104 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 1px 5px;
-        background: rgba(201, 167, 99, 0.14);
-        border: 1px solid rgba(201, 167, 99, 0.35);
-        border-radius: 2px;
-        font-size: 8.5px;
-        font-weight: 600;
+        font-size: 10px;
+        font-weight: 700;
         letter-spacing: 0.08em;
         color: var(--hud-gold);
         flex-shrink: 0;
       }
 
-      .controls-bar {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-wrap: wrap;
-        gap: clamp(4px, 0.5vw, 7px);
-        max-width: calc(100vw - 48px);
-        padding: 5px 12px;
-        background: var(--hud-bg);
-        border: var(--hud-border);
-        border-radius: 3px;
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        font-size: clamp(7.5px, 0.72vw, 9px);
-        letter-spacing: clamp(0.03em, 0.06vw, 0.08em);
+      .key-cap::before {
+        content: "[";
+        opacity: 0.72;
+        margin-right: 1px;
+      }
+
+      .key-cap::after {
+        content: "]";
+        opacity: 0.72;
+        margin-left: 1px;
+      }
+
+      /* Thin minimal stamina arc/line shown only while sprinting */
+      .sprint-stamina-wrap {
+        width: 112px;
+        height: 2px;
+        background: rgba(255, 255, 255, 0.14);
+        border-radius: 1px;
+        overflow: hidden;
+        opacity: 0;
+        transition: opacity 0.25s ease;
+      }
+
+      .sprint-stamina-wrap.active {
+        opacity: 1;
+      }
+
+      .sprint-stamina-line {
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(90deg, #df9b4f, #f6cf8c);
+        transition: width 0.08s linear;
+      }
+
+      /* Whisper-quiet 4-second boot controls hint */
+      .controls-hint-pill {
+        font-size: 9px;
+        font-weight: 500;
+        letter-spacing: 0.15em;
+        text-transform: uppercase;
+        color: rgba(242, 244, 248, 0.52);
+        text-shadow: var(--hud-shadow);
+        transition: opacity 0.65s ease;
+        opacity: 1;
+      }
+
+      .controls-hint-pill.faded {
+        opacity: 0;
+      }
+
+      /* Sleek translucent keysheet revealed ONLY while holding F1 */
+      .controls-sheet {
+        position: fixed;
+        left: 50%;
+        bottom: 64px;
+        transform: translateX(-50%);
+        width: min(560px, calc(100vw - 64px));
+        padding: 14px 18px;
+        background: rgba(9, 11, 16, 0.76);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 6px;
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px 14px;
+        font-size: 9.5px;
+        letter-spacing: 0.09em;
         text-transform: uppercase;
         color: var(--hud-muted);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.16s ease;
+        z-index: 72;
+      }
+
+      .controls-sheet.visible {
+        opacity: 1;
+      }
+
+      .controls-sheet-item {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
         white-space: nowrap;
       }
 
-      .controls-bar kbd {
+      .controls-sheet-item kbd {
         font-family: inherit;
         color: var(--hud-gold);
         font-weight: 600;
-        margin-right: 2px;
-      }
-
-      .controls-sep {
-        color: rgba(255, 255, 255, 0.16);
       }
 
       /* === Mature RAGE Esc Pause Menu (z-index 85) === */
@@ -1078,7 +1123,7 @@
         <div class="progress-track">
           <div id="loading-bar" class="progress-bar"></div>
         </div>
-        <div class="loading-hint">Pause/Map [ESC] · Glance HUD [ALT] · Phone [P] · Missions [M] · Weather [Y]</div>
+        <div class="loading-hint">Hold [F1] Controls · [ALT] Peek HUD · [P] Phone · [M] Ops · [ESC] Pause</div>
       </div>
     </div>
 
@@ -1092,7 +1137,7 @@
       </div>
     </div>
 
-    <!-- Mature Minimalist RAGE / RDR2-GTA6 Auto-Fade HUD -->
+    <!-- Ultra-Minimalist Distraction-Free Ghost HUD (RDR2 / GTA 6 Standards) -->
     <div id="hud" class="hud hidden">
       <div class="hud-safe-top">
         <div class="hud-topleft hud-fade-group">
@@ -1104,7 +1149,6 @@
             <span id="char-name">MARCUS</span>
             <span class="hud-key">[TAB]</span>
             <span class="perf-sep">·</span>
-            <span>COMPANION:</span>
             <span id="companion-name">LUCIA</span>
             <span class="hud-key">[G]</span>
           </div>
@@ -1114,13 +1158,13 @@
           <div id="mission-objective-bar" class="mission-objective-bar hidden">
             <span id="mission-objective-tag" class="mission-tag">M01</span>
             <span id="mission-objective-text">GO TO VICE HARBOR PIER 2</span>
+            <span id="mission-objective-dist" class="mission-dist"></span>
           </div>
         </div>
 
         <div class="hud-topright">
           <div class="status-row hud-fade-group" aria-label="Credits and Vitals">
             <span id="hud-credits" class="credits-pill">$ 2,500</span>
-            <span class="perf-sep">·</span>
             <div class="vitals-stack">
               <div class="vital-item" title="Health">
                 <span class="vital-label">HP</span>
@@ -1164,7 +1208,7 @@
         </div>
       </div>
 
-      <div class="minimap-wrap hud-fade-group">
+      <div class="minimap-wrap">
         <canvas id="minimap-canvas" width="180" height="180"></canvas>
         <div id="minimap-compass" class="minimap-compass">N</div>
         <div id="gps-turn-pill" class="gps-turn-pill hidden">↑ 0m</div>
@@ -1182,45 +1226,34 @@
         </div>
       </div>
 
-      <div id="dialogue-hud-anchor"></div>
-
-      <div class="hud-bottomcenter">
+      <div class="hud-bottom-stack">
+        <div id="dialogue-hud-anchor"></div>
         <div id="prompt-pill" class="prompt-pill hidden">
-          <span id="prompt-key" class="key-cap">F</span>
-          <span id="prompt-text">ENTER SUPERCAR</span>
+          <span id="prompt-key" class="key-cap">E</span>
+          <span id="prompt-text">ENTER DINER</span>
         </div>
+        <div id="sprint-stamina-wrap" class="sprint-stamina-wrap" aria-hidden="true">
+          <div id="sprint-stamina-line" class="sprint-stamina-line"></div>
+        </div>
+        <div id="controls-hint-pill" class="controls-hint-pill">[?] Controls (Hold F1 · Alt Peek HUD)</div>
+      </div>
 
-        <div class="controls-bar hud-fade-group">
-          <span><kbd>WASD</kbd>Move</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>Shift</kbd>Sprint</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>Space</kbd>Jump</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>Q</kbd>Wheel</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>V</kbd>Punch</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>C</kbd>Crouch</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>B</kbd>Cam</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>F</kbd>Board</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>E</kbd>Use</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>G</kbd>Crew</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>P</kbd>Phone</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>M</kbd>Ops</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>Y</kbd>Sky</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>U</kbd>Time</span>
-          <span class="controls-sep">·</span>
-          <span><kbd>ESC</kbd>Pause</span>
-        </div>
+      <div id="controls-sheet" class="controls-sheet" aria-hidden="true">
+        <div class="controls-sheet-item"><span>Move / Drive</span><kbd>WASD</kbd></div>
+        <div class="controls-sheet-item"><span>Sprint / Nitro</span><kbd>SHIFT</kbd></div>
+        <div class="controls-sheet-item"><span>Jump / Handbrake</span><kbd>SPACE</kbd></div>
+        <div class="controls-sheet-item"><span>Board / Hijack</span><kbd>F</kbd></div>
+        <div class="controls-sheet-item"><span>Interact / Use</span><kbd>E</kbd></div>
+        <div class="controls-sheet-item"><span>Weapon Wheel</span><kbd>Q</kbd></div>
+        <div class="controls-sheet-item"><span>Punch / Car Cam</span><kbd>V</kbd></div>
+        <div class="controls-sheet-item"><span>Crouch / Dive</span><kbd>C</kbd></div>
+        <div class="controls-sheet-item"><span>Emote Wheel</span><kbd>B</kbd></div>
+        <div class="controls-sheet-item"><span>Freelance Jobs</span><kbd>J</kbd></div>
+        <div class="controls-sheet-item"><span>Switch Crew</span><kbd>TAB</kbd></div>
+        <div class="controls-sheet-item"><span>Companion Menu</span><kbd>G</kbd></div>
+        <div class="controls-sheet-item"><span>Phone / Ops</span><kbd>P / M</kbd></div>
+        <div class="controls-sheet-item"><span>Weather / Time</span><kbd>Y / U</kbd></div>
+        <div class="controls-sheet-item"><span>Peek HUD / Pause</span><kbd>ALT / ESC</kbd></div>
       </div>
     </div>
 
@@ -1234,7 +1267,7 @@
 
         <div class="pause-tabs" role="tablist">
           <button type="button" class="pause-tab-btn active" data-pause-tab="map">MAP</button>
-          <button type="button" class="pause-tab-btn" data-pause-tab="brief">BRIEF</button>
+          <button type="button" class="pause-tab-btn" data-pause-tab="brief">CONTROLS &amp; BRIEF</button>
           <button type="button" class="pause-tab-btn" data-pause-tab="settings">SETTINGS</button>
           <button type="button" class="pause-tab-btn" data-pause-tab="save">SAVE / LOAD</button>
         </div>
@@ -1267,7 +1300,7 @@
           </div>
         </div>
 
-        <!-- BRIEF TAB -->
+        <!-- BRIEF & CONTROLS TAB -->
         <div id="pause-panel-brief" class="pause-panel hidden">
           <div class="pause-grid">
             <div class="pause-card">
@@ -1286,11 +1319,12 @@
               <div class="brief-row"><span class="brief-key">Switch Marcus / Lucia</span><span class="brief-val">[TAB]</span></div>
               <div class="brief-row"><span class="brief-key">Companion Command Menu</span><span class="brief-val">[G]</span></div>
               <div class="brief-row"><span class="brief-key">Board / Hijack Vehicle</span><span class="brief-val">[F]</span></div>
-              <div class="brief-row"><span class="brief-key">Melee Punch / Crouch / Cam</span><span class="brief-val">[V] / [C] / [B]</span></div>
+              <div class="brief-row"><span class="brief-key">Melee Punch (Foot) / Cam (Car)</span><span class="brief-val">[V]</span></div>
+              <div class="brief-row"><span class="brief-key">Crouch / Dive · Emote · Jobs</span><span class="brief-val">[C] · [B] · [J]</span></div>
               <div class="brief-row"><span class="brief-key">Slow-Mo Weapon Wheel</span><span class="brief-val">[Q]</span></div>
               <div class="brief-row"><span class="brief-key">Interact / Rob / Range</span><span class="brief-val">[E] / [K]</span></div>
               <div class="brief-row"><span class="brief-key">iFruit Phone / 50-Ops</span><span class="brief-val">[P] / [M]</span></div>
-              <div class="brief-row"><span class="brief-key">HUD Glance / Self-Right Car</span><span class="brief-val">[ALT] / [X]</span></div>
+              <div class="brief-row"><span class="brief-key">Peek HUD / Hold Keysheet / Flip Car</span><span class="brief-val">[ALT] / [F1] / [X]</span></div>
             </div>
           </div>
         </div>

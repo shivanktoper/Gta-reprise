@@ -29,6 +29,7 @@ export const WORLD = {
   boardwalkOuterX: 43.5,
   boardwalkY: 0.28,
   beachInnerX: 43.5,
+  beachShoreline: 85.0,
   waterlineX: 88,
 
   // Playable bounds (invisible safety perimeter inside 250x250 block)

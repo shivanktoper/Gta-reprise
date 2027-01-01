@@ -614,7 +614,7 @@ export class OwnershipSystem {
     actionsRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;';
     const sleepBtn = document.createElement('button');
     sleepBtn.type = 'button';
-    sleepBtn.textContent = 'SAVE GAME & REST IN BED (HEAL 100% +6H)';
+    sleepBtn.textContent = 'SAVE GAME & REST IN BED (HEAL 100% + CLEAR HEAT +6H)';
     Object.assign(sleepBtn.style, {
       flex: '1',
       padding: '11px 14px',
@@ -631,7 +631,7 @@ export class OwnershipSystem {
       this.onHealRest();
       this.onAdvanceTime(6);
       this.dialogue?.startSequence?.(
-        [{ speaker: 'MARCUS', text: `Progress saved at ${prop.name}. Health & stamina fully restored.` }],
+        [{ speaker: 'MARCUS', text: `Progress saved at ${prop.name}. Health restored & VCPD wanted heat cleared.` }],
         { autoAdvanceMs: 2800 }
       );
       this.close();
@@ -1179,12 +1179,8 @@ export class OwnershipSystem {
       this._passiveTimer += Math.min(dt || 0.016, 0.1);
       if (this._passiveTimer >= 45) {
         this._passiveTimer = 0;
+        // 1x exact payout: pay directly via onCreditsChange (no duplicate vice:passive-income credit)
         this.onCreditsChange(totalPassive);
-        window.dispatchEvent(
-          new CustomEvent('vice:passive-income', {
-            detail: { amount: totalPassive, properties: this.state.ownedProperties.length },
-          })
-        );
         this.dialogue?.startSequence?.(
           [{ speaker: 'RAFAEL', text: `Portfolio dividend deposited: +$${totalPassive.toLocaleString('en-US')} from your owned properties.` }],
           { autoAdvanceMs: 3000 }

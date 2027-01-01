@@ -28,8 +28,10 @@ let sharedInstance = null;
  * - Accepts both 0..100 UI slider values and 0.0..1.0 normalized floats
  * - Pooled & auto-disconnected HRTF PannerNodes (zero leaked audio nodes on footsteps/SFX)
  * - Underwater muffled low-pass filter when diving
- * - Surface-aware procedural footsteps (sand, wood, wet_asphalt, marble, gravel, grass)
- *   firing on both walking and sprinting, plus landing thuds, prop clatter, splashes & thunder
+ * - Distinct Walk vs. Sprint surface-aware procedural footsteps:
+ *   Walk: soft low-gain sole tap (lowpass 900Hz) + subtle cloth rustle
+ *   Sprint: punchy high-impact sole slap + surface grit crunch (bandpass 1600Hz),
+ *           subtle wind-whoosh & athletic breath cadence when sprinting > 4s
  * - Continuous procedural ocean/wind/rain ambience bed occluded indoors & underwater
  */
 export class AudioManager {
@@ -93,6 +95,12 @@ export class AudioManager {
     this._lastPropSoundTime = 0;
     this._unlocked = false;
 
+    // Sprint breath cadence & wind-whoosh tracking
+    this._sprintStartCtxTime = -1;
+    this._lastFootstepCtxTime = -1;
+    this._lastBreathCtxTime = -1;
+    this._breathPhase = 0;
+
     if (typeof window !== 'undefined') {
       window.__audioManager = this;
       this._bindUnlock();
@@ -150,7 +158,6 @@ export class AudioManager {
       this.buses.voice = this.ctx.createGain();
       this.buses.voice.gain.value = this.volumes.voice;
 
-      // World buses pass through the underwater low-pass filter; voice bypasses heavy mud
       this.buses.sfx.connect(this._underwaterFilter);
       this.buses.ambience.connect(this._underwaterFilter);
       this.buses.radio.connect(this._underwaterFilter);
@@ -180,10 +187,6 @@ export class AudioManager {
     return ctx.state === 'running';
   }
 
-  /**
-   * Intercepts any legacy `new AudioContext()` calls from unedited subsystems so all
-   * 12+ modules share this single AudioContext and route into the SFX bus automatically.
-   */
   _installLegacyContextShim() {
     if (!this._NativeAudioCtx || window.__vcAudioShimInstalled) return;
     window.__vcAudioShimInstalled = true;
@@ -217,7 +220,7 @@ export class AudioManager {
         },
         resume: () => ctx.resume(),
         suspend: () => Promise.resolve(),
-        close: () => Promise.resolve(), // Protected: never allow legacy module to kill master context
+        close: () => Promise.resolve(),
         createBuffer: (...args) => ctx.createBuffer(...args),
         createBufferSource: (...args) => ctx.createBufferSource(...args),
         createGain: (...args) => ctx.createGain(...args),
@@ -533,25 +536,72 @@ export class AudioManager {
     return null;
   }
 
+  _playAthleticBreath(now, position = null) {
+    if (!this.ctx || !this._pinkNoiseBuffer) return;
+    const inhale = this._breathPhase % 2 === 1;
+    this._breathPhase++;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this._pinkNoiseBuffer;
+    src.playbackRate.value = inhale ? 1.15 : 0.88;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(inhale ? 1180 : 760, now);
+    filter.frequency.exponentialRampToValueAtTime(inhale ? 1480 : 480, now + 0.24);
+    filter.Q.value = 1.65;
+
+    const gain = this.ctx.createGain();
+    const peak = inhale ? 0.022 : 0.032;
+    const dur = inhale ? 0.21 : 0.27;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    const panner = this._connectToBus(gain, 'sfx', position, { refDistance: 2.0, maxDistance: 14 });
+    this._bindAutoDisconnect(src, [filter, gain], panner);
+    src.start(now, Math.random() * 2.2, dur + 0.04);
+    src.stop(now + dur + 0.05);
+  }
+
   /**
-   * Surface-aware procedural footsteps for BOTH walking and sprinting:
-   * Supported surfaces: 'sand', 'wood', 'wet_asphalt', 'asphalt', 'marble', 'gravel', 'grass'.
+   * Surface-aware procedural footsteps with distinct Walk vs. Sprint layering:
+   * - Walk: soft low-gain shoe-sole tap (lowpass 900Hz) + subtle cloth rustle.
+   * - Sprint: punchy high-impact sole slap + surface grit crunch (bandpass 1600Hz),
+   *   subtle wind-whoosh & athletic breath cadence when sprinting > 4s.
    */
   playFootstep(
     surface = 'asphalt',
-    { speedRatio = 0.6, sprinting = false, wetness = 0, position = null } = {}
+    { speedRatio = 0.6, sprinting = false, isSprinting = undefined, wetness = 0, position = null } = {}
   ) {
     const ctx = this._ensureContext();
     if (!ctx || ctx.state !== 'running' || !this._pinkNoiseBuffer || this._paused) return;
 
+    const activeSprint = Boolean(isSprinting !== undefined ? isSprinting : sprinting);
     const now = ctx.currentTime;
     const normSurface =
       surface === 'asphalt' && wetness > 0.25 ? 'wet_asphalt' : surface;
 
-    const baseVol = clamp(0.035 + speedRatio * 0.055 + (sprinting ? 0.028 : 0), 0.025, 0.14);
-    const pitchJitter = 0.9 + Math.random() * 0.22;
+    // Track continuous sprint duration for >4s athletic breath cadence
+    if (activeSprint) {
+      if (this._sprintStartCtxTime < 0 || now - this._lastFootstepCtxTime > 0.72) {
+        this._sprintStartCtxTime = now;
+        this._breathPhase = 0;
+      }
+      if (now - this._sprintStartCtxTime > 4.0 && now - this._lastBreathCtxTime > 0.82) {
+        this._lastBreathCtxTime = now;
+        this._playAthleticBreath(now, position);
+      }
+    } else {
+      this._sprintStartCtxTime = -1;
+    }
+    this._lastFootstepCtxTime = now;
 
-    const playFilteredBurst = (buf, filterType, freq, q, dur, vol, delay = 0) => {
+    const pitchJitter = 0.92 + Math.random() * 0.18;
+
+    const playFilteredBurst = (buf, filterType, freq, q, attack, dur, vol, delay = 0, freqEnd = null) => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = pitchJitter;
@@ -560,11 +610,14 @@ export class AudioManager {
       const filter = ctx.createBiquadFilter();
       filter.type = filterType;
       filter.frequency.setValueAtTime(freq, now + delay);
+      if (freqEnd !== null) {
+        filter.frequency.exponentialRampToValueAtTime(Math.max(60, freqEnd), now + delay + dur);
+      }
       filter.Q.value = q;
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(vol, now + delay + 0.008);
+      gain.gain.linearRampToValueAtTime(vol, now + delay + attack);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       src.connect(filter);
@@ -572,12 +625,11 @@ export class AudioManager {
       const panner = this._connectToBus(gain, 'sfx', position, { refDistance: 2.5, maxDistance: 28 });
       this._bindAutoDisconnect(src, [filter, gain], panner);
 
-      const offset = Math.random() * 2.5;
-      src.start(now + delay, offset, dur + 0.04);
+      src.start(now + delay, Math.random() * 2.5, dur + 0.04);
       src.stop(now + delay + dur + 0.05);
     };
 
-    const playKnock = (freqStart, freqEnd, dur, vol, delay = 0) => {
+    const playKnock = (freqStart, freqEnd, attack, dur, vol, delay = 0) => {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freqStart * pitchJitter, now + delay);
@@ -585,7 +637,7 @@ export class AudioManager {
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(vol, now + delay + 0.005);
+      gain.gain.linearRampToValueAtTime(vol, now + delay + attack);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       osc.connect(gain);
@@ -595,42 +647,82 @@ export class AudioManager {
       osc.stop(now + delay + dur + 0.02);
     };
 
+    if (!activeSprint) {
+      // WALK LAYERING: Soft, low-gain shoe-sole tap (lowpass 900Hz) + subtle cloth rustle
+      const walkVol = clamp(0.026 + speedRatio * 0.03, 0.02, 0.062);
+
+      // Subtle cloth rustle
+      playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 1240, 1.35, 0.018, 0.095, walkVol * 0.34, 0.01);
+
+      switch (normSurface) {
+        case 'sand':
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 880, 0.6, 0.016, 0.115, walkVol * 0.95);
+          playKnock(96, 44, 0.01, 0.06, walkVol * 0.35);
+          break;
+        case 'wood':
+          playKnock(210, 82, 0.007, 0.075, walkVol * 0.78);
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 760, 0.9, 0.012, 0.065, walkVol * 0.55);
+          break;
+        case 'marble':
+          playKnock(980, 360, 0.006, 0.032, walkVol * 0.38);
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 900, 0.85, 0.01, 0.048, walkVol * 0.48);
+          break;
+        case 'gravel':
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 900, 0.8, 0.01, 0.06, walkVol * 0.62, 0);
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 1050, 0.9, 0.01, 0.045, walkVol * 0.42, 0.024);
+          break;
+        case 'grass':
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 740, 0.65, 0.016, 0.095, walkVol * 0.72);
+          playKnock(88, 38, 0.01, 0.055, walkVol * 0.3);
+          break;
+        case 'wet_asphalt':
+          playKnock(165, 62, 0.008, 0.05, walkVol * 0.55);
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 900, 0.75, 0.012, 0.08, walkVol * (0.55 + wetness * 0.35));
+          break;
+        default: // soft dry asphalt sole tap (lowpass 900Hz)
+          playKnock(150, 58, 0.008, 0.05, walkVol * 0.55);
+          playFilteredBurst(this._pinkNoiseBuffer, 'lowpass', 900, 0.7, 0.011, 0.058, walkVol * 0.62);
+          break;
+      }
+      return;
+    }
+
+    // SPRINT LAYERING: Punchy high-impact sole slap + surface grit crunch (bandpass 1600Hz) + subtle wind-whoosh
+    const sprintVol = clamp(0.068 + speedRatio * 0.048, 0.06, 0.145);
+
+    // Subtle stride wind-whoosh
+    playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 640, 0.7, 0.022, 0.14, sprintVol * 0.24, 0, 320);
+
     switch (normSurface) {
       case 'sand':
-        playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 1050, 0.55, 0.13, baseVol * 0.95);
-        playKnock(110, 48, 0.07, baseVol * 0.4);
+        playKnock(132, 48, 0.003, 0.075, sprintVol * 0.6);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1520, 0.8, 0.005, 0.125, sprintVol * 0.92);
         break;
       case 'wood':
-        playKnock(260, 95, 0.085, baseVol * 0.85);
-        playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 580, 1.8, 0.075, baseVol * 0.55);
+        playKnock(300, 96, 0.003, 0.085, sprintVol * 1.0);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1600, 1.35, 0.004, 0.068, sprintVol * 0.68);
         break;
       case 'marble':
-        playKnock(1450, 480, 0.035, baseVol * 0.42);
-        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 2800, 1.6, 0.05, baseVol * 0.55);
+        playKnock(1620, 480, 0.003, 0.042, sprintVol * 0.55);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1950, 1.4, 0.003, 0.055, sprintVol * 0.72);
         break;
       case 'gravel':
-        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1850, 0.9, 0.065, baseVol * 0.65, 0);
-        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 2600, 1.1, 0.055, baseVol * 0.5, 0.022);
-        playKnock(140, 58, 0.06, baseVol * 0.4);
+        playKnock(168, 60, 0.003, 0.06, sprintVol * 0.62);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1600, 0.95, 0.004, 0.07, sprintVol * 0.88, 0);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 2450, 1.1, 0.004, 0.06, sprintVol * 0.64, 0.018);
         break;
       case 'grass':
-        playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 780, 0.7, 0.11, baseVol * 0.7);
-        playKnock(98, 42, 0.065, baseVol * 0.35);
+        playKnock(122, 44, 0.004, 0.07, sprintVol * 0.58);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1480, 0.85, 0.005, 0.1, sprintVol * 0.78);
         break;
       case 'wet_asphalt':
-        playKnock(220, 75, 0.05, baseVol * 0.65);
-        playFilteredBurst(
-          this._whiteNoiseBuffer,
-          'highpass',
-          2400,
-          0.7,
-          0.08 + wetness * 0.04,
-          baseVol * (0.45 + wetness * 0.55)
-        );
+        playKnock(255, 76, 0.003, 0.058, sprintVol * 0.88);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1650, 0.95, 0.004, 0.075, sprintVol * 0.74);
+        playFilteredBurst(this._whiteNoiseBuffer, 'highpass', 2600, 0.7, 0.006, 0.09 + wetness * 0.04, sprintVol * (0.45 + wetness * 0.45), 0.008);
         break;
-      default: // dry asphalt
-        playKnock(190, 68, 0.055, baseVol * 0.62);
-        playFilteredBurst(this._pinkNoiseBuffer, 'bandpass', 1420, 1.0, 0.06, baseVol * 0.52);
+      default: // dry asphalt sprint: punchy sole slap + bandpass 1600Hz grit crunch
+        playKnock(240, 72, 0.003, 0.06, sprintVol * 0.92);
+        playFilteredBurst(this._whiteNoiseBuffer, 'bandpass', 1600, 1.05, 0.004, 0.068, sprintVol * 0.82);
         break;
     }
   }
@@ -658,10 +750,10 @@ export class AudioManager {
     osc.start(now);
     osc.stop(now + 0.24);
 
-    // Trigger heavier surface scuff on landing
     this.playFootstep(surface, {
       speedRatio: 1.15 * power,
       sprinting: true,
+      isSprinting: true,
       wetness,
       position,
     });

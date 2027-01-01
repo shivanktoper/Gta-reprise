@@ -11,34 +11,91 @@ function capAnisotropy(val = MAX_ANISOTROPY_CAP) {
 }
 
 /**
- * Registry of all 30 2K (2048x2048) Poly Haven PBR maps across
- * public/textures/stage11/ (15 maps / 5 sets) and public/textures/ultra/ (15 maps / 5 sets).
+ * Registry of all 30 2K (2048x2048) Poly Haven PBR maps sitting on disk across
+ * public/textures/stage11/ (12 maps / 4 sets) and public/textures/ultra/ (18 maps / 6 sets).
  * Each set provides 3 maps using the exact filenames on disk:
  *   *_albedo_2k.jpg, *_nor_gl_2k.jpg, *_roughness_2k.jpg
  */
 export const STAGE11_PBR_SETS = [
-  'stage11/asphalt_02',
-  'stage11/brick_wall_001',
-  'stage11/concrete_floor_02',
-  'stage11/wood_planks',
-  'stage11/beach_sand',
+  'stage11/coastal_seawall_concrete',
+  'stage11/glass_steel_facade',
+  'stage11/lush_meadow_grass',
+  'stage11/tire_worn_asphalt',
 ];
 
 export const ULTRA_PBR_SETS = [
-  'ultra/coral_limestone',
-  'ultra/art_deco_stucco',
-  'ultra/terrazzo_plaza',
-  'ultra/weathered_teak',
-  'ultra/canyon_rock',
+  'ultra/brick_wall',
+  'ultra/concrete_wall',
+  'ultra/mountain_cliff_rock',
+  'ultra/sidewalk_paving',
+  'ultra/tropical_seabed_sand',
+  'ultra/weathered_asphalt',
 ];
 
 export const ALL_2K_PBR_PREFIXES = [...STAGE11_PBR_SETS, ...ULTRA_PBR_SETS];
+
+const VERIFIED_2K_PREFIX_SET = new Set(ALL_2K_PBR_PREFIXES);
 
 export const ALL_2K_PBR_MAPS = ALL_2K_PBR_PREFIXES.flatMap((prefix) => [
   `/textures/${prefix}_albedo_2k.jpg`,
   `/textures/${prefix}_nor_gl_2k.jpg`,
   `/textures/${prefix}_roughness_2k.jpg`,
 ]);
+
+/**
+ * Alias table resolving all legacy Stage 11 / Ultra / bare texture requests
+ * directly to the exact 10 2K texture prefixes on disk (zero 404s or SPA HTML fallbacks).
+ */
+export const PBR_PREFIX_ALIASES = {
+  // Stage 11 legacy names -> exact disk prefixes
+  'stage11/asphalt_02': 'stage11/tire_worn_asphalt',
+  asphalt_02: 'stage11/tire_worn_asphalt',
+  tire_worn_asphalt: 'stage11/tire_worn_asphalt',
+
+  'stage11/brick_wall_001': 'ultra/brick_wall',
+  brick_wall_001: 'ultra/brick_wall',
+  brick_wall: 'ultra/brick_wall',
+
+  'stage11/concrete_floor_02': 'stage11/coastal_seawall_concrete',
+  concrete_floor_02: 'stage11/coastal_seawall_concrete',
+  coastal_seawall_concrete: 'stage11/coastal_seawall_concrete',
+
+  'stage11/wood_planks': 'ultra/sidewalk_paving',
+  wood_planks: 'ultra/sidewalk_paving',
+
+  'stage11/beach_sand': 'ultra/tropical_seabed_sand',
+  beach_sand: 'ultra/tropical_seabed_sand',
+  tropical_seabed_sand: 'ultra/tropical_seabed_sand',
+
+  glass_steel_facade: 'stage11/glass_steel_facade',
+  'ultra/glass_steel_facade': 'stage11/glass_steel_facade',
+
+  grass: 'stage11/lush_meadow_grass',
+  'stage11/grass': 'stage11/lush_meadow_grass',
+  'ultra/grass': 'stage11/lush_meadow_grass',
+  lush_meadow_grass: 'stage11/lush_meadow_grass',
+
+  // Ultra legacy names -> exact disk prefixes
+  'ultra/coral_limestone': 'stage11/coastal_seawall_concrete',
+  coral_limestone: 'stage11/coastal_seawall_concrete',
+
+  'ultra/art_deco_stucco': 'ultra/concrete_wall',
+  art_deco_stucco: 'ultra/concrete_wall',
+  concrete_wall: 'ultra/concrete_wall',
+
+  'ultra/terrazzo_plaza': 'ultra/sidewalk_paving',
+  terrazzo_plaza: 'ultra/sidewalk_paving',
+  sidewalk_paving: 'ultra/sidewalk_paving',
+
+  'ultra/weathered_teak': 'ultra/weathered_asphalt',
+  weathered_teak: 'ultra/weathered_asphalt',
+  weathered_asphalt: 'ultra/weathered_asphalt',
+  'stage11/weathered_asphalt': 'ultra/weathered_asphalt',
+
+  'ultra/canyon_rock': 'ultra/mountain_cliff_rock',
+  canyon_rock: 'ultra/mountain_cliff_rock',
+  mountain_cliff_rock: 'ultra/mountain_cliff_rock',
+};
 
 const PBR_MAP_SUFFIXES = {
   albedo: 'albedo_2k.jpg',
@@ -51,10 +108,57 @@ const _preloadedSetsCache = new Map();
 const _activeProceduralCanvases = new WeakSet();
 let _grassSharedBase = null;
 
-function normalizePbrPrefix(prefix) {
-  let clean = String(prefix || '').trim();
-  clean = clean.replace(/^\/?textures\//i, '').replace(/^\/+/, '');
-  return clean;
+export function resolvePbrPrefix(prefix) {
+  let clean = String(prefix || '')
+    .trim()
+    .replace(/^\/?textures\//i, '')
+    .replace(/^\/+/, '')
+    .replace(/_(?:albedo|nor_gl|roughness)_2k\.(?:jpg|jpeg|png)$/i, '');
+
+  if (VERIFIED_2K_PREFIX_SET.has(clean)) {
+    return clean;
+  }
+
+  const lower = clean.toLowerCase();
+  if (PBR_PREFIX_ALIASES[lower]) {
+    return PBR_PREFIX_ALIASES[lower];
+  }
+
+  const bare = lower.replace(/^(?:stage11|ultra)\//, '');
+  if (PBR_PREFIX_ALIASES[bare]) {
+    return PBR_PREFIX_ALIASES[bare];
+  }
+
+  // Heuristic keyword match before defaulting to concrete_wall so zero 404s occur
+  if (lower.includes('grass') || lower.includes('meadow') || lower.includes('lawn')) {
+    return 'stage11/lush_meadow_grass';
+  }
+  if (lower.includes('sand') || lower.includes('beach')) {
+    return 'ultra/tropical_seabed_sand';
+  }
+  if (lower.includes('brick')) {
+    return 'ultra/brick_wall';
+  }
+  if (lower.includes('rock') || lower.includes('cliff') || lower.includes('canyon')) {
+    return 'ultra/mountain_cliff_rock';
+  }
+  if (lower.includes('glass') || lower.includes('facade')) {
+    return 'stage11/glass_steel_facade';
+  }
+  if (lower.includes('tire') || lower.includes('asphalt_02')) {
+    return 'stage11/tire_worn_asphalt';
+  }
+  if (lower.includes('asphalt')) {
+    return 'ultra/weathered_asphalt';
+  }
+  if (lower.includes('paving') || lower.includes('sidewalk') || lower.includes('plaza')) {
+    return 'ultra/sidewalk_paving';
+  }
+  if (lower.includes('seawall') || lower.includes('limestone')) {
+    return 'stage11/coastal_seawall_concrete';
+  }
+
+  return 'ultra/concrete_wall';
 }
 
 function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
@@ -68,17 +172,7 @@ function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
       },
       undefined,
       () => {
-        // Fallback: check flat /textures/<name>_<suffix> if subfolder lookup fails
-        const flatUrl = url.replace(/\/textures\/(?:stage11|ultra)\//i, '/textures/');
-        if (flatUrl !== url && typeof Image !== 'undefined') {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            base.image = img;
-            base.needsUpdate = true;
-          };
-          img.src = flatUrl;
-        }
+        // Verified prefix table guarantees valid paths; avoid secondary 404 SPA fallback requests.
       }
     );
     base.wrapS = THREE.RepeatWrapping;
@@ -97,7 +191,7 @@ function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
 
 /**
  * Generates dedicated lush tropical coastal lawn / park grass PBR textures
- * (albedo + normal + roughness) so grass never falls back to concrete_floor_02.
+ * (albedo + normal + roughness) for procedural fallback contexts.
  */
 export function createGrassTextures(maxAnisotropy = 8, repeatX = 12, repeatY = 12) {
   const aniso = capAnisotropy(maxAnisotropy);
@@ -154,7 +248,6 @@ export function createGrassTextures(maxAnisotropy = 8, repeatX = 12, repeatY = 1
     aCtx.putImageData(aImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
 
-    // Crisp overlaid organic grass-blade strokes for close-range directional catchlight
     for (let i = 0; i < 2400; i++) {
       const bx = rand() * size;
       const by = rand() * size;
@@ -214,30 +307,27 @@ export function createGrassTextures(maxAnisotropy = 8, repeatX = 12, repeatY = 1
 }
 
 /**
- * Alias helper ensuring any caller requesting `grassTex` receives real lush grass PBR maps
- * (never `stage11/concrete_floor_02`).
+ * Loads the real 2K `stage11/lush_meadow_grass` PBR maps on disk (or procedural fallback in headless tests).
  */
 export function grassTex(maxAnisotropy = 8, repeatX = 12, repeatY = 12) {
-  return createGrassTextures(maxAnisotropy, repeatX, repeatY);
+  if (typeof Image === 'undefined') {
+    return createGrassTextures(maxAnisotropy, repeatX, repeatY);
+  }
+  return loadPbrTextureSet('stage11/lush_meadow_grass', maxAnisotropy, repeatX, repeatY);
 }
 
 /**
  * Loads a verified local 2K Poly Haven PBR image triplet (albedo, normal, roughness)
  * from /textures/stage11/ or /textures/ultra/ using exact *_albedo_2k.jpg, *_nor_gl_2k.jpg,
- * and *_roughness_2k.jpg filenames, with shared base image caching and capped anisotropy <= 8.
+ * and *_roughness_2k.jpg filenames, resolving legacy aliases automatically.
  */
 export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeatY = 1) {
   const aniso = capAnisotropy(maxAnisotropy);
-  const cleanPrefix = normalizePbrPrefix(prefix);
-
-  // Never route grass requests to concrete_floor_02
-  if (cleanPrefix === 'grass' || cleanPrefix === 'stage11/grass' || cleanPrefix === 'ultra/grass') {
-    return createGrassTextures(aniso, repeatX, repeatY);
-  }
+  const resolvedPrefix = resolvePbrPrefix(prefix);
 
   const load = (kind, isColor = false) => {
     const fileSuffix = PBR_MAP_SUFFIXES[kind] || `${kind}_2k.jpg`;
-    const url = `/textures/${cleanPrefix}_${fileSuffix}`;
+    const url = `/textures/${resolvedPrefix}_${fileSuffix}`;
     const base = getOrLoadBasePbrTexture(url, isColor, aniso);
     const tex = base.clone();
     tex.image = base.image;
@@ -261,7 +351,7 @@ export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeat
 }
 
 /**
- * Preloads and hydrates all 30 2K Poly Haven PBR maps (stage11 + ultra) plus procedural grass
+ * Preloads and hydrates all 30 2K Poly Haven PBR maps (10 verified sets across stage11 + ultra)
  * into the shared GPU texture cache. Safe and idempotent across repeated calls.
  */
 export function preload2KPbrTextureSets(maxAnisotropy = 8) {
@@ -275,12 +365,7 @@ export function preload2KPbrTextureSets(maxAnisotropy = 8) {
     }
     sets[prefix] = cached;
   }
-  if (typeof document !== 'undefined') {
-    if (!_preloadedSetsCache.has('grass')) {
-      _preloadedSetsCache.set('grass', createGrassTextures(aniso, 12, 12));
-    }
-    sets.grass = _preloadedSetsCache.get('grass');
-  }
+  sets.grass = sets['stage11/lush_meadow_grass'];
   return sets;
 }
 
@@ -609,7 +694,6 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       const puddle = smoothstep(-0.014, 0.022, depth);
       const dampHalo = smoothstep(-0.065, 0.008, depth);
 
-      // R: normalized road elevation (0 = deepest rut/puddle, 1 = dry crown)
       const depressionMask = clamp01((macroElevation - 0.24) / 0.44);
 
       const painted = isPainted(x, y);
@@ -638,7 +722,10 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
       const dryRough = painted
         ? PAINT_ROUGH + (1 - paintWear) * 0.2
         : DRY_ROUGH - rut * 0.09 + stone * 0.06;
-      const rough = Math.max(0.035, Math.min(0.96, dryRough * (1 - puddle * 0.85) + PUDDLE_ROUGH * puddle * 0.85));
+      const rough = Math.max(
+        0.035,
+        Math.min(0.96, dryRough * (1 - puddle * 0.85) + PUDDLE_ROUGH * puddle * 0.85)
+      );
       const rByte = Math.round(rough * 255);
       const dByte = Math.round(depressionMask * 255);
       const tireByte = Math.round(clamp01(rut * 0.72 + puddle * 0.28) * 255);
@@ -674,7 +761,6 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   rCtx.putImageData(rImg, 0, 0);
   pCtx.putImageData(pImg, 0, 0);
 
-  // Subtle hairline asphalt expansion seams (soft opacity so no ink blotches appear)
   aCtx.strokeStyle = 'rgba(26, 28, 34, 0.24)';
   aCtx.lineWidth = 1.6;
   for (let i = 0; i < 8; i++) {
@@ -691,8 +777,18 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
   }
 
   const map = setupTexture(albedoC, { isColor: true, repeatX: 1, repeatY: 14, anisotropy: aniso });
-  const roughnessMap = setupTexture(roughC, { isColor: false, repeatX: 1, repeatY: 14, anisotropy: aniso });
-  const puddleMaskMap = setupTexture(puddleC, { isColor: false, repeatX: 1, repeatY: 14, anisotropy: aniso });
+  const roughnessMap = setupTexture(roughC, {
+    isColor: false,
+    repeatX: 1,
+    repeatY: 14,
+    anisotropy: aniso,
+  });
+  const puddleMaskMap = setupTexture(puddleC, {
+    isColor: false,
+    repeatX: 1,
+    repeatY: 14,
+    anisotropy: aniso,
+  });
   const normalMap = heightToNormalTexture(heights, size, 4.2, 1, 14, aniso);
 
   _activeProceduralCanvases.add(puddleC);
@@ -712,10 +808,6 @@ export function createWetAsphaltTextures(maxAnisotropy = 8) {
  * - Crisp micro-aggregate normal relief on dry/damp crowns with smooth puddle leveling & rain ripples
  * - Natural tire-track roughness variation along wheel lanes
  * - Smooth porous darkening without black ink blotches
- *
- * @param {THREE.MeshStandardMaterial} material
- * @param {{ uWetness: { value: number }, uRainIntensity: { value: number }, uTime: { value: number } }} sharedUniforms
- * @param {THREE.Texture | null} puddleMaskMap Optional RGB mask from createWetAsphaltTextures()
  */
 export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMap = null) {
   if (!material || !sharedUniforms) return material;
@@ -832,13 +924,11 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         float vcTireTrack = vcMaskSample.g;
         float vcAggregate = vcMaskSample.b;
 
-        // Smooth drainage curve: tire tracks & ruts pool slightly earlier than high road crown
         float vcWaterLevel = mix(-0.04, 0.92, vcWet);
         float vcEffectiveElev = clamp(vcElev - vcTireTrack * 0.09, 0.0, 1.0);
         float vcPuddleMask = smoothstep(vcWaterLevel - 0.22, vcWaterLevel + 0.08, 1.0 - vcEffectiveElev) * smoothstep(0.06, 0.38, vcWet);
         float vcDampMask = clamp(vcWet * 1.15, 0.0, 1.0);
 
-        // Gentle porous asphalt darkening (preserves micro-stone contrast & prevents ink blotches)
         float vcAlbedoDarken = mix(1.0, 0.72, vcDampMask * 0.75 + vcPuddleMask * 0.18);
         diffuseColor.rgb = max(diffuseColor.rgb * vcAlbedoDarken, vec3(0.025));
         `
@@ -847,7 +937,6 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         '#include <roughnessmap_fragment>',
         /* glsl */ `
         #include <roughnessmap_fragment>
-        // Tire-track roughness variation + damp satin film + smooth puddle sheen
         float vcBaseDryRough = clamp(roughnessFactor - vcTireTrack * 0.11 + (vcAggregate - 0.5) * 0.08, 0.52, 0.96);
         float vcDampRough = mix(vcBaseDryRough, clamp(0.28 - vcTireTrack * 0.09, 0.14, 0.42), vcDampMask * 0.86);
         roughnessFactor = mix(vcDampRough, 0.045, vcPuddleMask);
@@ -857,7 +946,6 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
         '#include <normal_fragment_maps>',
         /* glsl */ `
         #include <normal_fragment_maps>
-        // Retain crisp micro-aggregate relief on dry/damp asphalt, smooth inside deeper puddles + rain ripples
         vec3 vcMicroRelief = normalize(mix(normal, normalize(geometryNormal), vcPuddleMask * 0.76));
         normal = vcMicroRelief;
         if (uRainIntensity > 0.04 && vcPuddleMask > 0.08) {
@@ -869,7 +957,6 @@ export function applyDynamicWetnessShader(material, sharedUniforms, puddleMaskMa
       .replace(
         '#include <opaque_fragment>',
         /* glsl */ `
-        // Physically grounded Schlick Fresnel sky reflection on wet stone & puddles
         vec3 vcViewDir = normalize(vViewPosition);
         float vcNdotV = clamp(dot(normalize(normal), vcViewDir), 0.0, 1.0);
         float vcF0 = mix(0.02, 0.048, max(vcDampMask * 0.65, vcPuddleMask));
@@ -1055,7 +1142,12 @@ export function createPlazaTileTextures(maxAnisotropy = 8) {
 
   return {
     map: setupTexture(albedoC, { isColor: true, repeatX: 10, repeatY: 10, anisotropy: aniso }),
-    roughnessMap: setupTexture(roughC, { isColor: false, repeatX: 10, repeatY: 10, anisotropy: aniso }),
+    roughnessMap: setupTexture(roughC, {
+      isColor: false,
+      repeatX: 10,
+      repeatY: 10,
+      anisotropy: aniso,
+    }),
     normalMap: heightToNormalTexture(heights, size, 2.2, 10, 10, aniso),
   };
 }
@@ -1142,7 +1234,12 @@ export function createSidewalkTextures(maxAnisotropy = 8) {
 
   return {
     map: setupTexture(albedoC, { isColor: true, repeatX: 2, repeatY: 36, anisotropy: aniso }),
-    roughnessMap: setupTexture(roughC, { isColor: false, repeatX: 2, repeatY: 36, anisotropy: aniso }),
+    roughnessMap: setupTexture(roughC, {
+      isColor: false,
+      repeatX: 2,
+      repeatY: 36,
+      anisotropy: aniso,
+    }),
     normalMap: heightToNormalTexture(heights, size, 2.2, 2, 36, aniso),
   };
 }
@@ -1192,7 +1289,12 @@ export function createBoardwalkTextures(maxAnisotropy = 8) {
 
   return {
     map: setupTexture(albedoC, { isColor: true, repeatX: 2, repeatY: 28, anisotropy: aniso }),
-    roughnessMap: setupTexture(roughC, { isColor: false, repeatX: 2, repeatY: 28, anisotropy: aniso }),
+    roughnessMap: setupTexture(roughC, {
+      isColor: false,
+      repeatX: 2,
+      repeatY: 28,
+      anisotropy: aniso,
+    }),
     normalMap: heightToNormalTexture(heights, size, 2.8, 2, 28, aniso),
   };
 }

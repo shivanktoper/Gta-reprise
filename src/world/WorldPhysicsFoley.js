@@ -29,7 +29,8 @@ function mergePartGeometries(geometries) {
   const uvs = new Float32Array(totalVerts * 2);
 
   let vOffset = 0;
-  for (const g of nonIndexed) {
+  for (let i = 0; i < nonIndexed.length; i++) {
+    const g = nonIndexed[i];
     if (!g.attributes.normal) g.computeVertexNormals();
     const pos = g.attributes.position;
     const norm = g.attributes.normal;
@@ -41,7 +42,7 @@ function mergePartGeometries(geometries) {
     if (uv) uvs.set(uv.array, vOffset * 2);
 
     vOffset += count;
-    if (g !== geometries[nonIndexed.indexOf(g)]) {
+    if (g !== geometries[i]) {
       g.dispose();
     }
   }
@@ -61,19 +62,16 @@ function createSunbrellaStripeTexture() {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
 
-  // 8 alternating crisp cream & tinted stripe panels matching 8 radial ribs
   const panels = 8;
   const pw = w / panels;
   for (let i = 0; i < panels; i++) {
     ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#dfd6ca';
     ctx.fillRect(i * pw, 0, pw + 1, h);
 
-    // Subtle stitched panel seam line
     ctx.fillStyle = 'rgba(40, 36, 34, 0.25)';
     ctx.fillRect(i * pw, 0, 2, h);
   }
 
-  // Woven sunbrella fabric cross-thread texture
   ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
   for (let y = 0; y < h; y += 3) {
     ctx.fillRect(0, y, w, 1);
@@ -91,18 +89,15 @@ function createSunbrellaStripeTexture() {
 function buildUmbrellaHardwareGeometry() {
   const parts = [];
 
-  // 1. Sliding runner collar sleeve around pole
   const runner = new THREE.CylinderGeometry(0.056, 0.056, 0.14, 10);
   runner.translate(0, 1.56, 0);
   parts.push(runner);
 
-  // 2. Locking pin protruding from runner collar
   const pin = new THREE.CylinderGeometry(0.011, 0.011, 0.11, 6);
   pin.rotateZ(Math.PI * 0.5);
   pin.translate(0.058, 1.56, 0);
   parts.push(pin);
 
-  // 3. Top hub collar & turned finial cap at peak
   const peakHub = new THREE.CylinderGeometry(0.068, 0.052, 0.06, 10);
   peakHub.translate(0, 2.24, 0);
   parts.push(peakHub);
@@ -115,7 +110,6 @@ function buildUmbrellaHardwareGeometry() {
   finialBall.translate(0, 2.37, 0);
   parts.push(finialBall);
 
-  // 4. 8 radial under-canopy support ribs/spokes + diagonal stretcher struts
   const ribCount = 8;
   const hubY = 2.21;
   const rimR = 0.98;
@@ -178,7 +172,6 @@ function buildUmbrellaBaseGeometry() {
 }
 
 function buildScallopedValanceGeometry() {
-  // 8-panel scalloped fabric skirt hanging cleanly beneath the canopy outer rim
   const segs = 48;
   const geo = new THREE.CylinderGeometry(1.0, 1.015, 0.22, segs, 3, true);
   const pos = geo.attributes.position;
@@ -187,7 +180,6 @@ function buildScallopedValanceGeometry() {
     const y = pos.getY(i);
     const z = pos.getZ(i);
     const ang = Math.atan2(z, x);
-    // Scalloped lower hem wave aligned with the 8 panels
     const tDown = THREE.MathUtils.clamp((0.11 - y) / 0.22, 0, 1);
     const scallop = Math.abs(Math.sin(ang * 4.0)) * 0.065 * tDown;
     pos.setY(i, y + 1.75 + scallop);
@@ -206,12 +198,15 @@ const STATIC_WIND_CACHE_KEYS = {
 };
 
 /**
- * Unified World Wind, Foliage/Cloth Shaders, Micro-Detailed Props & Surface Foley:
+ * Unified World Wind, Foliage/Cloth Shaders, Micro-Detailed Props & Walk/Sprint Surface Foley:
  * - Static global shader cache keys (`wind_foliage_v1`, `wind_cloth_v1`, etc.) with zero per-frame recompilation
  * - Properly scaled 0.06m-0.09m falling leaves & dust matrices initialized cleanly on creation
  * - Instanced multi-part Café & Beach Umbrellas (weighted cast-iron base, center rod, runner collar & pin,
  *   8 radial ribs, top finial cap, striped scalloped canopy + billowing cloth valance)
- * - Mass-scaled dynamic prop knockback, surface-aware footsteps & 3D water splash foley
+ * - Distinct Walk vs. Sprint ground & water foley signatures:
+ *   - WALK (1.0 < speed <= 4.2 m/s): 0.52s heel-to-toe ticks, faint beach/puddle micro-sheen, gentle water rings
+ *   - SPRINT (speed > 4.2 m/s + Shift): 0.29s aggressive strike cadence, backward-flung gravel chips,
+ *     golden sand spray plumes, grass/mud flecks, and explosive surf/puddle rooster-tails
  */
 export class WorldPhysicsFoley {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, audioManager = null } = {}) {
@@ -238,6 +233,7 @@ export class WorldPhysicsFoley {
     this._interiorZones = [];
     this._sharedPropGeos = [];
     this._sharedPropMats = [];
+    this._instancedMeshes = [];
     this._disposables = [];
 
     this._umbrellaEntries = [];
@@ -256,7 +252,14 @@ export class WorldPhysicsFoley {
     this._dustMesh = null;
     this._dustCursor = 0;
     this._dustCooldown = 0;
+
+    this._sprintChipPool = [];
+    this._sprintChipMesh = null;
+    this._sprintChipCursor = 0;
+
     this._stepAudioCooldown = 0;
+    this._walkWetCooldown = 0;
+    this._waterSplashDebounce = 0;
 
     this._ripplePool = [];
     this._rippleMesh = null;
@@ -273,6 +276,20 @@ export class WorldPhysicsFoley {
     this._tmpCarVel = new THREE.Vector3();
     this._tmpColor = new THREE.Color('#c6c9d2');
 
+    this._shiftPressed = false;
+    this._onKeyDown = null;
+    this._onKeyUp = null;
+    if (typeof window !== 'undefined') {
+      this._onKeyDown = (e) => {
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this._shiftPressed = true;
+      };
+      this._onKeyUp = (e) => {
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this._shiftPressed = false;
+      };
+      window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
+    }
+
     this._wasInWater = false;
     this._wasGrounded = true;
     this._prevPlayerPos = new THREE.Vector3();
@@ -283,8 +300,9 @@ export class WorldPhysicsFoley {
     this._leafTextures = this.createLeafTextures();
     this._initDriftingLeaves(160);
     this._initDustBurstPool(112);
-    this._initWaterRipplePool(32);
-    this._initDropletSplashPool(80);
+    this._initSprintChipPool(120);
+    this._initWaterRipplePool(36);
+    this._initDropletSplashPool(96);
     this._spawnOuterRegionGroundFoley();
     this._spawnCoastalClothBanners();
 
@@ -293,12 +311,28 @@ export class WorldPhysicsFoley {
     }
   }
 
+  _trackInstancedMesh(mesh) {
+    if (mesh) {
+      this._instancedMeshes.push(mesh);
+      this.group.add(mesh);
+    }
+    return mesh;
+  }
+
   setAudioManager(am) {
     this.audioManager = am;
   }
 
   setInteriorZones(zones = []) {
     this._interiorZones = Array.isArray(zones) ? zones : [];
+  }
+
+  getUmbrellaColliders() {
+    return this.umbrellaSpots;
+  }
+
+  getAwningBoxes() {
+    return this.awningBoxes;
   }
 
   _getAudio() {
@@ -325,9 +359,23 @@ export class WorldPhysicsFoley {
   }
 
   /**
+   * Triggers a debounced (0.35s shoreline oscillation guard) water splash at `pos`.
+   */
+  triggerWaterSplash(pos, power = 1.0) {
+    if (!pos || this._waterSplashDebounce > 0) return false;
+    this._waterSplashDebounce = 0.35;
+
+    const y = Number.isFinite(pos.y) ? pos.y : -0.17;
+    const count = Math.round(14 + THREE.MathUtils.clamp(power, 0.4, 1.8) * 12);
+    this.spawnSplashDroplets(pos.x, y, pos.z, count, power);
+    this.spawnWaterRipple(pos.x, pos.z, 3.8 + power * 1.8, y);
+    this.playWaterSplashSound(power, pos);
+    return true;
+  }
+
+  /**
    * Attaches GPU wind animation using deterministic static program cache keys
-   * (`wind_foliage_v1`, `wind_cloth_v1`, etc.) and uniform-driven per-material parameters
-   * so Three.js compiles each shader once globally (50-60 FPS, zero shader stutter).
+   * (`wind_foliage_v1`, `wind_cloth_v1`, etc.) and uniform-driven per-material parameters.
    */
   attachWindShader(
     material,
@@ -707,7 +755,6 @@ export class WorldPhysicsFoley {
 
   _initDriftingLeaves(count) {
     const rand = mulberry32(9001);
-    // Realistic 0.06m - 0.09m leaf geometry (fixes giant floating green leaf polygon)
     const leafGeo = new THREE.PlaneGeometry(0.085, 0.045, 3, 2);
     const pos = leafGeo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
@@ -728,12 +775,10 @@ export class WorldPhysicsFoley {
       side: THREE.DoubleSide,
     });
 
-    this._leafMesh = new THREE.InstancedMesh(leafGeo, leafMat, count);
+    this._leafMesh = this._trackInstancedMesh(new THREE.InstancedMesh(leafGeo, leafMat, count));
     this._leafMesh.frustumCulled = false;
-    this.group.add(this._leafMesh);
     this._disposables.push(leafGeo, leafMat);
 
-    // Immediately initialize every single matrix at 0.06m - 0.09m scale so zero uninitialized origin leaves appear
     for (let i = 0; i < count; i++) {
       const leaf = {
         x: -28 + rand() * 76,
@@ -802,18 +847,18 @@ export class WorldPhysicsFoley {
     }
 
     if (sageMats.length) {
-      const sm = new THREE.InstancedMesh(sageGeo, sageMat, sageMats.length);
+      const sm = this._trackInstancedMesh(new THREE.InstancedMesh(sageGeo, sageMat, sageMats.length));
       for (let i = 0; i < sageMats.length; i++) sm.setMatrixAt(i, sageMats[i]);
       sm.instanceMatrix.needsUpdate = true;
-      this.group.add(sm);
     }
     if (rockMats.length) {
-      const rm = new THREE.InstancedMesh(desertRockGeo, desertRockMat, rockMats.length);
+      const rm = this._trackInstancedMesh(
+        new THREE.InstancedMesh(desertRockGeo, desertRockMat, rockMats.length)
+      );
       rm.castShadow = true;
       rm.receiveShadow = true;
       for (let i = 0; i < rockMats.length; i++) rm.setMatrixAt(i, rockMats[i]);
       rm.instanceMatrix.needsUpdate = true;
-      this.group.add(rm);
     }
     this._disposables.push(sageGeo, sageMat, desertRockGeo, desertRockMat);
   }
@@ -983,33 +1028,37 @@ export class WorldPhysicsFoley {
     }
 
     if (fernMatrices.length) {
-      this._fernMesh = new THREE.InstancedMesh(fernGeo, fernMat, fernMatrices.length);
+      this._fernMesh = this._trackInstancedMesh(
+        new THREE.InstancedMesh(fernGeo, fernMat, fernMatrices.length)
+      );
       this._fernMesh.receiveShadow = true;
       for (let i = 0; i < fernMatrices.length; i++) this._fernMesh.setMatrixAt(i, fernMatrices[i]);
       this._fernMesh.instanceMatrix.needsUpdate = true;
-      this.group.add(this._fernMesh);
     }
     if (rockMatrices.length) {
-      this._rockMesh = new THREE.InstancedMesh(rockGeo, rockMat, rockMatrices.length);
+      this._rockMesh = this._trackInstancedMesh(
+        new THREE.InstancedMesh(rockGeo, rockMat, rockMatrices.length)
+      );
       this._rockMesh.castShadow = true;
       this._rockMesh.receiveShadow = true;
       for (let i = 0; i < rockMatrices.length; i++) this._rockMesh.setMatrixAt(i, rockMatrices[i]);
       this._rockMesh.instanceMatrix.needsUpdate = true;
-      this.group.add(this._rockMesh);
     }
     if (twigMatrices.length) {
-      this._twigMesh = new THREE.InstancedMesh(twigGeo, twigMat, twigMatrices.length);
+      this._twigMesh = this._trackInstancedMesh(
+        new THREE.InstancedMesh(twigGeo, twigMat, twigMatrices.length)
+      );
       this._twigMesh.receiveShadow = true;
       for (let i = 0; i < twigMatrices.length; i++) this._twigMesh.setMatrixAt(i, twigMatrices[i]);
       this._twigMesh.instanceMatrix.needsUpdate = true;
-      this.group.add(this._twigMesh);
     }
     if (tuftMatrices.length) {
-      const parkGrass = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftMatrices.length);
+      const parkGrass = this._trackInstancedMesh(
+        new THREE.InstancedMesh(tuftGeo, tuftMat, tuftMatrices.length)
+      );
       parkGrass.receiveShadow = true;
       for (let i = 0; i < tuftMatrices.length; i++) parkGrass.setMatrixAt(i, tuftMatrices[i]);
       parkGrass.instanceMatrix.needsUpdate = true;
-      this.group.add(parkGrass);
     }
 
     this._disposables.push(fernGeo, fernMat, rockGeo, rockMat, twigGeo, twigMat, tuftGeo, tuftMat);
@@ -1063,13 +1112,14 @@ export class WorldPhysicsFoley {
     }
 
     if (matrices.length) {
-      this._grassMesh = new THREE.InstancedMesh(bladeGeo, grassMat, matrices.length);
+      this._grassMesh = this._trackInstancedMesh(
+        new THREE.InstancedMesh(bladeGeo, grassMat, matrices.length)
+      );
       this._grassMesh.receiveShadow = true;
       for (let i = 0; i < matrices.length; i++) {
         this._grassMesh.setMatrixAt(i, matrices[i]);
       }
       this._grassMesh.instanceMatrix.needsUpdate = true;
-      this.group.add(this._grassMesh);
     }
     this._disposables.push(bladeGeo, grassMat);
   }
@@ -1106,11 +1156,7 @@ export class WorldPhysicsFoley {
   }
 
   /**
-   * Builds all Café & Beach Umbrellas using Instanced Multi-Part Geometry:
-   * - Weighted cast-iron base stand
-   * - Brushed-steel / weathered wood center pole rod
-   * - Runner collar + locking pin + 8 radial under-canopy support ribs/spokes + top finial cap
-   * - Multi-panel striped octagonal Sunbrella canopy + billowing scalloped cloth valance
+   * Builds all Café & Beach Umbrellas using Instanced Multi-Part Geometry.
    */
   _buildInstancedUmbrellas(umbrellaConfigs = []) {
     const count = umbrellaConfigs.length;
@@ -1173,21 +1219,25 @@ export class WorldPhysicsFoley {
       heightEnd: 0.95,
     });
 
-    const baseMesh = new THREE.InstancedMesh(baseGeo, castIronMat, count);
+    const baseMesh = this._trackInstancedMesh(new THREE.InstancedMesh(baseGeo, castIronMat, count));
     baseMesh.castShadow = true;
     baseMesh.receiveShadow = true;
 
-    const poleMesh = new THREE.InstancedMesh(poleGeo, poleMat, count);
+    const poleMesh = this._trackInstancedMesh(new THREE.InstancedMesh(poleGeo, poleMat, count));
     poleMesh.castShadow = true;
 
-    const hardwareMesh = new THREE.InstancedMesh(hardwareGeo, hardwareMat, count);
+    const hardwareMesh = this._trackInstancedMesh(
+      new THREE.InstancedMesh(hardwareGeo, hardwareMat, count)
+    );
     hardwareMesh.castShadow = true;
 
-    const canopyMesh = new THREE.InstancedMesh(canopyGeo, canopyMat, count);
+    const canopyMesh = this._trackInstancedMesh(new THREE.InstancedMesh(canopyGeo, canopyMat, count));
     canopyMesh.castShadow = true;
     canopyMesh.receiveShadow = true;
 
-    const valanceMesh = new THREE.InstancedMesh(valanceGeo, valanceMat, count);
+    const valanceMesh = this._trackInstancedMesh(
+      new THREE.InstancedMesh(valanceGeo, valanceMat, count)
+    );
     valanceMesh.castShadow = true;
 
     const col = new THREE.Color();
@@ -1235,7 +1285,6 @@ export class WorldPhysicsFoley {
     for (const m of [baseMesh, poleMesh, hardwareMesh, canopyMesh, valanceMesh]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      this.group.add(m);
     }
 
     this._umbrellaInstanced = {
@@ -1411,7 +1460,6 @@ export class WorldPhysicsFoley {
         tBody.sleep();
         this._registerDynamicProp(tGroup, tBody, { radius: 0.82, materialType: 'metal' });
 
-        // Instanced hyper-detailed café umbrella linked to table body
         umbrellaConfigs.push({
           x: tx,
           y: sidewalkY,
@@ -1569,7 +1617,6 @@ export class WorldPhysicsFoley {
       this.group.add(towel);
     });
 
-    // Build all café & beach umbrellas in 5 instanced draw calls total
     this._buildInstancedUmbrellas(umbrellaConfigs);
 
     const beachBalls = [
@@ -1608,17 +1655,15 @@ export class WorldPhysicsFoley {
   }
 
   _initDustBurstPool(count) {
-    // Micro-scale 0.06m - 0.09m dust puffs with cleanly initialized instance matrices
     const geo = new THREE.DodecahedronGeometry(0.075, 0);
     const mat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.52,
       depthWrite: false,
     });
-    this._dustMesh = new THREE.InstancedMesh(geo, mat, count);
+    this._dustMesh = this._trackInstancedMesh(new THREE.InstancedMesh(geo, mat, count));
     this._dustMesh.frustumCulled = false;
-    this.group.add(this._dustMesh);
     this._disposables.push(geo, mat);
 
     const initCol = new THREE.Color('#c6c9d2');
@@ -1642,30 +1687,102 @@ export class WorldPhysicsFoley {
     if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
   }
 
+  _initSprintChipPool(count) {
+    // Ballistic gravel chips, golden sand grains & mud/grass flecks flung backward during sprints
+    const geo = new THREE.TetrahedronGeometry(0.038, 0);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    this._sprintChipMesh = this._trackInstancedMesh(new THREE.InstancedMesh(geo, mat, count));
+    this._sprintChipMesh.frustumCulled = false;
+    this._disposables.push(geo, mat);
+
+    const initCol = new THREE.Color('#80848e');
+    for (let i = 0; i < count; i++) {
+      this._sprintChipPool.push({
+        active: false,
+        life: 0,
+        maxLife: 0.45,
+        pos: new THREE.Vector3(0, -100, 0),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Vector3(),
+        spin: new THREE.Vector3(),
+        scale: 1,
+      });
+      this._tmpDummy.position.set(0, -100, 0);
+      this._tmpDummy.rotation.set(0, 0, 0);
+      this._tmpDummy.scale.setScalar(0.001);
+      this._tmpDummy.updateMatrix();
+      this._sprintChipMesh.setMatrixAt(i, this._tmpDummy.matrix);
+      this._sprintChipMesh.setColorAt(i, initCol);
+    }
+    this._sprintChipMesh.instanceMatrix.needsUpdate = true;
+    if (this._sprintChipMesh.instanceColor) this._sprintChipMesh.instanceColor.needsUpdate = true;
+  }
+
+  _spawnSprintChip(x, y, z, moveDirX, moveDirZ, surface = 'asphalt', speedMult = 1.0) {
+    if (!this._sprintChipMesh) return;
+    const idx = this._sprintChipCursor;
+    this._sprintChipCursor = (this._sprintChipCursor + 1) % this._sprintChipPool.length;
+    const c = this._sprintChipPool[idx];
+
+    const spread = (Math.random() - 0.5) * 1.45;
+    const perpX = -moveDirZ;
+    const perpZ = moveDirX;
+    const backSpeed = (2.8 + Math.random() * 2.6) * speedMult;
+
+    c.active = true;
+    c.life = 0;
+    c.maxLife = 0.34 + Math.random() * 0.24;
+    c.pos.set(x + (Math.random() - 0.5) * 0.24, y + 0.06, z + (Math.random() - 0.5) * 0.24);
+    c.vel.set(
+      -moveDirX * backSpeed + perpX * spread,
+      1.9 + Math.random() * 2.1,
+      -moveDirZ * backSpeed + perpZ * spread
+    );
+    c.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+    c.spin.set((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16);
+    c.scale = 0.72 + Math.random() * 0.7;
+
+    if (surface === 'sand') {
+      this._tmpColor.set(Math.random() > 0.35 ? '#e4c79a' : '#d2b282');
+    } else if (surface === 'grass') {
+      this._tmpColor.set(Math.random() > 0.45 ? '#4c7534' : '#5f4732');
+    } else if (surface === 'gravel') {
+      this._tmpColor.set(Math.random() > 0.4 ? '#b86842' : '#85533e');
+    } else {
+      this._tmpColor.set(Math.random() > 0.4 ? '#6e727c' : '#4a4e57');
+    }
+    this._sprintChipMesh.setColorAt(idx, this._tmpColor);
+    if (this._sprintChipMesh.instanceColor) this._sprintChipMesh.instanceColor.needsUpdate = true;
+  }
+
   _spawnDustPuff(x, y, z, moveDirX, moveDirZ, surface = 'asphalt', scaleMult = 1.0) {
     const idx = this._dustCursor;
     this._dustCursor = (this._dustCursor + 1) % this._dustPool.length;
     const p = this._dustPool[idx];
     p.active = true;
     p.life = 0;
-    p.maxLife = surface === 'gravel' || surface === 'sand' ? 0.58 : 0.44;
-    p.pos.set(x + (Math.random() - 0.5) * 0.3, y + 0.08, z + (Math.random() - 0.5) * 0.3);
+    p.maxLife = surface === 'gravel' || surface === 'sand' ? 0.54 : 0.42;
+    p.pos.set(x + (Math.random() - 0.5) * 0.28, y + 0.08, z + (Math.random() - 0.5) * 0.28);
     p.vel.set(
-      -moveDirX * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8,
-      0.85 + Math.random() * 0.95,
-      -moveDirZ * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8
+      -moveDirX * (1.25 + Math.random() * 1.45) + (Math.random() - 0.5) * 0.75,
+      0.8 + Math.random() * 0.9,
+      -moveDirZ * (1.25 + Math.random() * 1.45) + (Math.random() - 0.5) * 0.75
     );
     p.scale =
-      (surface === 'gravel' ? 1.15 : surface === 'sand' ? 1.1 : surface === 'grass' ? 0.88 : 0.82) *
+      (surface === 'gravel' ? 1.15 : surface === 'sand' ? 1.12 : surface === 'grass' ? 0.86 : 0.8) *
       scaleMult;
 
     if (this._dustMesh) {
       if (surface === 'gravel') this._tmpColor.set('#d97848');
-      else if (surface === 'sand') this._tmpColor.set('#ead4b4');
+      else if (surface === 'sand') this._tmpColor.set('#ead0a4');
       else if (surface === 'wood') this._tmpColor.set('#b89a72');
-      else if (surface === 'grass') this._tmpColor.set('#8f9c6d');
+      else if (surface === 'grass') this._tmpColor.set('#849464');
       else if (surface === 'marble') this._tmpColor.set('#dde2eb');
-      else this._tmpColor.set('#c6c9d2');
+      else this._tmpColor.set('#b4b8c2');
       this._dustMesh.setColorAt(idx, this._tmpColor);
       if (this._dustMesh.instanceColor) this._dustMesh.instanceColor.needsUpdate = true;
     }
@@ -1681,9 +1798,8 @@ export class WorldPhysicsFoley {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this._rippleMesh = new THREE.InstancedMesh(geo, mat, count);
+    this._rippleMesh = this._trackInstancedMesh(new THREE.InstancedMesh(geo, mat, count));
     this._rippleMesh.frustumCulled = false;
-    this.group.add(this._rippleMesh);
     this._disposables.push(geo, mat);
 
     for (let i = 0; i < count; i++) {
@@ -1709,7 +1825,7 @@ export class WorldPhysicsFoley {
     this._rippleCursor = (this._rippleCursor + 1) % this._ripplePool.length;
     r.active = true;
     r.life = 0;
-    r.maxLife = 1.15;
+    r.maxLife = 1.1;
     r.x = x;
     r.y = waterY;
     r.z = z;
@@ -1719,13 +1835,12 @@ export class WorldPhysicsFoley {
   _initDropletSplashPool(count) {
     const geo = new THREE.IcosahedronGeometry(0.068, 0);
     const mat = new THREE.MeshBasicMaterial({
-      color: '#ddf6ff',
+      color: '#e8faff',
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
     });
-    this._dropletMesh = new THREE.InstancedMesh(geo, mat, count);
+    this._dropletMesh = this._trackInstancedMesh(new THREE.InstancedMesh(geo, mat, count));
     this._dropletMesh.frustumCulled = false;
-    this.group.add(this._dropletMesh);
     this._disposables.push(geo, mat);
 
     for (let i = 0; i < count; i++) {
@@ -1761,6 +1876,27 @@ export class WorldPhysicsFoley {
         Math.sin(ang) * radial
       );
       d.scale = 0.65 + Math.random() * 0.75;
+    }
+  }
+
+  _spawnRoosterTailDroplets(x, y, z, moveDirX, moveDirZ, count = 9, power = 1.0) {
+    const perpX = -moveDirZ;
+    const perpZ = moveDirX;
+    for (let i = 0; i < count; i++) {
+      const d = this._dropletPool[this._dropletCursor];
+      this._dropletCursor = (this._dropletCursor + 1) % this._dropletPool.length;
+      const back = (2.6 + Math.random() * 2.9) * power;
+      const side = (Math.random() - 0.5) * 1.65 * power;
+      d.active = true;
+      d.life = 0;
+      d.maxLife = 0.42 + Math.random() * 0.26;
+      d.pos.set(x + (Math.random() - 0.5) * 0.25, y + 0.1, z + (Math.random() - 0.5) * 0.25);
+      d.vel.set(
+        -moveDirX * back + perpX * side,
+        (2.8 + Math.random() * 2.9) * power,
+        -moveDirZ * back + perpZ * side
+      );
+      d.scale = 0.58 + Math.random() * 0.72;
     }
   }
 
@@ -1943,7 +2079,6 @@ export class WorldPhysicsFoley {
       }
     }
 
-    // Sync instanced multi-part café umbrellas only if their linked table body is awake
     if (this._umbrellaInstanced && this._umbrellaEntries.length > 0) {
       let dirty = false;
       const inst = this._umbrellaInstanced;
@@ -2013,6 +2148,33 @@ export class WorldPhysicsFoley {
     }
     if (dustDirty) this._dustMesh.instanceMatrix.needsUpdate = true;
 
+    let chipDirty = false;
+    if (this._sprintChipMesh) {
+      for (let i = 0; i < this._sprintChipPool.length; i++) {
+        const c = this._sprintChipPool[i];
+        if (!c.active) continue;
+        chipDirty = true;
+        c.life += dt;
+        if (c.life >= c.maxLife) {
+          c.active = false;
+          this._tmpDummy.position.set(0, -100, 0);
+          this._tmpDummy.scale.setScalar(0.001);
+        } else {
+          const t = c.life / c.maxLife;
+          c.vel.y -= 13.8 * dt;
+          c.pos.addScaledVector(c.vel, dt);
+          c.rot.addScaledVector(c.spin, dt);
+          const s = c.scale * (1 - t * 0.55);
+          this._tmpDummy.position.copy(c.pos);
+          this._tmpDummy.rotation.set(c.rot.x, c.rot.y, c.rot.z);
+          this._tmpDummy.scale.setScalar(Math.max(0.001, s));
+        }
+        this._tmpDummy.updateMatrix();
+        this._sprintChipMesh.setMatrixAt(i, this._tmpDummy.matrix);
+      }
+      if (chipDirty) this._sprintChipMesh.instanceMatrix.needsUpdate = true;
+    }
+
     let rippleDirty = false;
     for (let i = 0; i < this._ripplePool.length; i++) {
       const r = this._ripplePool[i];
@@ -2065,6 +2227,10 @@ export class WorldPhysicsFoley {
     this.windUniforms.uWindTime.value = elapsed;
     this.windUniforms.uWindStrength.value = 1.0 + Math.sin(elapsed * 0.42) * 0.24;
 
+    if (this._waterSplashDebounce > 0) {
+      this._waterSplashDebounce = Math.max(0, this._waterSplashDebounce - safeDt);
+    }
+
     const playerPos = context?.playerPos || null;
     const carPos = context?.carPos || null;
     const focusPos = playerPos || carPos || null;
@@ -2105,6 +2271,14 @@ export class WorldPhysicsFoley {
       const horizSpeed = playerVel ? Math.hypot(playerVel.x, playerVel.z) : 0;
       const vertSpeed = playerVel ? playerVel.y : 0;
       const isGrounded = context?.isGrounded !== undefined ? context.isGrounded : true;
+      const shiftHeld =
+        context?.isSprinting !== undefined ? Boolean(context.isSprinting) : this._shiftPressed;
+
+      // Distinct Walk vs. Sprint classification:
+      // SPRINTING: speed > 4.2 m/s (or Shift held above 3.4 m/s)
+      // WALKING:   1.0 < speed <= 4.2 m/s without Shift sprint
+      const isSprinting = horizSpeed > 4.2 || (shiftHeld && horizSpeed > 3.4);
+      const isWalking = !isSprinting && horizSpeed > 1.0;
 
       const inOceanShallow =
         playerPos.z > -130 &&
@@ -2130,37 +2304,96 @@ export class WorldPhysicsFoley {
             wetness,
             position: playerPos,
           });
-          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, 0.4, 0.4, surface, 1.1);
-          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, -0.4, -0.4, surface, 1.1);
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, 0.4, 0.4, surface, 1.05);
+          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, -0.4, -0.4, surface, 1.05);
         }
       }
       this._wasGrounded = isGrounded;
 
-      this._dustCooldown -= safeDt;
-      this._stepAudioCooldown -= safeDt;
+      this._dustCooldown = Math.max(0, this._dustCooldown - safeDt);
+      this._stepAudioCooldown = Math.max(0, this._stepAudioCooldown - safeDt);
+      this._walkWetCooldown = Math.max(0, this._walkWetCooldown - safeDt);
+      this._rippleCooldown = Math.max(0, this._rippleCooldown - safeDt);
 
-      if (!inShallowWater && isGrounded && horizSpeed > 0.85) {
-        const isSprinting = horizSpeed > 4.2;
-        if (isSprinting && this._dustCooldown <= 0) {
-          const dirX = playerVel.x / Math.max(0.01, horizSpeed);
-          const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
-          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface);
-          this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface);
-          this._dustCooldown = 0.085;
-        }
-        if (this._stepAudioCooldown <= 0) {
-          this.playFootstepSound(
-            surface,
-            THREE.MathUtils.clamp(horizSpeed / 6.2, 0.35, 1.2),
-            isSprinting,
-            wetness,
-            playerPos
-          );
-          this._stepAudioCooldown = THREE.MathUtils.clamp(
-            1.35 / Math.max(horizSpeed, 1.2),
-            0.23,
-            0.52
-          );
+      if (!inShallowWater && isGrounded && (isWalking || isSprinting)) {
+        const dirX = playerVel.x / Math.max(0.01, horizSpeed);
+        const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
+
+        if (isSprinting) {
+          // SPRINT TIER: Aggressive 0.29s strike cadence + backward-flung chips/plumes/rooster-tails
+          if (this._dustCooldown <= 0) {
+            if (surface === 'sand') {
+              // Golden sand spray plumes + flung sand grains
+              this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'sand', 1.18);
+              this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'sand', 1.05);
+              for (let c = 0; c < 4; c++) {
+                this._spawnSprintChip(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'sand', 1.05);
+              }
+            } else if (surface === 'grass') {
+              // Mud & grass flecks + light turf dust
+              this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'grass', 0.85);
+              for (let c = 0; c < 4; c++) {
+                this._spawnSprintChip(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'grass', 1.0);
+              }
+            } else if (surface === 'asphalt' || surface === 'wet_asphalt' || surface === 'gravel') {
+              // Backward-flung gravel chips on roads/hills
+              const chipCount = surface === 'gravel' ? 5 : 3;
+              for (let c = 0; c < chipCount; c++) {
+                this._spawnSprintChip(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface, 1.1);
+              }
+              if (surface === 'gravel') {
+                this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'gravel', 1.15);
+              }
+              // Puddle rooster-tail droplets when sprinting over wet roads
+              if (wetness > 0.26 || surface === 'wet_asphalt') {
+                this._spawnRoosterTailDroplets(
+                  playerPos.x,
+                  playerPos.y,
+                  playerPos.z,
+                  dirX,
+                  dirZ,
+                  6,
+                  0.82
+                );
+                this.spawnWaterRipple(playerPos.x, playerPos.z, 2.2, playerPos.y + 0.025);
+              }
+            } else {
+              // Boardwalk / marble light sprint scuff
+              this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, surface, 0.55);
+            }
+            this._dustCooldown = 0.095;
+          }
+
+          if (this._stepAudioCooldown <= 0) {
+            this.playFootstepSound(
+              surface,
+              THREE.MathUtils.clamp(horizSpeed / 5.4, 0.88, 1.32),
+              true,
+              wetness,
+              playerPos
+            );
+            this._stepAudioCooldown = 0.29;
+          }
+        } else if (isWalking) {
+          // WALK TIER: Subtle 0.52s heel-to-toe cadence, zero dry asphalt dust clouds
+          if (this._stepAudioCooldown <= 0) {
+            this.playFootstepSound(
+              surface,
+              THREE.MathUtils.clamp(horizSpeed / 4.2, 0.35, 0.74),
+              false,
+              wetness,
+              playerPos
+            );
+            this._stepAudioCooldown = 0.52;
+
+            // Ultra-faint micro-sand puff on beach OR faint wet-sole sheen ripple on puddles
+            if (surface === 'sand') {
+              this._spawnDustPuff(playerPos.x, playerPos.y, playerPos.z, dirX, dirZ, 'sand', 0.34);
+            } else if ((wetness > 0.26 || surface === 'wet_asphalt') && this._walkWetCooldown <= 0) {
+              this.spawnWaterRipple(playerPos.x, playerPos.z, 1.35, playerPos.y + 0.025);
+              this._walkWetCooldown = 0.48;
+            }
+          }
         }
       }
 
@@ -2171,27 +2404,45 @@ export class WorldPhysicsFoley {
           (playerVel && playerVel.y < -2.4 && playerPos.y <= waterSurfaceY + 0.08));
 
       if (justEnteredWater || jumpedInWater) {
-        const power = jumpedInWater ? 1.15 : 0.78;
-        this.spawnSplashDroplets(
-          playerPos.x,
-          waterSurfaceY,
-          playerPos.z,
-          jumpedInWater ? 26 : 16,
+        const power = jumpedInWater ? 1.18 : isSprinting ? 0.96 : 0.68;
+        this.triggerWaterSplash(
+          { x: playerPos.x, y: waterSurfaceY, z: playerPos.z },
           power
         );
-        this.spawnWaterRipple(playerPos.x, playerPos.z, 5.8, waterSurfaceY);
-        this.playWaterSplashSound(power, playerPos);
       }
 
-      this._rippleCooldown -= safeDt;
-      if (inShallowWater && horizSpeed > 0.7 && this._rippleCooldown <= 0) {
-        this.spawnWaterRipple(
-          playerPos.x,
-          playerPos.z,
-          3.8 + Math.min(2.0, horizSpeed * 0.35),
-          waterSurfaceY
-        );
-        this._rippleCooldown = horizSpeed > 3.5 ? 0.19 : 0.34;
+      if (inShallowWater && (isWalking || isSprinting)) {
+        const dirX = playerVel.x / Math.max(0.01, horizSpeed);
+        const dirZ = playerVel.z / Math.max(0.01, horizSpeed);
+
+        if (isSprinting) {
+          if (this._rippleCooldown <= 0) {
+            this._spawnRoosterTailDroplets(
+              playerPos.x,
+              waterSurfaceY,
+              playerPos.z,
+              dirX,
+              dirZ,
+              9,
+              1.05
+            );
+            this.spawnWaterRipple(playerPos.x, playerPos.z, 4.8, waterSurfaceY);
+            this._rippleCooldown = 0.17;
+          }
+          if (this._stepAudioCooldown <= 0) {
+            this.playWaterSplashSound(0.62, playerPos);
+            this._stepAudioCooldown = 0.29;
+          }
+        } else if (isWalking) {
+          if (this._rippleCooldown <= 0) {
+            this.spawnWaterRipple(playerPos.x, playerPos.z, 2.7, waterSurfaceY);
+            this._rippleCooldown = 0.46;
+          }
+          if (this._stepAudioCooldown <= 0) {
+            this.playWaterSplashSound(0.28, playerPos);
+            this._stepAudioCooldown = 0.52;
+          }
+        }
       }
 
       this._wasInWater = inShallowWater;
@@ -2204,12 +2455,31 @@ export class WorldPhysicsFoley {
   }
 
   dispose() {
+    if (typeof window !== 'undefined') {
+      if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown);
+      if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp);
+    }
+
     for (const p of this._dynamicProps) {
       this.physicsWorld.removeBody(p.body);
     }
-    for (const g of this._sharedPropGeos) g.dispose?.();
-    for (const m of this._sharedPropMats) m.dispose?.();
-    for (const d of this._disposables) d.dispose?.();
+
+    for (const mesh of this._instancedMeshes) {
+      if (!mesh) continue;
+      mesh.geometry?.dispose?.();
+      if (Array.isArray(mesh.material)) {
+        for (const m of mesh.material) m?.dispose?.();
+      } else {
+        mesh.material?.dispose?.();
+      }
+      mesh.dispose?.();
+      this.group.remove(mesh);
+    }
+    this._instancedMeshes.length = 0;
+
+    for (const g of this._sharedPropGeos) g?.dispose?.();
+    for (const m of this._sharedPropMats) m?.dispose?.();
+    for (const d of this._disposables) d?.dispose?.();
     this.scene.remove(this.group);
   }
 }

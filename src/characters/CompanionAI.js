@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import {
   cloneCharacterRig,
@@ -41,9 +40,10 @@ function normalizeHeroName(name, fallback = 'Marcus') {
 
 /**
  * Real-Player AI Sidekick Companion ('Lucia', 'Marcus', or 'Dex'):
+ * - Samples groundSampler(x, z, refY) every frame so Lucia/Dex hugs steep Mt. Leonida slopes flush
  * - Coordinates with PlayerController [Tab] character switching without duplicate Lucia clones
  *   or overlapping top-left DOM pills
- * - Quick Companion Command Menu bound to [G] (never colliding with [X] Vehicle Self-Right or [K] Robbery)
+ * - Quick Companion Command Menu toggled by main.js [G] (no duplicate window KeyG listener)
  * - Respects both cylinder obstacles and building AABB `boxObstacles` during companion pathfinding
  * - Wires PhoneSystem calling Dex directly to `summonDex()`
  * - Fires carbine tracers with LOS checks at hostiles, VCPD cruisers, AND orbiting VCPD helicopters
@@ -115,11 +115,6 @@ export class CompanionAI {
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
       if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen || window.__playerSwimming)) return;
 
-      if (e.code === 'KeyG') {
-        this.toggleCommandMenu();
-        return;
-      }
-
       if (this.commandMenuOpen) {
         if (e.code === 'Escape') {
           this.setCommandMenuOpen(false);
@@ -157,7 +152,6 @@ export class CompanionAI {
 
   _buildHUD() {
     if (typeof document === 'undefined') return;
-    // Duplicate top-left badge intentionally omitted so #char-badge stays clean and unobstructed
     const toast = document.createElement('div');
     toast.style.cssText = [
       'position:fixed',
@@ -338,9 +332,9 @@ export class CompanionAI {
     }
   }
 
-  _sampleGround(x, z) {
+  _sampleGround(x, z, refY = 0) {
     if (this.groundSampler) {
-      const y = this.groundSampler(x, z);
+      const y = this.groundSampler(x, z, refY);
       if (Number.isFinite(y)) return y;
     }
     return sampleGroundHeight(x, z);
@@ -397,7 +391,7 @@ export class CompanionAI {
 
     const sx = pos?.x ?? -12;
     const sz = pos?.z ?? -8;
-    const sy = this._sampleGround(sx, sz);
+    const sy = this._sampleGround(sx, sz, pos?.y ?? 0);
     clone.pivot.position.set(sx, sy, sz);
     clone.pivot.name = 'CompanionAI_Dex';
     captureRigRestPose(clone.pivot);
@@ -462,7 +456,7 @@ export class CompanionAI {
       },
     });
 
-    const sy = this._sampleGround(startPos.x, startPos.z);
+    const sy = this._sampleGround(startPos.x, startPos.z, startPos.y);
     clone.pivot.position.set(startPos.x, sy, startPos.z);
     clone.pivot.name = `CompanionAI_${this.companionName}`;
     captureRigRestPose(clone.pivot);
@@ -497,10 +491,10 @@ export class CompanionAI {
     const spawnPos = resolvedPos
       ? new THREE.Vector3(
           resolvedPos.x - 2.2,
-          this._sampleGround(resolvedPos.x - 2.2, resolvedPos.z - 1.5),
+          this._sampleGround(resolvedPos.x - 2.2, resolvedPos.z - 1.5, resolvedPos.y),
           resolvedPos.z - 1.5
         )
-      : new THREE.Vector3(-14, this._sampleGround(-14, -10), -10);
+      : new THREE.Vector3(-14, this._sampleGround(-14, -10, 0), -10);
     this._spawnDexActor(spawnPos);
     if (typeof window !== 'undefined') {
       window.__crowdManager?.hideStoryNpc?.('dex');
@@ -813,13 +807,11 @@ export class CompanionAI {
           pos.z = cz + nz * charR;
         }
 
-        // Tangential slide steering when moving into a building AABB
         const dot = outVx * nx + outVz * nz;
         if (dot < 0) {
           const weight = (steerR - d) / steerR;
           outVx -= nx * dot * (0.65 + 0.55 * weight);
           outVz -= nz * dot * (0.65 + 0.55 * weight);
-          // Corner nudge so companion smoothly walks around wall faces
           const tx = -nz;
           const tz = nx;
           const side = (outVx * tx + outVz * tz) >= 0 ? 1 : -1;
@@ -869,7 +861,6 @@ export class CompanionAI {
     pos.x += vx * buddy.speed * dt;
     pos.z += vz * buddy.speed * dt;
 
-    // Final hard clamp against boxObstacles after step
     this._resolveBoxObstacles(pos, 0, 0);
 
     const targetYaw = Math.atan2(vx, vz);
@@ -878,6 +869,15 @@ export class CompanionAI {
     while (diff < -Math.PI) diff += Math.PI * 2;
     buddy.yaw += diff * Math.min(1, dt * 8);
     buddy.pivot.rotation.y = buddy.yaw;
+  }
+
+  _snapSlopeGround(pos, dt) {
+    const gy = this._sampleGround(pos.x, pos.z, pos.y);
+    if (Math.abs(gy - pos.y) <= 0.65) {
+      pos.y = gy;
+    } else {
+      pos.y = THREE.MathUtils.lerp(pos.y, gy, Math.min(1, dt * 22));
+    }
   }
 
   update(
@@ -964,7 +964,7 @@ export class CompanionAI {
         if (buddy.weaponMesh) buddy.weaponMesh.visible = false;
         buddy.pivot.quaternion.setFromAxisAngle(this._upAxis, buddy.yaw || 0);
         this._moveBuddyToward(buddy, carPos.x, carPos.z, safeDt, 6.2);
-        pos.y = THREE.MathUtils.lerp(pos.y, this._sampleGround(pos.x, pos.z), Math.min(1, safeDt * 14));
+        this._snapSlopeGround(pos, safeDt);
         buddy.animator.play('run', { fadeDuration: 0.18, timeScale: 1.1 });
         buddy.animator.update(safeDt);
         return;
@@ -1046,7 +1046,7 @@ export class CompanionAI {
           this._refreshHUD();
         }
       }
-      pos.y = this._sampleGround(pos.x, pos.z);
+      this._snapSlopeGround(pos, safeDt);
       buddy.animator.update(safeDt);
       return;
     } else if (this.reviving) {
@@ -1081,7 +1081,7 @@ export class CompanionAI {
           if (combat?.triggerHeliShotDown) {
             combat.triggerHeliShotDown(targetObj);
           } else {
-            wantedSystem?.onHelicopterShotDown?.(35.0);
+            wantedSystem?.onHelicopterShotDown?.(35.0, targetObj);
           }
         }
       }
@@ -1100,7 +1100,7 @@ export class CompanionAI {
       const dist = Math.hypot(flankX - pos.x, flankZ - pos.z);
 
       if (dist > 34.0) {
-        pos.set(flankX, this._sampleGround(flankX, flankZ), flankZ);
+        pos.set(flankX, this._sampleGround(flankX, flankZ, playerPos.y), flankZ);
         this._resolveBoxObstacles(pos, 0, 0);
         buddy.speed = 0;
       } else if (dist > 1.25) {
@@ -1128,7 +1128,7 @@ export class CompanionAI {
       }
     }
 
-    pos.y = THREE.MathUtils.lerp(pos.y, this._sampleGround(pos.x, pos.z), Math.min(1, safeDt * 14));
+    this._snapSlopeGround(pos, safeDt);
 
     if (buddy.speed > 4.2) {
       buddy.animator.play('run', { fadeDuration: 0.18, timeScale: buddy.speed / 5.4 });
@@ -1150,6 +1150,11 @@ export class CompanionAI {
       }
       if (window.__companionAI === this) window.__companionAI = null;
     }
+    for (const tr of this.tracers) {
+      if (tr?.mesh) this.group.remove(tr.mesh);
+    }
+    this.tracers.length = 0;
+
     this._toastEl?.remove();
     this._cmdOverlay?.remove();
     for (const res of this._weaponResources) {

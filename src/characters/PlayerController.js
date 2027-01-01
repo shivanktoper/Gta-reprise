@@ -1,5 +1,3 @@
-
-
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from '../world/WorldLayout.js';
@@ -11,18 +9,11 @@ import {
   isLuciaCharacterRig,
 } from './AutoRigLoader.js';
 
-const BEACH_SHORELINE_X = 85.0;
-if (WORLD && WORLD.beachShoreline !== BEACH_SHORELINE_X) {
-  try {
-    WORLD.beachShoreline = BEACH_SHORELINE_X;
-  } catch {
-    // Ignore if WORLD is frozen
-  }
-}
+const BEACH_SHORELINE_X = Number.isFinite(WORLD?.beachShoreline) ? WORLD.beachShoreline : 85.0;
 
 export function sampleGroundHeight(x, z) {
   void z;
-  const shorelineX = WORLD?.beachShoreline ?? BEACH_SHORELINE_X;
+  const shorelineX = Number.isFinite(WORLD?.beachShoreline) ? WORLD.beachShoreline : BEACH_SHORELINE_X;
   if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) {
     return WORLD.boardwalkY;
   }
@@ -46,6 +37,9 @@ const MAX_BLOOD_PARTICLES = 72;
 const PLAYER_CAPSULE_RADIUS = 0.36;
 const PLAYER_CAPSULE_HEIGHT = 1.8;
 const PLAYER_CAPSULE_ROOT_OFFSET = PLAYER_CAPSULE_HEIGHT * 0.5;
+const WALK_FOV = 58;
+const SPRINT_FOV = 66;
+const SPRINT_PULLBACK_M = 0.45;
 
 const RADIAL_WHEEL_ITEMS = [
   { id: 'slot_1', slot: 1, label: 'Fists / Melee', icon: '✊', kind: 'weapon', angleIdx: 0 },
@@ -59,11 +53,13 @@ const RADIAL_WHEEL_ITEMS = [
 
 /**
  * Dual-protagonist controller supporting Marcus + Lucia with [Tab] switching:
- * - Shoe soles planted flush on asphalt, 0.15m sidewalks, ramps, and stairs (zero hovering)
+ * - Physically distinct Walk (relaxed 2° posture, 58° FOV, 0.012m sway, heel-toe foley, zero stamina drain)
+ *   vs. Sprint (athletic +11° drive lean, 66° FOV punch, +0.45m trailing pullback, 0.032m/0.018m bob,
+ *   wind-rush & low-stamina exertion breathing, momentum stop-skid, and high-energy particle kick-up)
+ * - Shoe soles planted flush on asphalt, 0.15m sidewalks, ramps, and stairs
  * - Exact Cannon-es capsule-to-skeleton root offset (0.9m center offset, non-blocking for vehicle raycasts)
- * - Recursive camera collision raycast (`recursive = true`) & WORLD.beachShoreline = 85.0 enforced
- * - [Q] Slow-Motion Weapon, Medkit & Armor Radial Wheel (always resets timeScale to 1.0 on WASTED/Pause/blur/exit)
- * - Melee punch via Left Mouse without colliding with [V] camera view toggle
+ * - [Q] Slow-Motion Weapon, Medkit & Armor Radial Wheel (resets timeScale to 1.0 on WASTED/Pause/blur/exit)
+ * - Unarmed melee punch via Left Mouse or [V] on foot without menu conflicts
  */
 export class PlayerController {
   constructor(scene, camera, {
@@ -120,12 +116,23 @@ export class PlayerController {
     this.medkits = 2;
     this.armorPlates = 2;
 
-    // Crouch / Stealth & Cover / Peek state
+    // Crouch / Stealth, Cover / Peek, Walk vs Sprint kinematics state
     this._coverCandidate = null;
     this._coyoteTimer = 0;
     this._jumpBufferTimer = 0;
     this._landSquashTimer = 0;
     this._landSquashAmp = 0;
+
+    this._walkBlend = 0;
+    this._sprintBlend = 0;
+    this._stridePhase = 0;
+    this._stepDistanceAccum = 0;
+    this._wasSprinting = false;
+    this._stopSkidTimer = 0;
+    this._stopSkidDir = new THREE.Vector3();
+    this._camRollOffset = 0;
+    this._camBobY = 0;
+    this._camBobX = 0;
 
     this.camYaw = Math.PI;
     this.camPitch = 0.18;
@@ -161,6 +168,12 @@ export class PlayerController {
     };
     this._pendingMousePunch = false;
     this._audioCtx = null;
+    this._windGain = null;
+    this._windFilter = null;
+    this._windSource = null;
+    this._breathGain = null;
+    this._breathFilter = null;
+    this._breathPhase = 0;
 
     // Hit-marker & Kill-confirm tracking
     this._hitMarkerTimer = 0;
@@ -300,6 +313,14 @@ export class PlayerController {
       const active = this.getActive();
       if (!active || active.inVehicle || active.swimming) return;
 
+      if (e.code === 'KeyV') {
+        const c = this.combat;
+        if (!c || c.currentSlot === 1) {
+          this._pendingMousePunch = true;
+        }
+        return;
+      }
+
       if (e.code === 'KeyC') {
         if (active.inCover) {
           this._exitCover(active);
@@ -335,10 +356,12 @@ export class PlayerController {
 
     this._onBlurOrHide = () => {
       this._resetTimeScaleImmediate();
+      this._fadeSprintAudio(0);
     };
 
     this._onWastedEvent = () => {
       this._resetTimeScaleImmediate();
+      this._fadeSprintAudio(0);
     };
 
     if (typeof window !== 'undefined') {
@@ -459,7 +482,6 @@ export class PlayerController {
   _buildCombatAndWheelUI() {
     if (typeof document === 'undefined') return;
 
-    // 1. Crisp X Hit-Marker Overlay
     this._hitMarkerEl = document.createElement('div');
     this._hitMarkerEl.id = 'vice-hit-marker';
     Object.assign(this._hitMarkerEl.style, {
@@ -493,7 +515,6 @@ export class PlayerController {
     }
     document.body.appendChild(this._hitMarkerEl);
 
-    // 2. Cover / Stealth Status Pill
     this._stealthHintEl = document.createElement('div');
     Object.assign(this._stealthHintEl.style, {
       position: 'fixed',
@@ -515,7 +536,6 @@ export class PlayerController {
     });
     document.body.appendChild(this._stealthHintEl);
 
-    // 3. [Q] Slow-Motion Weapon, Medkit & Armor Radial Wheel
     this._wheelOverlay = document.createElement('div');
     this._wheelOverlay.id = 'weapon-radial-overlay';
     Object.assign(this._wheelOverlay.style, {
@@ -810,6 +830,7 @@ export class PlayerController {
         occluders: this.occluders,
         boxObstacles: this.boxObstacles,
         obstacles: this.obstacles,
+        groundSampler: this.groundSampler,
       });
     }
     const active = this.getActive();
@@ -876,7 +897,6 @@ export class PlayerController {
     const sx = spawn?.x ?? (isLucia ? -14.0 : -11.5);
     const sz = spawn?.z ?? (isLucia ? -10.0 : -8.5);
     const sampledY = this._sampleGround(sx, sz, spawn?.y ?? 0);
-    // Prevent bogus elevated spawn.y (e.g. 3-4m mid-air) from hovering while honoring small curb/ramp heights
     const sy = Number.isFinite(spawn?.y) && Math.abs(spawn.y - sampledY) <= 0.4
       ? Math.max(sampledY, spawn.y)
       : sampledY;
@@ -887,7 +907,6 @@ export class PlayerController {
     rig.pivot.name = isLucia ? 'Protagonist_Lucia' : 'Protagonist_Marcus';
     this.scene.add(rig.pivot);
 
-    // Ensure idle animation evaluates immediately so character never starts in A-pose
     animator.play('idle', { fadeDuration: 0, timeScale: 1 });
     animator.mixer.update(0.016);
     this._seatRigFeetFlush(rig);
@@ -1076,6 +1095,132 @@ export class PlayerController {
     return this._audioCtx;
   }
 
+  _ensureSprintAudioNodes() {
+    const ctx = this._getAudioContext();
+    if (!ctx || ctx.state !== 'running') return null;
+    if (!this._windGain) {
+      const len = Math.floor(ctx.sampleRate * 1.5);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const windFilter = ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 340;
+      windFilter.Q.value = 0.65;
+
+      const windGain = ctx.createGain();
+      windGain.gain.value = 0.0;
+
+      const breathFilter = ctx.createBiquadFilter();
+      breathFilter.type = 'bandpass';
+      breathFilter.frequency.value = 620;
+      breathFilter.Q.value = 1.4;
+
+      const breathGain = ctx.createGain();
+      breathGain.gain.value = 0.0;
+
+      src.connect(windFilter).connect(windGain).connect(ctx.destination);
+      src.connect(breathFilter).connect(breathGain).connect(ctx.destination);
+      src.start();
+
+      this._windSource = src;
+      this._windFilter = windFilter;
+      this._windGain = windGain;
+      this._breathFilter = breathFilter;
+      this._breathGain = breathGain;
+    }
+    return ctx;
+  }
+
+  _fadeSprintAudio(targetWind, targetBreath = 0) {
+    if (!this._audioCtx || !this._windGain) return;
+    const now = this._audioCtx.currentTime;
+    this._windGain.gain.setTargetAtTime(targetWind, now, 0.09);
+    if (this._breathGain) {
+      this._breathGain.gain.setTargetAtTime(targetBreath, now, 0.08);
+    }
+  }
+
+  _updateSprintBreathAndWindAudio(dt, activelySprinting, stamina) {
+    if (activelySprinting && this._audioCtx?.state === 'running') {
+      this._ensureSprintAudioNodes();
+    }
+    if (!this._windGain || !this._audioCtx || this._audioCtx.state !== 'running') return;
+    const now = this._audioCtx.currentTime;
+
+    if (activelySprinting) {
+      this._windFilter?.frequency?.setTargetAtTime(380 + this._sprintBlend * 220, now, 0.08);
+      this._windGain.gain.setTargetAtTime(0.022 * this._sprintBlend, now, 0.09);
+    } else {
+      this._windGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+
+    if (stamina < 35 && (activelySprinting || this._sprintBlend > 0.15)) {
+      this._breathPhase += dt * (4.2 + (35 - stamina) * 0.08);
+      const pulse = Math.max(0, Math.sin(this._breathPhase));
+      const intensity = ((35 - stamina) / 35) * 0.038 * pulse;
+      this._breathFilter?.frequency?.setTargetAtTime(520 + pulse * 260, now, 0.04);
+      this._breathGain?.gain?.setTargetAtTime(intensity, now, 0.04);
+    } else {
+      this._breathGain?.gain?.setTargetAtTime(0, now, 0.1);
+    }
+  }
+
+  _playFootstepFoley(pos, isSprinting) {
+    const foley = this.worldFoley || (typeof window !== 'undefined' ? window.__worldFoley : null);
+    if (foley?.triggerFootstep) {
+      foley.triggerFootstep(pos, { isSprinting });
+      return;
+    }
+    const ctx = this._audioCtx;
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = isSprinting ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(isSprinting ? 128 : 88, now);
+    osc.frequency.exponentialRampToValueAtTime(isSprinting ? 46 : 36, now + (isSprinting ? 0.075 : 0.055));
+    g.gain.setValueAtTime(isSprinting ? 0.075 : 0.028, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isSprinting ? 0.08 : 0.06));
+    osc.connect(g).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  _emitSprintKickup(pos, fwdDir) {
+    const count = 3;
+    for (let i = 0; i < count; i++) {
+      const mat = this._dustMat.clone();
+      const puff = new THREE.Mesh(this._dustGeo, mat);
+      const backX = -fwdDir.x;
+      const backZ = -fwdDir.z;
+      puff.position.set(
+        pos.x + (Math.random() - 0.5) * 0.35,
+        pos.y + 0.09,
+        pos.z + (Math.random() - 0.5) * 0.35
+      );
+      puff.scale.setScalar(0.45 + Math.random() * 0.25);
+      this.scene.add(puff);
+      this._particles.push({
+        mesh: puff,
+        vx: backX * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8,
+        vy: 0.45 + Math.random() * 0.55,
+        vz: backZ * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.8,
+        gravity: -0.2,
+        age: 0,
+        life: 0.32 + Math.random() * 0.14,
+        isDust: true,
+        disposeMat: true,
+      });
+    }
+  }
+
   _playKnucklePainSounds() {
     const ctx = this._getAudioContext();
     if (!ctx) return;
@@ -1257,7 +1402,7 @@ export class PlayerController {
       const gz = hitPos.z + (Math.random() - 0.5) * 0.45;
       const gy = this._sampleGround(gx, gz, hitPos.y);
       decal.position.set(gx, gy + 0.024, gz);
-      decal.rotation.set(-Math.PI * 0.5, Math.random() * Math.PI * 2, 0);
+      decal.rotation.set(-Math.PI * 0.5, 0, Math.random() * Math.PI * 2);
       decal.scale.set(0.75 + Math.random() * 0.85, 0.75 + Math.random() * 0.85, 1);
       decal.visible = true;
     }
@@ -1409,11 +1554,14 @@ export class PlayerController {
         const t = p.age / p.life;
         p.mesh.scale.setScalar(0.65 + t * 2.1);
         p.mesh.material.opacity = 0.52 * (1 - t);
-      } else if (p.mesh.position.y < 0.02) {
-        p.mesh.position.y = 0.02;
-        p.vy = Math.abs(p.vy) * 0.32;
-        p.vx *= 0.65;
-        p.vz *= 0.65;
+      } else {
+        const floorY = this._sampleGround(p.mesh.position.x, p.mesh.position.z, p.mesh.position.y) + 0.02;
+        if (p.mesh.position.y < floorY) {
+          p.mesh.position.y = floorY;
+          p.vy = Math.abs(p.vy) * 0.32;
+          p.vx *= 0.65;
+          p.vz *= 0.65;
+        }
       }
     }
 
@@ -1454,8 +1602,8 @@ export class PlayerController {
         if ((ped.staggerTimer || 0) > 0 && ped.knockbackVel) {
           const bm = ped.clone?.boneMap;
           if (bm?.spine) {
-            const lean = Math.sin(Math.min(1, ped.staggerTimer) * Math.PI) * 0.36;
-            bm.spine.rotation.x += lean * dt * 10;
+            const lean = Math.sin(Math.min(1, ped.staggerTimer) * Math.PI) * 0.34;
+            bm.spine.rotation.x = THREE.MathUtils.clamp(bm.spine.rotation.x + lean * dt * 6, -0.42, 0.52);
           }
         }
         continue;
@@ -1494,8 +1642,6 @@ export class PlayerController {
             rs.vel.y = Math.abs(rs.vel.y) * 0.24;
             rs.vel.x *= 0.4;
             rs.vel.z *= 0.4;
-
-
             rs.bounceDone = true;
           } else {
             rs.vel.set(0, 0, 0);
@@ -1897,6 +2043,99 @@ export class PlayerController {
       this._aimBoneToward(bm.rightUpperLeg, bm.rightLowerLeg, this._composeDir(0.24, 0.12, -0.95), 0.58);
       this._aimBoneToward(bm.leftUpperArm, bm.leftLowerArm, this._composeDir(0.32, -0.42, -0.65), 0.48);
       this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.28, 0.42, -0.68), 0.48);
+      return;
+    }
+
+    // Distinct Walk vs. Sprint Posture, Shoulder Pump & Knee Drive (on foot, unarmed, standing)
+    if (this._stopSkidTimer > 0 && ch.grounded && !ch.isCrouching) {
+      const skidEnv = Math.sin((this._stopSkidTimer / 0.28) * Math.PI);
+      if (bm.spine && bm.spine1) {
+        this._aimBoneToward(bm.spine, bm.spine1, this._composeDir(-0.14 * skidEnv, 0, 0.99), 0.55 * skidEnv);
+      }
+      return;
+    }
+
+    if (!ch.isCrouching && !ch.emoting && (this._sprintBlend > 0.03 || this._walkBlend > 0.03)) {
+      const sb = this._sprintBlend;
+      const wb = this._walkBlend * (1 - sb);
+      const stride = Math.sin(this._stridePhase);
+      const oppStride = -stride;
+
+      if (sb > 0.03) {
+        // Athletic forward sprint drive lean (+11° = ~0.192 rad), deeper shoulder pump & knee drive
+        const leanRad = 0.192;
+        if (bm.spine && bm.spine1) {
+          this._aimBoneToward(
+            bm.spine,
+            bm.spine1,
+            this._composeDir(Math.sin(leanRad), stride * 0.06, Math.cos(leanRad)),
+            0.72 * sb
+          );
+        }
+        const rKneeLift = Math.max(0, stride);
+        const lKneeLift = Math.max(0, oppStride);
+        this._aimBoneToward(
+          bm.rightUpperLeg,
+          bm.rightLowerLeg,
+          this._composeDir(0.25 + rKneeLift * 0.52, 0.05, -0.92 + rKneeLift * 0.25),
+          0.34 * sb
+        );
+        this._aimBoneToward(
+          bm.leftUpperLeg,
+          bm.leftLowerLeg,
+          this._composeDir(0.25 + lKneeLift * 0.52, -0.05, -0.92 + lKneeLift * 0.25),
+          0.34 * sb
+        );
+        this._aimBoneToward(
+          bm.rightUpperArm,
+          bm.rightLowerArm,
+          this._composeDir(0.22 + oppStride * 0.52, 0.24, -0.82),
+          0.48 * sb
+        );
+        this._aimBoneToward(
+          bm.rightLowerArm,
+          bm.rightHand,
+          this._composeDir(0.76, -0.14, 0.62 + Math.max(0, oppStride) * 0.25),
+          0.54 * sb
+        );
+        this._aimBoneToward(
+          bm.leftUpperArm,
+          bm.leftLowerArm,
+          this._composeDir(0.22 + stride * 0.52, -0.24, -0.82),
+          0.48 * sb
+        );
+        this._aimBoneToward(
+          bm.leftLowerArm,
+          bm.leftHand,
+          this._composeDir(0.76, 0.14, 0.62 + Math.max(0, stride) * 0.25),
+          0.54 * sb
+        );
+      }
+
+      if (wb > 0.03) {
+        // Relaxed upright walking posture (~2° = ~0.035 rad) & gentle natural arm swing
+        const walkLean = 0.035;
+        if (bm.spine && bm.spine1) {
+          this._aimBoneToward(
+            bm.spine,
+            bm.spine1,
+            this._composeDir(Math.sin(walkLean), stride * 0.02, Math.cos(walkLean)),
+            0.35 * wb
+          );
+        }
+        this._aimBoneToward(
+          bm.rightUpperArm,
+          bm.rightLowerArm,
+          this._composeDir(oppStride * 0.22, 0.16, -0.96),
+          0.26 * wb
+        );
+        this._aimBoneToward(
+          bm.leftUpperArm,
+          bm.leftLowerArm,
+          this._composeDir(stride * 0.22, -0.16, -0.96),
+          0.26 * wb
+        );
+      }
     }
   }
 
@@ -1940,6 +2179,9 @@ export class PlayerController {
 
     if (this._landSquashTimer > 0) {
       this._landSquashTimer = Math.max(0, this._landSquashTimer - rawDt);
+    }
+    if (this._stopSkidTimer > 0) {
+      this._stopSkidTimer = Math.max(0, this._stopSkidTimer - simDt);
     }
 
     if (this._hitMarkerTimer > 0) {
@@ -2003,8 +2245,31 @@ export class PlayerController {
           driving ? 13.0 : 9.5
         );
       }
-      const desiredDist = isAiming ? 2.35 : this.targetDistance;
-      this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, rawDt * 10));
+
+      const activelySprinting = Boolean(
+        !driving && !active.swimming && !active.inWater && active.grounded &&
+        sprinting && active.isMoving && !isAiming && !active.isCrouching
+      );
+      const activelyWalking = Boolean(
+        !driving && !active.swimming && active.grounded &&
+        active.isMoving && !activelySprinting && !isAiming && !active.isCrouching
+      );
+
+      this._sprintBlend = THREE.MathUtils.lerp(this._sprintBlend, activelySprinting ? 1 : 0, Math.min(1, rawDt * 7.5));
+      this._walkBlend = THREE.MathUtils.lerp(this._walkBlend, activelyWalking ? 1 : 0, Math.min(1, rawDt * 8.0));
+
+      const sprintPullback = !driving ? SPRINT_PULLBACK_M * this._sprintBlend : 0;
+      const desiredDist = isAiming ? 2.35 : (this.targetDistance + sprintPullback);
+      this.camDistance = THREE.MathUtils.lerp(this.camDistance, desiredDist, Math.min(1, rawDt * 9));
+
+      // Coordinate camera FOV cleanly when CombatSystem is absent or not aiming
+      if (this.camera && !isAiming && !driving) {
+        const targetFov = THREE.MathUtils.lerp(WALK_FOV, SPRINT_FOV, this._sprintBlend);
+        if (Math.abs(this.camera.fov - targetFov) > 0.04) {
+          this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, rawDt * 8.5));
+          this.camera.updateProjectionMatrix();
+        }
+      }
 
       if (!driving) {
         const isSwimming = this.oceanSwimming?.updatePlayerSwimming
@@ -2024,13 +2289,14 @@ export class PlayerController {
           active.isCrouching = false;
           active.inCover = false;
           this._pendingMousePunch = false;
+          this._wasSprinting = false;
+          this._updateSprintBreathAndWindAudio(simDt, false, stamina);
           this._syncCharacterCapsuleBody(active);
           active.animator.play(active.isMoving ? 'run' : 'idle', {
             fadeDuration: 0.25,
             timeScale: active.isMoving ? 0.65 : 0.45,
           });
         } else {
-          // Clean left-click melee punch on slot 1 without KeyV camera-toggle collision
           const punchPressed =
             !this.wheelOpen &&
             currentSlot === 1 &&
@@ -2046,6 +2312,9 @@ export class PlayerController {
           }
 
           this._updateOnFoot(active, simDt, input, sprinting);
+
+          const postSprint = active.isSprinting && active.isMoving && active.grounded && !active.inWater && !isAiming && !active.isCrouching;
+          this._updateSprintBreathAndWindAudio(simDt, postSprint, combat?.stamina ?? active.stamina ?? 100);
         }
       } else {
         if (typeof window !== 'undefined') window.__playerSwimming = false;
@@ -2057,6 +2326,8 @@ export class PlayerController {
         active.speed = 0;
         active.isMoving = false;
         active.emoting = false;
+        this._wasSprinting = false;
+        this._updateSprintBreathAndWindAudio(simDt, false, 100);
         this._syncCharacterCapsuleBody(active);
         if (Math.abs(dx) < 0.01 && vehicle && (vehicle.speedKmh > 6 || vehicle.state === 'entering')) {
           const carForwardYaw = vehicle.getYaw() + Math.PI;
@@ -2070,6 +2341,8 @@ export class PlayerController {
       active.vel.set(0, 0, 0);
       active.speed = 0;
       active.isMoving = false;
+      this._wasSprinting = false;
+      this._updateSprintBreathAndWindAudio(simDt, false, 100);
       active.animator.play('idle', { fadeDuration: 0.25, timeScale: 1 });
     }
 
@@ -2128,7 +2401,7 @@ export class PlayerController {
     const goal = this._computeCameraGoal(targetPos, driving, active);
     const obstructedPos = this._resolveCameraCollision(goal.lookAt, goal.desiredPos, rawDt);
 
-    const followRate = driving ? 10 : isAiming ? 24 : 14;
+    const followRate = driving ? 10 : isAiming ? 24 : (this._sprintBlend > 0.35 ? 11 : 14);
     this.camPos.lerp(obstructedPos, Math.min(1, rawDt * followRate));
     this.camLook.lerp(goal.lookAt, Math.min(1, rawDt * 19));
 
@@ -2140,6 +2413,9 @@ export class PlayerController {
       this.cameraShake = Math.max(0, this.cameraShake - rawDt * 0.82);
     }
     this.camera.lookAt(this.camLook);
+    if (!driving && Math.abs(this._camRollOffset) > 0.0002) {
+      this.camera.rotateZ(this._camRollOffset);
+    }
   }
 
   _updateOnFoot(ch, dt, input, sprinting) {
@@ -2204,16 +2480,25 @@ export class PlayerController {
       moveDir.normalize();
     }
 
+    const activelySprinting = Boolean(hasInput && sprinting && !isAiming && !ch.isCrouching && !ch.inWater && ch.grounded);
+    if (this._wasSprinting && !hasInput && ch.grounded && ch.speed > 5.0) {
+      this._stopSkidTimer = 0.28;
+      this._stopSkidDir.set(Math.sin(ch.yaw), 0, Math.cos(ch.yaw));
+      this._emitSprintKickup(ch.pivot.position, this._stopSkidDir);
+    }
+    this._wasSprinting = activelySprinting;
+
     const boost = this._speedBoost.timer > 0 ? this._speedBoost.multiplier : 1.0;
     const crouchScale = ch.isCrouching ? 0.62 : 1.0;
-    const walkSpeed = (ch.inWater ? 2.5 : 3.55) * boost * crouchScale;
-    const runSpeed = (ch.inWater ? 4.6 : 8.1) * boost;
+    const walkSpeed = (ch.inWater ? 2.5 : 3.4) * boost * crouchScale;
+    const runSpeed = (ch.inWater ? 4.6 : 8.4) * boost;
     const targetSpeed = hasInput ? (sprinting && !isAiming && !ch.isCrouching ? runSpeed : walkSpeed) : 0;
     const targetVx = hasInput ? moveDir.x * targetSpeed : 0;
     const targetVz = hasInput ? moveDir.z * targetSpeed : 0;
 
+    // Distinct acceleration & stop-skid deceleration inertia
     const accel = ch.grounded
-      ? (hasInput ? (sprinting ? 22.0 : 16.0) : 13.5)
+      ? (hasInput ? (sprinting ? 18.5 : 14.0) : (this._stopSkidTimer > 0 ? 7.5 : 13.5))
       : (hasInput ? 4.5 : 1.2);
     ch.vel.x = THREE.MathUtils.lerp(ch.vel.x, targetVx, Math.min(1, dt * accel));
     ch.vel.z = THREE.MathUtils.lerp(ch.vel.z, targetVz, Math.min(1, dt * accel));
@@ -2227,7 +2512,7 @@ export class PlayerController {
     } else if (hasInput) {
       const targetYaw = Math.atan2(moveDir.x, moveDir.z);
       const diff = normalizeAngle(targetYaw - ch.yaw);
-      ch.yaw += diff * Math.min(1, dt * 13.5);
+      ch.yaw += diff * Math.min(1, dt * (activelySprinting ? 11.5 : 14.5));
     }
 
     let nx = ch.pivot.position.x + ch.vel.x * dt;
@@ -2282,7 +2567,7 @@ export class PlayerController {
     nz = THREE.MathUtils.clamp(nz, this.bounds.minZ, this.bounds.maxZ);
 
     const rawGroundY = this._sampleGround(nx, nz, ch.pivot.position.y);
-    const shorelineX = WORLD?.beachShoreline ?? BEACH_SHORELINE_X;
+    const shorelineX = Number.isFinite(WORLD?.beachShoreline) ? WORLD.beachShoreline : BEACH_SHORELINE_X;
     const inShallowWater = nx >= shorelineX && nz > -280 && nz < 320 && rawGroundY < -0.02;
     let groundY = rawGroundY;
     if (inShallowWater) {
@@ -2347,7 +2632,6 @@ export class PlayerController {
         ch.grounded = false;
       }
     } else {
-      // Snap cleanly onto asphalt, 0.15m sidewalks, ramps, and stair steps without lagging above ground
       const deltaY = groundY - ch.pivot.position.y;
       if (Math.abs(deltaY) <= 0.35) {
         nextY = groundY;
@@ -2366,6 +2650,25 @@ export class PlayerController {
       }
     }
 
+    // Stride cadence, footstep foley & sprint particle kick-up
+    if (ch.grounded && ch.speed > 0.35) {
+      const strideFreq = activelySprinting ? ch.speed * 1.45 : ch.speed * 1.15;
+      this._stridePhase += strideFreq * dt;
+      if (!inShallowWater) {
+        this._stepDistanceAccum += ch.speed * dt;
+        const stepThreshold = activelySprinting ? 1.32 : 0.94;
+        if (this._stepDistanceAccum >= stepThreshold) {
+          this._stepDistanceAccum = 0;
+          this._playFootstepFoley(ch.pivot.position, activelySprinting);
+          if (activelySprinting) {
+            this._emitSprintKickup(ch.pivot.position, this._tmpVecD.set(Math.sin(ch.yaw), 0, Math.cos(ch.yaw)));
+          }
+        }
+      }
+    } else {
+      this._stepDistanceAccum = 0;
+    }
+
     ch.pivot.position.set(nx, nextY, nz);
     ch.pivot.rotation.y = ch.yaw;
     this._syncCharacterCapsuleBody(ch);
@@ -2375,9 +2678,9 @@ export class PlayerController {
     } else if (!ch.grounded) {
       ch.animator.play('run', { fadeDuration: 0.14, timeScale: 0.52 });
     } else if (ch.speed > 4.2) {
-      ch.animator.play('run', { fadeDuration: 0.18, timeScale: ch.speed / 6.2 });
+      ch.animator.play('run', { fadeDuration: 0.15, timeScale: (ch.speed / 5.4) });
     } else if (ch.speed > 0.28) {
-      ch.animator.play('walk', { fadeDuration: 0.2, timeScale: Math.max(0.72, ch.speed / 2.8) });
+      ch.animator.play('walk', { fadeDuration: 0.2, timeScale: Math.max(0.72, ch.speed / 2.65) });
     } else {
       ch.animator.play('idle', { fadeDuration: 0.22, timeScale: 1 });
     }
@@ -2391,9 +2694,26 @@ export class PlayerController {
     const peekSide = ch?.inCover && ch?.coverPeeking ? 0.52 : 0;
     const shoulder = driving ? 0.0 : (isAiming ? 0.62 + peekSide * 0.45 : this.camShoulder);
 
-    const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92, targetPos.z);
+    let bobY = 0;
+    let bobSide = 0;
+    let rollZ = 0;
+    if (!driving && !isAiming && ch?.grounded && ch?.isMoving) {
+      const sb = this._sprintBlend;
+      const wb = this._walkBlend * (1 - sb);
+      const walkBobY = Math.sin(this._stridePhase * 2) * 0.012 * wb;
+      const sprintBobY = Math.sin(this._stridePhase * 2) * 0.032 * sb;
+      const sprintSwayX = Math.sin(this._stridePhase) * 0.018 * sb;
+      bobY = walkBobY + sprintBobY;
+      bobSide = sprintSwayX;
+      rollZ = Math.sin(this._stridePhase) * 0.014 * sb;
+    }
+    this._camBobY = bobY;
+    this._camBobX = bobSide;
+    this._camRollOffset = THREE.MathUtils.lerp(this._camRollOffset, rollZ, 0.25);
+
+    const lookAt = new THREE.Vector3(targetPos.x, targetPos.y + height * 0.92 + bobY, targetPos.z);
     const rightVec = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
-    lookAt.addScaledVector(rightVec, shoulder);
+    lookAt.addScaledVector(rightVec, shoulder + bobSide);
 
     const pitch = this.camPitch - (this.combat?.recoilPitchOffset || 0);
     const horiz = Math.cos(pitch) * dist;
@@ -2495,6 +2815,8 @@ export class PlayerController {
     this._bulletDecalMatConcrete.dispose();
     this._bulletDecalMatMetal.dispose();
 
+    this._windSource?.stop?.();
+    this._windSource = null;
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;

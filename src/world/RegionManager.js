@@ -1,13 +1,14 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
   loadPbrTextureSet,
+  disposePbrTextureSet,
   createFacadeWindowTextures,
   createNeonSignTexture,
   createWaterNormalMap,
-  createGrassTextures,
 } from './ProceduralTextures.js';
 
 function mulberry32(seed) {
@@ -269,19 +270,10 @@ function createWaterfallMistTexture() {
 
 /**
  * Manages the connected 4,000m Horizon / 2,400m Playable 5-Region Leonida Open World:
- * 1. Vice Beachfront & Ocean Drive South Extension (bridging z=125..320 into Redrock)
- * 2. Downtown Vice Extensions (rooftop helipads, cranes, MacArthur Causeway Bridge & Island)
- * 3. Starlight Luxury Residence Hills (winding hill roads, retaining walls w/ colliders, rotated mansions
- *    with real recessed swimmable infinity pools, dense wind-swept hillside grass meadows)
- * 4. Mount Leonida Pine & Canyon Range (heightfield peaks, switchbacks to both peaks, multi-tier waterfall w/ mist,
- *    enterable summit Fire Lookout tower, canyon river, grounded suspension bridge piers)
- * 5. Redrock Mojave Desert & Route 66 Outpost (exact nz=57 heightfield at z=280 eliminating 4.2m cliff seam,
- *    sandstone arches & hoodoos, roadside motel, stunt ramps w/ properly matched slope sampling,
- *    dust devils, tumbleweeds, parked hangar aircraft, and airstrip windsock parented inside cull group)
- * + Trimmed northApron & 4000m horizon skirts (no green mountain wall over Biscayne Bay)
- * + Cleanly cut guardrails at all 8 highway intersections & trail entries
- * + Shared window.__glbAssetCache hydration with zero regex shadowing for cranes, apple-tree.glb,
- *   plane-tree.glb, bald-cypress.glb, male-fern.glb, tree-fern.glb, benches, and barricade-fence.glb
+ * - Exact disk PBR texture prefixes + full disposePbrTextureSet() & CanvasTexture disposal
+ * - Animates hydrated tower-crane.glb cleanly (hiding duplicate procedural jibGroup)
+ * - Uses WORLD.beachShoreline for coastal shoreline grading
+ * - Safe shared cache reference tracking (never disposes window.__glbAssetCache textures)
  */
 export class RegionManager {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null } = {}) {
@@ -320,6 +312,7 @@ export class RegionManager {
     this._proceduralBenchGroups = [];
     this._proceduralBarricadeGroups = [];
     this._hydratedDisposables = [];
+    this._pbrBundles = [];
 
     this.canyonWaterNormal = null;
     this.waterfallMat = null;
@@ -531,34 +524,53 @@ export class RegionManager {
   }
 
   _buildTextures() {
-    this.asphaltTex = loadPbrTextureSet('stage11/asphalt_02', this.maxAnisotropy, 18, 90);
-    this.concreteTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 10, 10);
+    this.asphaltTex = loadPbrTextureSet('stage11/tire_worn_asphalt', this.maxAnisotropy, 18, 90);
+    this.weatheredAsphaltTex = loadPbrTextureSet('ultra/weathered_asphalt', this.maxAnisotropy, 12, 36);
+    this.concreteTex = loadPbrTextureSet('stage11/coastal_seawall_concrete', this.maxAnisotropy, 10, 10);
     this.stuccoTex = loadPbrTextureSet('ultra/art_deco_stucco', this.maxAnisotropy, 4, 4);
-    this.marbleTex = loadPbrTextureSet('ultra/coral_limestone', this.maxAnisotropy, 8, 8);
-    this.woodTex = loadPbrTextureSet('stage11/wood_planks', this.maxAnisotropy, 6, 36);
-    this.grassTex = createGrassTextures(this.maxAnisotropy, 44, 44);
-    this.sandTex = loadPbrTextureSet('stage11/beach_sand', this.maxAnisotropy, 56, 34);
-    this.canyonRockTex = loadPbrTextureSet('ultra/canyon_rock', this.maxAnisotropy, 36, 36);
+    this.marbleTex = loadPbrTextureSet('ultra/sidewalk_paving', this.maxAnisotropy, 8, 8);
+    this.brickTex = loadPbrTextureSet('ultra/brick_wall', this.maxAnisotropy, 6, 6);
+    this.woodTex = loadPbrTextureSet('ultra/weathered_teak', this.maxAnisotropy, 6, 36);
+    this.grassTex = loadPbrTextureSet('stage11/lush_meadow_grass', this.maxAnisotropy, 44, 44);
+    this.sandTex = loadPbrTextureSet('ultra/tropical_seabed_sand', this.maxAnisotropy, 56, 34);
+    this.canyonRockTex = loadPbrTextureSet('ultra/mountain_cliff_rock', this.maxAnisotropy, 36, 36);
+    this.glassFacadeTex = loadPbrTextureSet('stage11/glass_steel_facade', this.maxAnisotropy, 4, 4);
     this.meadowBladeTex = createMeadowBladeTextures();
     this.mistTex = createWaterfallMistTexture();
     this.canyonWaterNormal = createWaterNormalMap();
     this.canyonWaterNormal.repeat.set(8, 34);
     this.canyonWaterNormal.needsUpdate = true;
-    this._disposables.push(this.mistTex, this.canyonWaterNormal);
     this.mansionWinTex = createFacadeWindowTextures({
       cols: 6,
       rows: 2,
       frameColor: '#252c3b',
       seed: 902,
     });
+
+    this._pbrBundles.push(
+      this.asphaltTex,
+      this.weatheredAsphaltTex,
+      this.concreteTex,
+      this.stuccoTex,
+      this.marbleTex,
+      this.brickTex,
+      this.woodTex,
+      this.grassTex,
+      this.sandTex,
+      this.canyonRockTex,
+      this.glassFacadeTex,
+      this.mansionWinTex
+    );
+    this._disposables.push(this.mistTex, this.canyonWaterNormal);
   }
 
   getTerrainHeight(x, z) {
     if (x > 54 && z < -125) {
       return Math.max(-4.0, -0.24 - (x - 54) * 0.16);
     }
-    if (x > WORLD.waterlineX - 3.0 && z >= -125 && z < 280) {
-      return Math.max(-4.2, -0.22 - (x - (WORLD.waterlineX - 3.0)) * 0.18);
+    const shorelineX = WORLD.beachShoreline ?? (WORLD.waterlineX - 3.0);
+    if (x > shorelineX && z >= -125 && z < 280) {
+      return Math.max(-4.2, -0.22 - (x - shorelineX) * 0.18);
     }
 
     let rawH = 0.0;
@@ -657,16 +669,16 @@ export class RegionManager {
         if (y < 0.2) {
           out.setRGB(0.24, 0.21, 0.16);
         } else if (y < 18) {
-          out.setRGB(0.18 + n * 0.06, 0.36 + n * 0.08, 0.19);
+          out.setRGB(0.32 + n * 0.08, 0.56 + n * 0.1, 0.32);
         } else if (y < 42) {
           const t = (y - 18) / 24;
           out.setRGB(
-            THREE.MathUtils.lerp(0.2, 0.42, t),
-            THREE.MathUtils.lerp(0.35, 0.39, t),
-            THREE.MathUtils.lerp(0.19, 0.34, t)
+            THREE.MathUtils.lerp(0.34, 0.46, t),
+            THREE.MathUtils.lerp(0.54, 0.45, t),
+            THREE.MathUtils.lerp(0.32, 0.4, t)
           );
         } else {
-          out.setRGB(0.46 + n * 0.1, 0.45 + n * 0.1, 0.44 + n * 0.1);
+          out.setRGB(0.5 + n * 0.1, 0.49 + n * 0.1, 0.48 + n * 0.1);
         }
       },
     });
@@ -683,11 +695,10 @@ export class RegionManager {
       texture: this.grassTex,
       colorFn: (x, y, z, out) => {
         const n = fbm2D(x * 0.015, z * 0.015, 2);
-        out.setRGB(0.21 + n * 0.06, 0.43 + n * 0.08, 0.22 + n * 0.04);
+        out.setRGB(0.36 + n * 0.08, 0.62 + n * 0.1, 0.36 + n * 0.06);
       },
     });
 
-    // Exact nz = 57 at physStep = 16 -> maxZ = 280 + 57 * 16 = 1192 so iz = 57 hits z = 280 EXACTLY
     this._createTerrainTile({
       name: 'RedrockDesertTerrain',
       minX: -1200,
@@ -703,9 +714,9 @@ export class RegionManager {
         const n = fbm2D(x * 0.016, z * 0.016, 2);
         if (y > 9.5) {
           const band = Math.sin(y * 1.4) * 0.05;
-          out.setRGB(0.68 + band, 0.31 + band * 0.6, 0.19 + band * 0.4);
+          out.setRGB(0.76 + band, 0.38 + band * 0.6, 0.24 + band * 0.4);
         } else {
-          out.setRGB(0.76 + n * 0.1, 0.45 + n * 0.08, 0.27 + n * 0.05);
+          out.setRGB(0.84 + n * 0.1, 0.54 + n * 0.08, 0.34 + n * 0.05);
         }
       },
     });
@@ -724,14 +735,12 @@ export class RegionManager {
     desertEdgeStrip.receiveShadow = true;
     this.group.add(desertEdgeStrip);
 
-    // Trimmed northApron strictly between x = -300..+54 (width 354, centerX -123)
-    // so it never overlaps BiscayneNorthernBay (x >= 54) or DistrictExpander ocean floor
     const northApron = new THREE.Mesh(
       new THREE.PlaneGeometry(354, 920),
       new THREE.MeshStandardMaterial({
         map: this.grassTex.map,
         normalMap: this.grassTex.normalMap,
-        color: '#34583c',
+        color: '#4e7e46',
         roughness: 0.92,
         polygonOffset: true,
         polygonOffsetFactor: 3,
@@ -749,14 +758,6 @@ export class RegionManager {
     this._addBody(northFlatBody);
   }
 
-  /**
-   * Seamless 4,000m Horizon Transitional Skirt (-2000..2000) properly trimmed per biome:
-   * - South Redrock Desert skirt (z: 1200..2000)
-   * - West Mountain/Hills green skirt (x: -2000..-1200, z: -2000..280)
-   * - West Redrock Desert skirt (x: -2000..-1200, z: 280..1200)
-   * - North Mountain skirt strictly trimmed to x: -1200..-300 (plus flat lawn x: -300..54)
-   *   so Biscayne Bay horizon (x: 54..2000) remains open water!
-   */
   _buildTransitional4000mSkirt() {
     const skirtMatDesert = new THREE.MeshStandardMaterial({
       map: this.sandTex.map,
@@ -765,7 +766,7 @@ export class RegionManager {
     });
     const skirtMatMtn = new THREE.MeshStandardMaterial({
       map: this.grassTex.map,
-      color: '#304b36',
+      color: '#466b46',
       roughness: 0.94,
     });
     const bayHorizonMat = this.oceanSystem?.createWaterMaterial
@@ -791,18 +792,12 @@ export class RegionManager {
       this._disposables.push(geo);
     };
 
-    // South Redrock 4000m horizon (z: 1200..2000, x: -2000..2000)
     addSkirt(0, 1600, 4000, 800, skirtMatDesert, 18);
-    // West Mountain & Hill green horizon (x: -2000..-1200, z: -2000..280)
     addSkirt(-1600, -860, 800, 2280, skirtMatMtn, 54);
-    // West Redrock Desert horizon (x: -2000..-1200, z: 280..1200)
     addSkirt(-1600, 740, 800, 920, skirtMatDesert, 18);
-    // North Mountain horizon strictly over Mount Leonida (x: -1200..-300, z: -2000..-1200)
     addSkirt(-750, -1600, 900, 800, skirtMatMtn, 46);
-    // Flat coastal transition strip (x: -300..+54, z: -2000..-1200)
     addSkirt(-123, -1600, 354, 800, skirtMatMtn, 1.8);
 
-    // Open Biscayne Bay ocean horizon skirt north of z = -1200 (x: +54..+2000, z: -2000..-1200)
     const northSeaGeo = new THREE.PlaneGeometry(1946, 800, 16, 8);
     northSeaGeo.rotateX(-Math.PI / 2);
     const northSea = new THREE.Mesh(northSeaGeo, bayHorizonMat);
@@ -933,9 +928,20 @@ export class RegionManager {
       roughnessMap: this.asphaltTex.roughnessMap,
       normalMap: this.asphaltTex.normalMap,
       normalScale: new THREE.Vector2(0.75, 0.75),
-      color: '#323640',
-      roughness: 0.78,
+      roughness: 0.92,
       metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const secondaryRoadMat = new THREE.MeshStandardMaterial({
+      map: this.weatheredAsphaltTex.map,
+      roughnessMap: this.weatheredAsphaltTex.roughnessMap,
+      normalMap: this.weatheredAsphaltTex.normalMap,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      roughness: 0.94,
+      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -980,7 +986,7 @@ export class RegionManager {
       { x: 0, z: -125, halfGap: 16, bothSides: true },
     ];
 
-    const buildRoadStrip = (seg, isHighway = true, dirtMat = null) => {
+    const buildRoadStrip = (seg, isHighway = true, overrideMat = null) => {
       const dx = seg.bx - seg.ax;
       const dz = seg.bz - seg.az;
       const len = Math.hypot(dx, dz);
@@ -1017,12 +1023,12 @@ export class RegionManager {
       geo.setIndex(indices);
       geo.computeVertexNormals();
 
-      const mesh = new THREE.Mesh(geo, dirtMat || highwayMat);
+      const mesh = new THREE.Mesh(geo, overrideMat || (isHighway ? highwayMat : secondaryRoadMat));
       mesh.receiveShadow = true;
       this.group.add(mesh);
       this._disposables.push(geo);
 
-      if (!dirtMat) {
+      if (!overrideMat) {
         const pitch = Math.atan2(seg.yb - seg.ya, len);
         const midX = (seg.ax + seg.bx) * 0.5;
         const midZ = (seg.az + seg.bz) * 0.5;
@@ -1200,6 +1206,7 @@ export class RegionManager {
         color: '#46f59f',
         accentColor: '#ffe07d',
       });
+      this._disposables.push(signTex);
       const signBoard = new THREE.Mesh(
         new THREE.BoxGeometry(9.6, 2.6, 0.25),
         new THREE.MeshBasicMaterial({ map: signTex })
@@ -1281,10 +1288,12 @@ export class RegionManager {
       craneGrp.add(proceduralVisual);
 
       this.group.add(craneGrp);
-      this.cranes.push(jibGroup);
+      const craneEntry = { proceduralJib: jibGroup, hydratedTarget: null };
+      this.cranes.push(craneEntry);
       this._craneHydrationSlots.push({
         group: craneGrp,
         proceduralVisual,
+        craneEntry,
         pos: new THREE.Vector3(cs.x + 5, cs.y, cs.z - 5),
         targetSize: new THREE.Vector3(28, 22, 6),
       });
@@ -1305,10 +1314,11 @@ export class RegionManager {
       roughness: 0.78,
     });
     const deckAsphaltMat = new THREE.MeshStandardMaterial({
-      map: this.asphaltTex.map,
-      normalMap: this.asphaltTex.normalMap,
-      color: '#2c313b',
-      roughness: 0.65,
+      map: this.weatheredAsphaltTex.map,
+      roughnessMap: this.weatheredAsphaltTex.roughnessMap,
+      normalMap: this.weatheredAsphaltTex.normalMap,
+      color: '#343943',
+      roughness: 0.86,
     });
     const sodiumMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.0, 0.52) });
     const underPinkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff38b8').multiplyScalar(1.35) });
@@ -1449,7 +1459,6 @@ export class RegionManager {
     islandRoad.receiveShadow = true;
     causewayGrp.add(islandRoad);
 
-    // Park benches around MacArthur Island plaza
     const dummy = new THREE.Object3D();
     for (const ang of [0.8, 2.4, -0.8, -2.4]) {
       const bx = 408 + Math.cos(ang) * 11;
@@ -1651,6 +1660,7 @@ export class RegionManager {
           color: '#ff4eb8',
           accentColor: '#3cf2ff',
         });
+        this._disposables.push(sSignTex);
         const sSign = new THREE.Mesh(
           new THREE.PlaneGeometry(9.0, 2.5),
           new THREE.MeshBasicMaterial({ map: sSignTex })
@@ -1662,7 +1672,6 @@ export class RegionManager {
         sLight.position.set(8 * s, 5.5, -4 * s);
         grp.add(sLight);
 
-        // Overlook bench slots for GLB hydration
         dummy.position.set(m.x + 12, m.y + 0.9, m.z + 6);
         dummy.rotation.set(0, m.yaw, 0);
         dummy.scale.set(1, 1, 1);
@@ -1897,7 +1906,6 @@ export class RegionManager {
       maxZ: -525,
     });
 
-    // Riverbank bald-cypress positions for GLB hydration
     const dummy = new THREE.Object3D();
     for (let z = -1060; z <= -580; z += 48) {
       for (const side of [-1, 1]) {
@@ -2546,7 +2554,12 @@ export class RegionManager {
       color: '#b8ac9e',
       roughness: 0.85,
     });
-    const dinerMat = new THREE.MeshStandardMaterial({ color: '#e6d7c4', roughness: 0.72 });
+    const dinerMat = new THREE.MeshStandardMaterial({
+      color: '#e6d7c4',
+      map: this.brickTex.map,
+      normalMap: this.brickTex.normalMap,
+      roughness: 0.78,
+    });
     const trimMat = new THREE.MeshStandardMaterial({ color: '#d9483b', roughness: 0.45 });
     const pumpMat = new THREE.MeshStandardMaterial({ color: '#f0ece6', roughness: 0.4 });
     const glassMat = new THREE.MeshPhysicalMaterial({
@@ -2652,6 +2665,7 @@ export class RegionManager {
       color: '#ff5247',
       accentColor: '#ffe066',
     });
+    this._disposables.push(signTex);
     const signBox = new THREE.Mesh(
       new THREE.BoxGeometry(7.2, 3.0, 0.45),
       [
@@ -2667,7 +2681,6 @@ export class RegionManager {
     outLight.position.set(-4, 4.4, -5);
     outpost.add(outLight);
 
-    // Route 66 Diner patio bench slot for GLB hydration
     const dummy = new THREE.Object3D();
     dummy.position.set(ox - 12, 0.12, oz + 2.2);
     dummy.rotation.set(0, Math.PI, 0);
@@ -2691,10 +2704,10 @@ export class RegionManager {
       roughness: 0.86,
     });
     const wallMat = new THREE.MeshStandardMaterial({
-      map: this.stuccoTex.map,
-      normalMap: this.stuccoTex.normalMap,
+      map: this.brickTex.map,
+      normalMap: this.brickTex.normalMap,
       color: '#edd4b8',
-      roughness: 0.8,
+      roughness: 0.84,
     });
     const roofMat = new THREE.MeshStandardMaterial({ color: '#3b8b9c', roughness: 0.6 });
     const doorMat = new THREE.MeshStandardMaterial({ color: '#d9483b', roughness: 0.55 });
@@ -2732,6 +2745,7 @@ export class RegionManager {
       color: '#ff4eb8',
       accentColor: '#3cf2ff',
     });
+    this._disposables.push(motelSignTex);
     const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 7.2, 8), postMat);
     signPole.position.set(-14, 3.6, -7.5);
     motel.add(signPole);
@@ -2838,10 +2852,11 @@ export class RegionManager {
     airstrip.position.set(ax, 0.4, az);
 
     const tarmacMat = new THREE.MeshStandardMaterial({
-      map: this.asphaltTex.map,
-      normalMap: this.asphaltTex.normalMap,
-      color: '#3e3a38',
-      roughness: 0.88,
+      map: this.weatheredAsphaltTex.map,
+      roughnessMap: this.weatheredAsphaltTex.roughnessMap,
+      normalMap: this.weatheredAsphaltTex.normalMap,
+      color: '#4e4844',
+      roughness: 0.9,
     });
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#dfd6c8' });
     const metalMat = new THREE.MeshStandardMaterial({ color: '#7a756f', roughness: 0.68, metalness: 0.55 });
@@ -2920,7 +2935,6 @@ export class RegionManager {
       }
     }
 
-    // Airstrip apron barricade fences (hydrated via barricade-fence.glb)
     const barWoodMat = new THREE.MeshStandardMaterial({ color: '#e67e22', roughness: 0.7 });
     const barLegMat = new THREE.MeshStandardMaterial({ color: '#2c333d', roughness: 0.45, metalness: 0.7 });
     for (const bx of [-42, -3, 32, 68]) {
@@ -2978,7 +2992,6 @@ export class RegionManager {
     this._addBody(sockBody);
     this.obstacles.push({ x: ax + 58, z: az - 24, radius: 0.28 });
 
-    // Parent windsock inside airstrip group so it culls cleanly along with airstrip!
     this.windsock = new THREE.Mesh(
       new THREE.ConeGeometry(0.45, 2.2, 10, 1, true),
       new THREE.MeshStandardMaterial({ color: '#ff6d2e', side: THREE.DoubleSide, roughness: 0.7 })
@@ -3053,14 +3066,15 @@ export class RegionManager {
     makeWall(b.minX - 2, 12, 0, 2, 24, 1220);
   }
 
+  /**
+   * Tracks only cloned geometries and cloned materials created for this instance.
+   * NEVER tracks or disposes shared textures owned by `window.__glbAssetCache`.
+   */
   _trackHydratedPart(part) {
-    this._hydratedDisposables.push(part.geometry);
+    if (part.geometry) this._hydratedDisposables.push(part.geometry);
     const mats = Array.isArray(part.material) ? part.material : [part.material];
     for (const m of mats) {
-      this._hydratedDisposables.push(m);
-      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
-        if (m[key]) this._hydratedDisposables.push(m[key]);
-      }
+      if (m) this._hydratedDisposables.push(m);
     }
   }
 
@@ -3075,11 +3089,6 @@ export class RegionManager {
     }
   }
 
-  /**
-   * Hydrates cranes, apple-tree, plane-tree, bald-cypress, male-fern, tree-fern,
-   * benches, and barricade-fence across the 5 regions from /models/asset-manifest.json
-   * via the global shared window.__glbAssetCache with zero regex shadowing.
-   */
   async _hydrateFromRuntimeManifest() {
     if (typeof fetch !== 'function') return;
     try {
@@ -3140,6 +3149,9 @@ export class RegionManager {
         const center = box.getCenter(new THREE.Vector3());
 
         for (const slot of this._craneHydrationSlots) {
+          const pivot = new THREE.Group();
+          pivot.position.copy(slot.pos);
+
           const clone = craneScene.clone(true);
           const scale = Math.min(
             slot.targetSize.x / Math.max(size.x, 0.01),
@@ -3147,11 +3159,16 @@ export class RegionManager {
           );
           clone.scale.setScalar(scale);
           clone.position.set(
-            slot.pos.x - center.x * scale,
-            slot.pos.y - box.min.y * scale,
-            slot.pos.z - center.z * scale
+            -center.x * scale,
+            -box.min.y * scale,
+            -center.z * scale
           );
+
+          let jibSubNode = null;
           clone.traverse((c) => {
+            if (!jibSubNode && /jib|boom|arm|turret|head/i.test(c.name || '')) {
+              jibSubNode = c;
+            }
             if (c.isMesh) {
               c.castShadow = true;
               c.receiveShadow = true;
@@ -3170,7 +3187,11 @@ export class RegionManager {
             }
           });
           slot.proceduralVisual.visible = false;
-          slot.group.add(clone);
+          pivot.add(clone);
+          slot.group.add(pivot);
+          if (slot.craneEntry) {
+            slot.craneEntry.hydratedTarget = jibSubNode || pivot;
+          }
         }
       }
 
@@ -3258,7 +3279,6 @@ export class RegionManager {
       }
     }
 
-    // Desert Stunt Ramps: deck.rotation.x = +pitch -> low entry at lz = +halfL, high launch at lz = -halfL
     for (const ramp of this._desertRamps) {
       const cosY = Math.cos(-ramp.rotY);
       const sinY = Math.sin(-ramp.rotY);
@@ -3355,7 +3375,11 @@ export class RegionManager {
       this.windsock.rotation.z = -Math.PI / 2 + Math.sin(elapsed * 3.8) * 0.12;
     }
     for (let i = 0; i < this.cranes.length; i++) {
-      this.cranes[i].rotation.y = Math.sin(elapsed * 0.12 + i * 2.1) * 0.45;
+      const c = this.cranes[i];
+      const target = c.hydratedTarget || c.proceduralJib;
+      if (target) {
+        target.rotation.y = Math.sin(elapsed * 0.12 + i * 2.1) * 0.45;
+      }
     }
   }
 
@@ -3365,9 +3389,15 @@ export class RegionManager {
       this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
-    for (const d of this._disposables) d.dispose?.();
+
+    for (const bundle of this._pbrBundles) {
+      if (bundle) disposePbrTextureSet(bundle);
+    }
+    this._pbrBundles.length = 0;
+
+    for (const d of this._disposables) d?.dispose?.();
     this._disposables.length = 0;
-    for (const hd of this._hydratedDisposables) hd.dispose?.();
+    for (const hd of this._hydratedDisposables) hd?.dispose?.();
     this._hydratedDisposables.length = 0;
     if (this.meadowBladeTex) {
       this.meadowBladeTex.map?.dispose?.();

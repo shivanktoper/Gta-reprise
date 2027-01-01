@@ -1,7 +1,8 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
-import { createNeonSignTexture, createStuccoTextures } from './ProceduralTextures.js';
+import { createNeonSignTexture, createStuccoTextures, disposePbrTextureSet } from './ProceduralTextures.js';
 import { loadCarAsset, instantiateCarAsset } from '../vehicles/CarAssetLoader.js';
 import {
   cloneCharacterRig,
@@ -62,13 +63,9 @@ const GLOBAL_BANK_COOLDOWNS = {
 
 /**
  * Builds all 6 richly furnished, walk-in ground-floor interiors cleanly once via buildAll():
- * - Zero blocky staff/customer NPCs: all staff, guards, clerks, DJ, bartender & dancers use Rocketbox .glb characters
- * - Real cloned .glb sports car inside the Starlight Safehouse garage (zero 2-box stand-in)
- * - Single unlockWeapon() call on Ammu-Nation purchases granting exact ammo once
- * - Shooting-range mousedown guarded strictly by range proximity & non-modal state
- * - Ammu-Nation right lane divider (centerX + 7.8) + live shootable range target scoring
- * - Club Vice populated with DJ, bartender & dancers
- * - Resets GLOBAL_BANK_COOLDOWNS cleanly on reset/dispose
+ * - Tracks and disposes all 8 neon CanvasTextures + stuccoTex PBR bundle cleanly
+ * - Splices all owned obstacles, boxObstacles, and cameraOccluders on dispose()
+ * - Awards Laundromat +15 respect exactly once (never double-counted as +30)
  */
 export class InteriorBuilder {
   constructor(
@@ -103,6 +100,9 @@ export class InteriorBuilder {
       onCreditsChange,
     };
     this._physicsBodies = [];
+    this._ownedObstacles = [];
+    this._ownedBoxObstacles = [];
+    this._ownedOccluders = [];
 
     if (this.scene.userData.__interiorBuilderInstance && this.scene.userData.__interiorBuilderInstance !== this) {
       this.scene.userData.__interiorBuilderInstance.dispose();
@@ -220,6 +220,24 @@ export class InteriorBuilder {
   _trackTexture(tex) {
     if (tex) this._disposablesTextures.push(tex);
     return tex;
+  }
+
+  _addObstacle(obs) {
+    this.obstacles.push(obs);
+    this._ownedObstacles.push(obs);
+    return obs;
+  }
+
+  _addBoxObstacle(box) {
+    this.boxObstacles.push(box);
+    this._ownedBoxObstacles.push(box);
+    return box;
+  }
+
+  _addCameraOccluder(mesh) {
+    this.cameraOccluders.push(mesh);
+    this._ownedOccluders.push(mesh);
+    return mesh;
   }
 
   _ensureAudioUnlocked() {
@@ -509,7 +527,7 @@ export class InteriorBuilder {
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     parentGroup.add(mesh);
-    if (occluder) this.cameraOccluders.push(mesh);
+    if (occluder) this._addCameraOccluder(mesh);
 
     const body = new CANNON.Body({ mass: 0 });
     body.addShape(new CANNON.Box(new CANNON.Vec3(w * 0.5, h * 0.5, d * 0.5)));
@@ -519,7 +537,7 @@ export class InteriorBuilder {
 
     const halfW = w * 0.5;
     const halfD = d * 0.5;
-    this.boxObstacles.push({
+    this._addBoxObstacle({
       x: cx,
       z: cz,
       halfW,
@@ -534,11 +552,11 @@ export class InteriorBuilder {
     const step = Math.max(0.7, r * 1.8);
     if (halfW >= halfD) {
       for (let x = cx - halfW + r; x <= cx + halfW - r + 0.01; x += step) {
-        this.obstacles.push({ x, z: cz, radius: r });
+        this._addObstacle({ x, z: cz, radius: r });
       }
     } else {
       for (let z = cz - halfD + r; z <= cz + halfD - r + 0.01; z += step) {
-        this.obstacles.push({ x: cx, z, radius: r });
+        this._addObstacle({ x: cx, z, radius: r });
       }
     }
     return mesh;
@@ -769,9 +787,6 @@ export class InteriorBuilder {
     return entry;
   }
 
-  /**
-   * 1. Vice Ocean Diner & Grill (x=24.35..42.35 west of seawall 43.32, z=36)
-   */
   buildViceOceanDiner() {
     if (this._built.diner || this._isDisposed) return;
     this._built.diner = true;
@@ -841,11 +856,13 @@ export class InteriorBuilder {
 
     this._buildOpenDoubleGlassDoor(frontX - 0.18, floorY, cz, doorWidth, wallH - 1.0, dinerGroup, '-x');
 
-    const dinerSignTex = createNeonSignTexture('VICE OCEAN DINER', {
-      subtext: 'OPEN 24H · LIVE GRILL',
-      color: '#ff4eb8',
-      accentColor: '#3cf2ff',
-    });
+    const dinerSignTex = this._trackTexture(
+      createNeonSignTexture('VICE OCEAN DINER', {
+        subtext: 'OPEN 24H · LIVE GRILL',
+        color: '#ff4eb8',
+        accentColor: '#3cf2ff',
+      })
+    );
     const extSign = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 2.1), new THREE.MeshBasicMaterial({ map: dinerSignTex }));
     extSign.position.set(frontX - 0.42, ceilY + 0.4, cz);
     extSign.rotation.y = -Math.PI / 2;
@@ -899,16 +916,20 @@ export class InteriorBuilder {
       dinerGroup.add(stoolLeg, cushion);
     }
 
-    const menuTexA = createNeonSignTexture('VICE OCEAN MENU', {
-      subtext: 'SEAFOOD · STEAKS · CUBAN CLASSICS',
-      color: '#ffd86b',
-      accentColor: '#3cf2ff',
-    });
-    const menuTexB = createNeonSignTexture('20 FRESH DISHES', {
-      subtext: 'COOKED LIVE TO ORDER · [E] COUNTER',
-      color: '#ff4eb8',
-      accentColor: '#74ffba',
-    });
+    const menuTexA = this._trackTexture(
+      createNeonSignTexture('VICE OCEAN MENU', {
+        subtext: 'SEAFOOD · STEAKS · CUBAN CLASSICS',
+        color: '#ffd86b',
+        accentColor: '#3cf2ff',
+      })
+    );
+    const menuTexB = this._trackTexture(
+      createNeonSignTexture('20 FRESH DISHES', {
+        subtext: 'COOKED LIVE TO ORDER · [E] COUNTER',
+        color: '#ff4eb8',
+        accentColor: '#74ffba',
+      })
+    );
     const boardA = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 1.4), new THREE.MeshBasicMaterial({ map: menuTexA }));
     boardA.position.set(centerX + d * 0.5 - 0.78, floorY + 3.0, cz - 2.6);
     boardA.rotation.y = -Math.PI / 2;
@@ -1198,9 +1219,6 @@ export class InteriorBuilder {
     );
   }
 
-  /**
-   * 2. Sunburst Laundromat & Washing Center (x=-95.5..-75.5 clear of background skyline, z=34)
-   */
   buildSunburstLaundromat() {
     if (this._built.laundromat || this._isDisposed) return;
     this._built.laundromat = true;
@@ -1264,11 +1282,13 @@ export class InteriorBuilder {
 
     this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, laundryGroup, '+x');
 
-    const signTex = createNeonSignTexture('SUNBURST LAUNDRY', {
-      subtext: 'WASH · DRY · FOLD · $25',
-      color: '#ffcf48',
-      accentColor: '#3cf2ff',
-    });
+    const signTex = this._trackTexture(
+      createNeonSignTexture('SUNBURST LAUNDRY', {
+        subtext: 'WASH · DRY · FOLD · $25',
+        color: '#ffcf48',
+        accentColor: '#3cf2ff',
+      })
+    );
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 2.0), new THREE.MeshBasicMaterial({ map: signTex }));
     sign.position.set(frontX + 0.42, ceilY + 0.35, cz);
     sign.rotation.y = Math.PI / 2;
@@ -1379,30 +1399,50 @@ export class InteriorBuilder {
           return;
         }
         this._adjustCredits(-25, 'Sunburst Laundromat Wash');
-        const respect = (typeof window !== 'undefined' ? window.__viceRespect || 0 : 0) + 15;
+
+        // Award +15 respect exactly once (never double-counted via both callback + event)
+        const prevRespect = typeof window !== 'undefined' ? window.__viceRespect || 0 : 0;
+        const nextRespect = prevRespect + 15;
         if (typeof window !== 'undefined') {
           window.__viceGrimeLevel = 0;
-          window.__viceRespect = respect;
         }
         const pc = this._lastContext?.playerController || (typeof window !== 'undefined' ? window.__playerController : null);
         const activeChar = pc?.getActive?.();
         if (activeChar) {
           activeChar.wetness = 0;
         }
-        this._emitEvent('vice:outfit-cleaned', { grime: 0, respect, delta: 15 });
-        this._emitEvent('vice:respect-changed', { delta: 15, total: respect });
+
+        let handledByCallback = false;
         if (typeof this._lastContext?.onOutfitCleaned === 'function') {
-          this._lastContext.onOutfitCleaned(respect, 15);
+          this._lastContext.onOutfitCleaned(nextRespect, 15);
+          handledByCallback = true;
         }
+        if (typeof window !== 'undefined') {
+          if (!handledByCallback || (window.__viceRespect || 0) === prevRespect) {
+            window.__viceRespect = nextRespect;
+          }
+        }
+        const finalRespect =
+          typeof window !== 'undefined' && typeof window.__viceRespect === 'number'
+            ? window.__viceRespect
+            : nextRespect;
+
+        this._emitEvent('vice:outfit-cleaned', {
+          grime: 0,
+          respect: finalRespect,
+          delta: 15,
+          handled: handledByCallback,
+        });
+        if (!handledByCallback) {
+          this._emitEvent('vice:respect-changed', { delta: 15, total: finalRespect });
+        }
+
         this._playEffectTone([440, 554.37, 659.25], 0.22);
-        this._showToast(`OUTFIT FRESHLY WASHED (-$25) · GRIME CLEARED · RESPECT +15 (${respect})`, 'rgba(116,255,186,0.9)');
+        this._showToast(`OUTFIT FRESHLY WASHED (-$25) · GRIME CLEARED · RESPECT +15 (${finalRespect})`, 'rgba(116,255,186,0.9)');
       },
     });
   }
 
-  /**
-   * 3. Ammu-Nation Gun Store & Shooting Range (Downtown Plaza South x=-193..-171, z=40)
-   */
   buildAmmuNation() {
     if (this._built.ammunation || this._isDisposed) return;
     this._built.ammunation = true;
@@ -1476,11 +1516,13 @@ export class InteriorBuilder {
     ammuGroup.add(transom);
     this._buildOpenDoubleGlassDoor(centerX, floorY, frontZ - 0.18, doorWidth, wallH - 1.0, ammuGroup, '-z');
 
-    const ammuSignTex = createNeonSignTexture('AMMU-NATION', {
-      subtext: 'FIREARMS · ARMOR · SHOOTING RANGE',
-      color: '#ff4b4b',
-      accentColor: '#ffd86b',
-    });
+    const ammuSignTex = this._trackTexture(
+      createNeonSignTexture('AMMU-NATION', {
+        subtext: 'FIREARMS · ARMOR · SHOOTING RANGE',
+        color: '#ff4b4b',
+        accentColor: '#ffd86b',
+      })
+    );
     const ammuSign = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 2.1), new THREE.MeshBasicMaterial({ map: ammuSignTex }));
     ammuSign.position.set(centerX, ceilY + 0.4, frontZ - 0.42);
     ammuSign.rotation.y = Math.PI;
@@ -1700,7 +1742,6 @@ export class InteriorBuilder {
               }
             }
 
-            // Single unlockWeapon() path so exact ammo is granted once
             const unlockArg = item.slot ?? item.id;
             const ammoGrant = item.ammo ?? 60;
             let unlockedOnce = false;
@@ -1736,9 +1777,6 @@ export class InteriorBuilder {
     );
   }
 
-  /**
-   * 4. Vice City National Bank (Downtown Plaza North x=-193..-171, z=-48.35..-30.35)
-   */
   buildNationalBank() {
     if (this._built.bank || this._isDisposed) return;
     this._built.bank = true;
@@ -1784,7 +1822,7 @@ export class InteriorBuilder {
     upperBlock.castShadow = true;
     upperBlock.receiveShadow = true;
     bankGroup.add(upperBlock);
-    this.cameraOccluders.push(upperBlock);
+    this._addCameraOccluder(upperBlock);
 
     for (const px of [-8.8, -4.8, 4.8, 8.8]) {
       const pilaster = new THREE.Mesh(new THREE.BoxGeometry(1.0, totalH, 0.9), marbleWallMat);
@@ -1793,11 +1831,13 @@ export class InteriorBuilder {
       bankGroup.add(pilaster);
     }
 
-    const bankSignTex = createNeonSignTexture('NATIONAL BANK', {
-      subtext: 'VICE CITY TREASURY',
-      color: '#ffd86b',
-      accentColor: '#3cf2ff',
-    });
+    const bankSignTex = this._trackTexture(
+      createNeonSignTexture('NATIONAL BANK', {
+        subtext: 'VICE CITY TREASURY',
+        color: '#ffd86b',
+        accentColor: '#3cf2ff',
+      })
+    );
     const bankSignBack = new THREE.Mesh(new THREE.BoxGeometry(12.6, 2.8, 0.32), darkMarbleMat);
     bankSignBack.position.set(centerX, 7.6, frontZ + 0.16);
     const bankSign = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 2.55), new THREE.MeshBasicMaterial({ map: bankSignTex }));
@@ -1968,10 +2008,6 @@ export class InteriorBuilder {
     );
   }
 
-  /**
-   * 5. Starlight Safehouse Mansion (x=-96.5..-75.5 clear of background skyline, z=-36, full 4.2m open double door)
-   * Includes a real cloned .glb sports car inside the Safehouse garage.
-   */
   buildStarlightSafehouse() {
     if (this._built.safehouse || this._isDisposed) return;
     this._built.safehouse = true;
@@ -2038,11 +2074,13 @@ export class InteriorBuilder {
 
     this._buildOpenDoubleGlassDoor(frontX + 0.18, floorY, cz, doorWidth, wallH - 1.0, safeGroup, '+x');
 
-    const safeSignTex = createNeonSignTexture('STARLIGHT MANSION', {
-      subtext: 'SAFEHOUSE · TV · WARDROBE · GARAGE',
-      color: '#3cf2ff',
-      accentColor: '#ff9f43',
-    });
+    const safeSignTex = this._trackTexture(
+      createNeonSignTexture('STARLIGHT MANSION', {
+        subtext: 'SAFEHOUSE · TV · WARDROBE · GARAGE',
+        color: '#3cf2ff',
+        accentColor: '#ff9f43',
+      })
+    );
     const safeSign = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 2.0), new THREE.MeshBasicMaterial({ map: safeSignTex }));
     safeSign.position.set(frontX + 0.42, ceilY + 0.35, cz);
     safeSign.rotation.y = Math.PI / 2;
@@ -2075,8 +2113,7 @@ export class InteriorBuilder {
     safeGroup.add(tvFrame);
 
     this._tvCanvas = document.createElement('canvas');
-    this._tvCanvas.width = 512;
-    this._tvCanvas.height = 288;
+    this._tvCanvas.width = 512;    this._tvCanvas.height = 288;
     this._tvCtx = this._tvCanvas.getContext('2d');
     this._tvTex = this._trackTexture(new THREE.CanvasTexture(this._tvCanvas));
     const tvScreen = new THREE.Mesh(
@@ -2205,7 +2242,6 @@ export class InteriorBuilder {
     garFloor.position.set(garX, floorY + 0.03, garZ);
     safeGroup.add(garFloor);
 
-    // Real cloned .glb sports car parked inside Starlight Safehouse Garage
     const garageCarAnchor = new THREE.Group();
     garageCarAnchor.name = 'SafehouseGarageSportsCar';
     garageCarAnchor.position.set(garX - 0.5, floorY + 0.04, garZ);
@@ -2305,10 +2341,6 @@ export class InteriorBuilder {
     this._tvTex.needsUpdate = true;
   }
 
-  /**
-   * 6. Club Vice nightlife interior (x=24.35..42.35 west of seawall 43.32, z=-40)
-   * Populated with Rocketbox DJ, Bartender & Dance-Floor Dancers.
-   */
   buildClubVice() {
     if (this._built.club || this._isDisposed) return;
     this._built.club = true;
@@ -2369,11 +2401,13 @@ export class InteriorBuilder {
     shellGroup.add(transom);
     this._buildOpenDoubleGlassDoor(frontX - 0.18, floorY, cz, doorWidth, wallH - 1.0, shellGroup, '-x');
 
-    const clubSignTex = createNeonSignTexture('CLUB VICE', {
-      subtext: 'VIP LOUNGE · NIGHTLIFE',
-      color: '#ff4eb8',
-      accentColor: '#3cf2ff',
-    });
+    const clubSignTex = this._trackTexture(
+      createNeonSignTexture('CLUB VICE', {
+        subtext: 'VIP LOUNGE · NIGHTLIFE',
+        color: '#ff4eb8',
+        accentColor: '#3cf2ff',
+      })
+    );
     const clubSign = new THREE.Mesh(new THREE.PlaneGeometry(7.8, 1.9), new THREE.MeshBasicMaterial({ map: clubSignTex }));
     clubSign.position.set(frontX - 0.42, ceilY + 0.4, cz);
     clubSign.rotation.y = -Math.PI / 2;
@@ -2835,7 +2869,35 @@ export class InteriorBuilder {
       this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
-    this._disposablesTextures.forEach((tex) => tex.dispose());
+
+    for (const obs of this._ownedObstacles) {
+      const idx = this.obstacles.indexOf(obs);
+      if (idx !== -1) this.obstacles.splice(idx, 1);
+    }
+    this._ownedObstacles.length = 0;
+
+    for (const box of this._ownedBoxObstacles) {
+      const idx = this.boxObstacles.indexOf(box);
+      if (idx !== -1) this.boxObstacles.splice(idx, 1);
+    }
+    this._ownedBoxObstacles.length = 0;
+
+    for (const occ of this._ownedOccluders) {
+      const idx = this.cameraOccluders.indexOf(occ);
+      if (idx !== -1) this.cameraOccluders.splice(idx, 1);
+    }
+    this._ownedOccluders.length = 0;
+
+    this.interactables.length = 0;
+    this.zones.length = 0;
+
+    if (this.stuccoTex) {
+      disposePbrTextureSet(this.stuccoTex);
+      this.stuccoTex = null;
+    }
+    this._disposablesTextures.forEach((tex) => tex?.dispose?.());
+    this._disposablesTextures.length = 0;
+
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {

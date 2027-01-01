@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import {
   buildSemanticBoneMap,
@@ -46,7 +45,7 @@ function isNpcAliveAndVisible(npc) {
 }
 
 /**
- * Controls the B-key Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
+ * Controls the [B] Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
  * strict guards blocking the wheel while driving, flying, swimming, or inside modals,
  * hidden/none display when closed so CombatSystem never blocks shooting,
  * pre-allocated DOM nodes & smartphone prop materials (with complete GPU cleanup on dispose),
@@ -183,8 +182,8 @@ export class EmoteController {
 
     const centerLabel = document.createElement('div');
     centerLabel.innerHTML =
-      '<div style="font-size:11px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;text-transform:uppercase;">EMOTES</div>' +
-      '<div style="font-size:10px;letter-spacing:0.12em;color:rgba(238,240,244,0.58);margin-top:4px;text-transform:uppercase;">1-6 · [B]</div>';
+      '<div style="font-size:11px;letter-spacing:0.16em;color:#d4b26a;font-weight:600;text-transform:uppercase;">[B] EMOTES</div>' +
+      '<div style="font-size:10px;letter-spacing:0.12em;color:rgba(238,240,244,0.58);margin-top:4px;text-transform:uppercase;">1-6 · KEYB</div>';
     Object.assign(centerLabel.style, {
       position: 'absolute',
       left: '50%',

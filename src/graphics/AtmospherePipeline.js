@@ -90,7 +90,7 @@ const GodRaysShader = {
 
     void main() {
       vec4 base = texture2D(tDiffuse, vUv);
-      if (uIntensity <= 0.005) {
+      if (uIntensity <= 0.004) {
         gl_FragColor = base;
         return;
       }
@@ -139,6 +139,7 @@ const FilmGradeShader = {
     uSaturation: { value: 1.04 },
     uContrast: { value: 1.03 },
     uVignette: { value: 0.22 },
+    uSpeedVignette: { value: 0.0 },
     uUnderwaterMix: { value: 0.0 },
     uAerialHazeColor: { value: new THREE.Color('#9cb9cc') },
     uAerialHazeStrength: { value: 0.09 },
@@ -159,6 +160,7 @@ const FilmGradeShader = {
     uniform float uSaturation;
     uniform float uContrast;
     uniform float uVignette;
+    uniform float uSpeedVignette;
     uniform float uUnderwaterMix;
     uniform vec3 uAerialHazeColor;
     uniform float uAerialHazeStrength;
@@ -196,8 +198,11 @@ const FilmGradeShader = {
         col = mix(col, col * vec3(0.45, 0.92, 1.15) + deepAqua * 0.14, uUnderwaterMix);
       }
 
-      float edge = smoothstep(0.35, 0.82, length(vUv - 0.5));
-      col *= 1.0 - edge * (uVignette + uUnderwaterMix * 0.18);
+      float centerDist = length(vUv - 0.5);
+      float edge = smoothstep(0.35, 0.82, centerDist);
+      float speedEdge = smoothstep(0.26, 0.84, centerDist);
+      float totalVignette = edge * (uVignette + uUnderwaterMix * 0.18) + speedEdge * clamp(uSpeedVignette, 0.0, 1.0) * 0.24;
+      col *= 1.0 - clamp(totalVignette, 0.0, 0.68);
 
       gl_FragColor = vec4(col, src.a);
     }
@@ -207,10 +212,10 @@ const FilmGradeShader = {
 /**
  * Grounded Leonida / GTA 6 Atmosphere & Post-Processing Pipeline:
  * - Authentic warm 3800K-4300K coastal sunlight + cool sky-blue hemisphere shadow bounce
- * - Soft horizon aerial perspective haze (zero purple/magenta street washout)
+ * - Smooth uSunScreen fading when looking away or when godRaysPass is disabled
+ * - Subtle peripheral optical speed-vignette uniform support during sprinting (`setSpeedVignette`)
  * - Dynamic time-of-day PMREM cubemap rebaking with neutral warm ground & tropical sky reflections
- * - Smooth cosine twilight transitions (no hard sun->moon flip)
- * - Camera-centered volumetric sky (X, Y, Z) & clamped ACES filmic bloom (threshold 1.28)
+ * - Clean scene.environment & scene light teardown in `dispose()`
  */
 export class AtmospherePipeline {
   constructor(renderer, scene, camera, { quality = 'high' } = {}) {
@@ -255,6 +260,8 @@ export class AtmospherePipeline {
     this._godRayMult = 1.0;
     this._nightFactor = 0.0;
     this._stormFactor = 0.0;
+    this._speedVignetteTarget = 0.0;
+    this._speedVignetteCurrent = 0.0;
 
     this._atmoFogColor = new THREE.Color('#9cb8cc');
     this._atmoFogDensity = 0.0028;
@@ -263,6 +270,8 @@ export class AtmospherePipeline {
 
     this._sunWorld = new THREE.Vector3();
     this._sunProjected = new THREE.Vector3();
+    this._sunScreenSmoothed = new THREE.Vector2(0.5, 0.5);
+    this._sunScreenTarget = new THREE.Vector2(0.5, 0.5);
     this._camForward = new THREE.Vector3();
     this._shadowRight = new THREE.Vector3();
     this._shadowUp = new THREE.Vector3();
@@ -326,10 +335,6 @@ export class AtmospherePipeline {
     this.forcePMREMBake();
   }
 
-  /**
-   * Re-bakes the PMREM cubemap from live Leonida coastal sky & neutral ground bounce
-   * so vehicle clearcoats, glass, and wet streets reflect authentic sky/sun tones.
-   */
   forcePMREMBake() {
     if (!this._pmremGenerator || !this._envScene || !this._envSky || !this.skyUniforms) return;
 
@@ -352,28 +357,24 @@ export class AtmospherePipeline {
     const night = src.uNightFactor.value;
     const storm = src.uStormFactor.value;
 
-    // West bounce: natural golden-hour horizon or cool coastal twilight
     this._bounceWest.material.color
       .copy(src.uHorizonColor.value)
       .lerp(this._tmpColor.set('#2c4d7a'), night * 0.78)
       .lerp(this._tmpColor.set('#4c5766'), storm * 0.75)
       .multiplyScalar(0.78 - night * 0.36);
 
-    // East bounce: sunlit Atlantic turquoise sky bounce
     this._bounceEast.material.color
       .copy(src.uOceanBounce.value)
       .lerp(this._tmpColor.set('#5ab0d4'), (1.0 - night) * (1.0 - storm) * 0.5)
       .lerp(this._tmpColor.set('#1d4b6e'), night * 0.5)
       .multiplyScalar(0.88 - night * 0.34);
 
-    // North/sky-key bounce: solar warmth or overcast skylight
     this._bounceNorth.material.color
       .copy(src.uSunGlowColor.value)
       .lerp(src.uZenithColor.value, night * 0.78)
       .lerp(this._tmpColor.set('#5d6878'), storm * 0.76)
       .multiplyScalar(0.82 - night * 0.42);
 
-    // Ground bounce: warm coastal sand / concrete slate (never magenta)
     this._bounceGround.material.color
       .set('#484744')
       .lerp(this._tmpColor.set('#141b26'), night * 0.85)
@@ -415,7 +416,6 @@ export class AtmospherePipeline {
   }
 
   _buildLights() {
-    // 4000K warm Leonida coastal directional sun
     this.sunLight = new THREE.DirectionalLight('#ffbe7d', 3.15);
     this.sunLight.position.copy(LIGHT_DIR).multiplyScalar(LIGHT_DISTANCE);
     this.sunLight.castShadow = true;
@@ -431,11 +431,9 @@ export class AtmospherePipeline {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Natural cool sky-blue hemisphere shadow bounce + neutral warm-slate ground
     this.hemiLight = new THREE.HemisphereLight('#6ca8e0', '#383d46', 1.25);
     this.scene.add(this.hemiLight);
 
-    // Subtle Atlantic coastal skylight rim
     this.rimLight = new THREE.DirectionalLight('#84d4f2', 0.36);
     this.rimLight.position.set(60, 28, 36);
     this.scene.add(this.rimLight);
@@ -507,6 +505,13 @@ export class AtmospherePipeline {
         this.scene.fog.density = this._atmoFogDensity;
       }
     }
+  }
+
+  /**
+   * Sets the peripheral optical sprint speed-vignette (0..1), smoothly damped per frame.
+   */
+  setSpeedVignette(amount = 0) {
+    this._speedVignetteTarget = THREE.MathUtils.clamp(Number(amount) || 0, 0, 1);
   }
 
   applyEnvironmentState(state) {
@@ -616,15 +621,21 @@ export class AtmospherePipeline {
     this.forcePMREMBake();
   }
 
-  update(elapsed, focusPos) {
+  update(elapsed, focusPos, sprintAmount = null) {
+    const prevElapsed = this._elapsedNow;
+    const dt = Math.min(Math.max(elapsed - prevElapsed, 0.001), 0.1);
     this._elapsedNow = elapsed;
+
+    if (sprintAmount !== null && sprintAmount !== undefined) {
+      this.setSpeedVignette(sprintAmount);
+    }
+
     if (this.skyUniforms) {
       this.skyUniforms.uTime.value = elapsed;
     }
     if (focusPos && this.sunLight) {
       this._followShadow(focusPos);
     }
-    // Track full camera X, Y, Z position so horizon & planet-curved clouds align at any altitude
     if (this.skyMesh) {
       if (this.camera && this.camera.position) {
         this.skyMesh.position.copy(this.camera.position);
@@ -632,32 +643,69 @@ export class AtmospherePipeline {
         this.skyMesh.position.set(focusPos.x, focusPos.y || 0, focusPos.z);
       }
     }
-    if (this.godRaysPass && this.godRaysPass.enabled) {
-      this._camForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
 
-      const sunFade = cosineStep(-0.05, 0.11, this._activeSunDir.y);
-      const moonFade = cosineStep(-0.05, 0.12, this._activeMoonDir.y) * (1.0 - sunFade);
+    // Smooth optical sprint speed-vignette
+    if (this.gradePass) {
+      const vigRate = 1.0 - Math.exp(-dt * 10.0);
+      this._speedVignetteCurrent = THREE.MathUtils.lerp(
+        this._speedVignetteCurrent,
+        this._speedVignetteTarget,
+        vigRate
+      );
+      this.gradePass.uniforms.uSpeedVignette.value = this._speedVignetteCurrent;
+    }
 
-      const useSun = sunFade >= moonFade;
-      const activeDisc = useSun ? this._activeSunDir : this._activeMoonDir;
-      const discFade = useSun ? sunFade : moonFade * 0.42;
+    // Smoothly project and fade uSunScreen when looking away or when godRaysPass is off
+    const raysEnabled = Boolean(this.godRaysPass && this.godRaysPass.enabled);
+    const sunFade = cosineStep(-0.05, 0.11, this._activeSunDir.y);
+    const moonFade = cosineStep(-0.05, 0.12, this._activeMoonDir.y) * (1.0 - sunFade);
+    const useSun = sunFade >= moonFade;
+    const activeDisc = useSun ? this._activeSunDir : this._activeMoonDir;
+    const discFade = useSun ? sunFade : moonFade * 0.42;
 
-      const facing = Math.max(0, this._camForward.dot(activeDisc));
-      if (facing > 0.02 && discFade > 0.005 && !this._underwaterActive) {
-        this._sunWorld.copy(this.camera.position).addScaledVector(activeDisc, 500);
-        this._sunProjected.copy(this._sunWorld).project(this.camera);
-        const sx = this._sunProjected.x * 0.5 + 0.5;
-        const sy = this._sunProjected.y * 0.5 + 0.5;
-        this.godRaysPass.uniforms.uSunScreen.value.set(sx, sy);
-        if (this.gradePass) {
-          this.gradePass.uniforms.uSunScreen.value.set(sx, sy);
+    this._camForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const facing = Math.max(0, this._camForward.dot(activeDisc));
+    const facingBlend = THREE.MathUtils.smoothstep(facing, 0.0, 0.25);
+
+    if (raysEnabled && facing > 0.005 && discFade > 0.005 && !this._underwaterActive) {
+      this._sunWorld.copy(this.camera.position).addScaledVector(activeDisc, 500);
+      this._sunProjected.copy(this._sunWorld).project(this.camera);
+      const rawX = THREE.MathUtils.clamp(this._sunProjected.x * 0.5 + 0.5, -0.35, 1.35);
+      const rawY = THREE.MathUtils.clamp(this._sunProjected.y * 0.5 + 0.5, -0.35, 1.35);
+      this._sunScreenTarget.set(
+        THREE.MathUtils.lerp(0.5, rawX, facingBlend),
+        THREE.MathUtils.lerp(0.5, rawY, facingBlend)
+      );
+
+      const strengthScale = this.quality === 'medium' ? 0.72 : 1.0;
+      const targetIntensity =
+        Math.pow(facing, 1.35) * facingBlend * strengthScale * this._godRayMult * discFade;
+      this.godRaysPass.uniforms.uIntensity.value = THREE.MathUtils.lerp(
+        this.godRaysPass.uniforms.uIntensity.value,
+        targetIntensity,
+        1.0 - Math.exp(-dt * 12.0)
+      );
+    } else {
+      this._sunScreenTarget.set(0.5, 0.5);
+      if (this.godRaysPass) {
+        this.godRaysPass.uniforms.uIntensity.value = THREE.MathUtils.lerp(
+          this.godRaysPass.uniforms.uIntensity.value,
+          0.0,
+          1.0 - Math.exp(-dt * 10.0)
+        );
+        if (this.godRaysPass.uniforms.uIntensity.value < 0.001) {
+          this.godRaysPass.uniforms.uIntensity.value = 0.0;
         }
-        const strengthScale = this.quality === 'medium' ? 0.72 : 1.0;
-        this.godRaysPass.uniforms.uIntensity.value =
-          Math.pow(facing, 1.35) * strengthScale * this._godRayMult * discFade;
-      } else {
-        this.godRaysPass.uniforms.uIntensity.value = 0;
       }
+    }
+
+    const screenBlend = 1.0 - Math.exp(-dt * 12.0);
+    this._sunScreenSmoothed.lerp(this._sunScreenTarget, screenBlend);
+    if (this.godRaysPass) {
+      this.godRaysPass.uniforms.uSunScreen.value.copy(this._sunScreenSmoothed);
+    }
+    if (this.gradePass) {
+      this.gradePass.uniforms.uSunScreen.value.copy(this._sunScreenSmoothed);
     }
   }
 
@@ -705,7 +753,21 @@ export class AtmospherePipeline {
   }
 
   dispose() {
+    if (this.scene) {
+      if (this.scene.environment === this.envRenderTarget?.texture) {
+        this.scene.environment = null;
+      }
+      if (this.skyMesh) this.scene.remove(this.skyMesh);
+      if (this.sunLight) {
+        this.scene.remove(this.sunLight);
+        if (this.sunLight.target) this.scene.remove(this.sunLight.target);
+      }
+      if (this.hemiLight) this.scene.remove(this.hemiLight);
+      if (this.rimLight) this.scene.remove(this.rimLight);
+    }
+
     this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     this._pmremGenerator?.dispose();
     this._envSky?.dispose();
     for (const b of [this._bounceWest, this._bounceEast, this._bounceNorth, this._bounceGround]) {
@@ -722,6 +784,9 @@ export class AtmospherePipeline {
     this.outputPass?.dispose();
     this.composer?.dispose();
     this.sunLight?.shadow.map?.dispose();
+    this.sunLight?.dispose?.();
+    this.hemiLight?.dispose?.();
+    this.rimLight?.dispose?.();
     this.volumetricSky?.dispose();
   }
 }

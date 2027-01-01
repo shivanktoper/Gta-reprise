@@ -1,4 +1,3 @@
-
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import {
@@ -203,7 +202,6 @@ const STORY_NPCS = [
   },
 ];
 
-// Dedicated ambient routine zones: Diner patio, Club Vice lounge, Boardwalk benches, Sidewalk plazas
 const AMBIENT_SPOTS = [
   { x: 18.2, z: 32.5, yaw: -1.57, routine: 'sit', zone: 'diner' },
   { x: 18.2, z: 39.2, yaw: -1.57, routine: 'drink', zone: 'diner' },
@@ -220,7 +218,9 @@ const AMBIENT_SPOTS = [
 /**
  * Living Rocketbox Pedestrian Crowd Manager:
  * - Zero frozen A-posed NPCs (every spawned NPC guarantees hydrated idle/walk/ambient clips and frame-0 mixer update)
+ * - Avoids cylinder obstacles AND building AABB `boxObstacles` cleanly
  * - Activates sit_*, phone_*, talk, drink, and detailed 8-ribbed handheld umbrellas during rain
+ * - Restores patched `onBeforeRender` callbacks cleanly on upgrade & dispose
  * - Zero female facial stubble shaders or meshes
  * - Yields to traffic cars & active VCPD sirens, flees gunfire, and protects Story NPCs
  */
@@ -385,14 +385,12 @@ export class CrowdManager {
     const umbrella = new THREE.Group();
     umbrella.name = 'HandheldRibbedUmbrella';
 
-    // Handle grip + J-hook
     const grip = new THREE.Mesh(this._sharedPropGeos.umbrellaHandleGrip, this._sharedPropMats.umbrellaHandle);
     grip.position.y = -0.02;
     const hook = new THREE.Mesh(this._sharedPropGeos.umbrellaHook, this._sharedPropMats.umbrellaHandle);
     hook.rotation.z = Math.PI;
     hook.position.set(0.026, -0.075, 0);
 
-    // Metallic shaft + runner collar + top ferrule tip
     const pole = new THREE.Mesh(this._sharedPropGeos.umbrellaPole, this._sharedPropMats.umbrellaPole);
     pole.position.y = 0.43;
     const runner = new THREE.Mesh(this._sharedPropGeos.umbrellaRunner, this._sharedPropMats.umbrellaRib);
@@ -400,7 +398,6 @@ export class CrowdManager {
     const tip = new THREE.Mesh(this._sharedPropGeos.umbrellaTip, this._sharedPropMats.umbrellaPole);
     tip.position.y = 0.90;
 
-    // Multi-panel canopy + inner darker lining
     const canopyMat = this._sharedPropMats.umbrellaCanopies[npcIndex % this._sharedPropMats.umbrellaCanopies.length];
     const canopy = new THREE.Mesh(this._sharedPropGeos.umbrellaCanopy, canopyMat);
     canopy.position.y = 0.785;
@@ -409,7 +406,6 @@ export class CrowdManager {
     const lining = new THREE.Mesh(this._sharedPropGeos.umbrellaInnerLining, this._sharedPropMats.umbrellaLining);
     lining.position.y = 0.783;
 
-    // 8 structural ribs & diagonal stretchers matching the 8-sided canopy
     const ribsGroup = new THREE.Group();
     const ribCount = 8;
     const apexY = 0.885;
@@ -445,8 +441,18 @@ export class CrowdManager {
     return umbrella;
   }
 
+  _restoreAmbientRenderHook(npc) {
+    const hook = npc?._ambientRenderHook;
+    if (!hook) return;
+    if (hook.sm) {
+      hook.sm.onBeforeRender = hook.prev || (() => {});
+    }
+    npc._ambientRenderHook = null;
+  }
+
   _attachNpcAmbientProps(npc) {
     if (!npc?.pivot) return;
+    this._restoreAmbientRenderHook(npc);
     const bm = npc.clone?.boneMap || buildSemanticBoneMap(npc.pivot).boneMap;
     npc.boneMap = bm;
     const rHand = bm?.rightHand || bm?.rightLowerArm;
@@ -481,6 +487,7 @@ export class CrowdManager {
     if (sm) {
       const prev = sm.onBeforeRender;
       const self = this;
+      npc._ambientRenderHook = { sm, prev };
       sm.onBeforeRender = function (...args) {
         if (!npc.dead && npc.pivot.visible) {
           self._applyAmbientRoutineOverlay(npc);
@@ -728,6 +735,7 @@ export class CrowdManager {
   _upgradePedestrianWithCast(npc, newRig, roleKey) {
     if (!npc || !newRig || !newRig.hasSkeleton) return;
     this._ensureTemplateHasClips(newRig);
+    this._restoreAmbientRenderHook(npc);
 
     const oldPos = npc.pivot.position.clone();
     const oldYaw = npc.yaw;
@@ -993,6 +1001,55 @@ export class CrowdManager {
     }
   }
 
+  _avoidBoxObstacles(pos, vx, vz, applyPush = false) {
+    const boxes = this.boxObstacles;
+    if (!boxes || boxes.length === 0) return { vx, vz };
+    const charR = 0.42;
+    const steerR = 1.1;
+    let outVx = vx;
+    let outVz = vz;
+
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (!b) continue;
+      const minY = b.minY ?? -2;
+      const maxY = b.maxY ?? 24;
+      if (pos.y + 1.6 < minY || pos.y > maxY + 0.05) continue;
+
+      const cx = THREE.MathUtils.clamp(pos.x, b.minX, b.maxX);
+      const cz = THREE.MathUtils.clamp(pos.z, b.minZ, b.maxZ);
+      const dx = pos.x - cx;
+      const dz = pos.z - cz;
+      const d2 = dx * dx + dz * dz;
+
+      if (d2 === 0 && applyPush) {
+        const dLeft = pos.x - b.minX;
+        const dRight = b.maxX - pos.x;
+        const dTop = pos.z - b.minZ;
+        const dBot = b.maxZ - pos.z;
+        const m = Math.min(dLeft, dRight, dTop, dBot);
+        if (m === dLeft) pos.x = b.minX - charR;
+        else if (m === dRight) pos.x = b.maxX + charR;
+        else if (m === dTop) pos.z = b.minZ - charR;
+        else pos.z = b.maxZ + charR;
+      } else if (d2 < steerR * steerR && d2 > 0) {
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const nz = dz / d;
+
+        if (applyPush && d < charR) {
+          pos.x = cx + nx * charR;
+          pos.z = cz + nz * charR;
+        }
+
+        const weight = (steerR - d) / steerR;
+        outVx += nx * weight * 2.2;
+        outVz += nz * weight * 2.2;
+      }
+    }
+    return { vx: outVx, vz: outVz };
+  }
+
   update(
     dt,
     {
@@ -1002,6 +1059,7 @@ export class CrowdManager {
       carPos = null,
       inVehicle = false,
       extraObstacles = null,
+      boxObstacles = null,
       isRaining = null,
       trafficVehicles = null,
       policeCruisers = null,
@@ -1009,6 +1067,7 @@ export class CrowdManager {
       gunfirePos = null,
     } = {}
   ) {
+    if (boxObstacles) this.boxObstacles = boxObstacles;
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this._elapsed += safeDt;
     if (this.npcs.length === 0) return;
@@ -1256,6 +1315,10 @@ export class CrowdManager {
         }
       }
 
+      const boxSteered = this._avoidBoxObstacles(pos, steerX, steerZ, false);
+      steerX = boxSteered.vx;
+      steerZ = boxSteered.vz;
+
       let vx = dirX + steerX * 0.72;
       let vz = dirZ + steerZ * 0.72;
       const vLen = Math.hypot(vx, vz);
@@ -1296,6 +1359,8 @@ export class CrowdManager {
         }
       }
 
+      this._avoidBoxObstacles(pos, 0, 0, true);
+
       pos.x = THREE.MathUtils.clamp(pos.x, WORLD.bounds.minX + 0.5, Math.min(WORLD.bounds.maxX - 4, 61.5));
       pos.z = THREE.MathUtils.clamp(pos.z, WORLD.bounds.minZ + 1, WORLD.bounds.maxZ - 1);
       pos.y = THREE.MathUtils.lerp(pos.y, sampleGroundHeight(pos.x, pos.z), Math.min(1, safeDt * 12));
@@ -1334,6 +1399,7 @@ export class CrowdManager {
     }
     this.interaction?.dispose();
     for (const npc of this.npcs) {
+      this._restoreAmbientRenderHook(npc);
       npc.animator.dispose();
       npc.clone.dispose();
     }

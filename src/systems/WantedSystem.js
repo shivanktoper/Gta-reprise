@@ -37,7 +37,8 @@ const CRUISER_OCEAN_MAX_X = BEACH_SHORELINE_X - 3.0;
  * - 3★:    Solid Cannon-es Roadblocks + oriented Spike Strips (including East-West yaw alignment)
  *          + Primary VCPD Attack Helicopter overhead
  * - 4★–5★: Heavy Armored SWAT Tactical Vans (with Rocketbox SWAT deployment)
- *          + Dual independent shootable VCPD Attack Helicopters with Rappel Ropes & rappelling SWAT officers
+ *          + Dual independent shootable VCPD Attack Helicopters with per-slot `_heliCooldowns = [0, 0]`,
+ *            Rappel Ropes & rappelling SWAT officers
  * - Evasion LOS Stealth Cone Radar HUD showing live police sight cones, crouch/cover stealth
  *   reduction, and SPOTTED vs EVADING line-of-sight state
  * - Cleanly supports Safehouse reduceWantedGradually(seconds) & clearWanted()
@@ -71,7 +72,7 @@ export class WantedSystem {
     this.onEvaded = null;
     this.onPlayerHit = null;
 
-    this._heliRespawnCooldown = 0;
+    this._heliCooldowns = [0, 0];
     this._tireBlowoutTimer = 0;
     this._pitCooldown = 0;
     this._rappelCooldown = 0;
@@ -97,6 +98,8 @@ export class WantedSystem {
       spikeCone: new THREE.ConeGeometry(0.03, 0.14, 5),
       vanHull: new THREE.BoxGeometry(2.25, 1.75, 5.6),
       vanCab: new THREE.BoxGeometry(2.15, 1.35, 1.45),
+      vanWindshield: new THREE.BoxGeometry(1.85, 0.55, 0.12),
+      vanStripe: new THREE.BoxGeometry(2.28, 0.22, 4.4),
       vanWheel: new THREE.CylinderGeometry(0.42, 0.42, 0.3, 12),
       ropeGeo: new THREE.CylinderGeometry(0.025, 0.025, 1.0, 6),
     };
@@ -347,16 +350,10 @@ export class WantedSystem {
     cab.position.set(0, 1.05, 2.7);
     cab.castShadow = true;
 
-    const windshield = new THREE.Mesh(
-      new THREE.BoxGeometry(1.85, 0.55, 0.12),
-      this._sharedMats.heliGlass
-    );
+    const windshield = new THREE.Mesh(this._sharedGeos.vanWindshield, this._sharedMats.heliGlass);
     windshield.position.set(0, 1.38, 3.4);
 
-    const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(2.28, 0.22, 4.4),
-      this._sharedMats.heliStripe
-    );
+    const stripe = new THREE.Mesh(this._sharedGeos.vanStripe, this._sharedMats.heliStripe);
     stripe.position.set(0, 1.15, -0.1);
 
     const barGroup = new THREE.Group();
@@ -453,17 +450,18 @@ export class WantedSystem {
   onHelicopterShotDown(cooldown = 35.0, downedHeli = null) {
     const cd = Math.max(0, Number(cooldown) || 35.0);
     if (downedHeli && downedHeli.root) {
+      const hIdx = this.helis.indexOf(downedHeli);
       downedHeli.root.visible = false;
       downedHeli.hp = 240;
       downedHeli.spawnedForStars = false;
       downedHeli.respawnCooldown = cd;
-      const anyVisible = this.helis.some((h) => h?.root?.visible);
-      if (!anyVisible) {
-        this._heliRespawnCooldown = cd;
+      if (hIdx >= 0) {
+        this._heliCooldowns[hIdx] = cd;
       }
     } else {
-      this._heliRespawnCooldown = cd;
-      for (const h of this.helis) {
+      for (let i = 0; i < this.helis.length; i++) {
+        const h = this.helis[i];
+        this._heliCooldowns[i] = cd;
         if (h?.root) {
           h.root.visible = false;
           h.hp = 240;
@@ -947,7 +945,6 @@ export class WantedSystem {
       this._syncRoadblockColliders();
     }
 
-    // Spike strips at 3★+: align perpendicular to road & offset along travel axis (X for E-W, Z for N-S)
     const targetSpikes = clamped >= 3 ? Math.min(3, clamped - 1) : 0;
     while (this.spikeStrips.length > targetSpikes) {
       const sp = this.spikeStrips.pop();
@@ -962,7 +959,6 @@ export class WantedSystem {
       this.spikeStrips.push(this._createSpikeStrip(sx, sz, site.yaw));
     }
 
-    // SWAT Tactical Vans at 4★–5★
     const targetVans = clamped >= 4 ? (clamped === 5 ? 2 : 1) : 0;
     while (this.swatVans.length > targetVans) {
       const v = this.swatVans.pop();
@@ -980,7 +976,7 @@ export class WantedSystem {
       this.swatVans.push(van);
     }
 
-    // Dual Helicopters (1 at 3★, 2 at 4★–5★) with independent per-unit respawnCooldown
+    // Dual Helicopters (1 at 3★, 2 at 4★–5★) with strictly independent per-slot _heliCooldowns
     for (let hIdx = 0; hIdx < this.helis.length; hIdx++) {
       const hObj = this.helis[hIdx];
       const needed = hIdx === 0 ? clamped >= 3 : clamped >= 4;
@@ -988,14 +984,16 @@ export class WantedSystem {
         hObj.hp = 240;
         hObj.spawnedForStars = false;
         hObj.respawnCooldown = 0;
+        this._heliCooldowns[hIdx] = 0;
       }
-      const canShow = needed && (hObj.respawnCooldown || 0) <= 0 && this._heliRespawnCooldown <= 0;
+      const canShow = needed && (this._heliCooldowns[hIdx] || 0) <= 0;
       hObj.root.visible = canShow;
     }
 
     if (clamped === 0) {
       this.sirenLight.intensity = 0;
-      this._heliRespawnCooldown = 0;
+      this._heliCooldowns[0] = 0;
+      this._heliCooldowns[1] = 0;
       this._tireBlowoutTimer = 0;
       for (const h of this.helis) {
         h.spawnedForStars = false;
@@ -1145,7 +1143,6 @@ export class WantedSystem {
 
     pos.x = nx;
     pos.z = nz;
-    // Always run ocean & map-bounds clamp AFTER obstacle push loops
     this._clampOceanAndBounds(pos);
   }
 
@@ -1285,7 +1282,6 @@ export class WantedSystem {
     c.root.position.z += fwdZ * c.speed * safeDt;
     this._resolveCruiserCollisions(c.root.position);
 
-    // PIT Maneuver against driving player vehicle at 2★+ using true world-space rear-quarter offset
     if (
       !c.isSwatVan &&
       this.stars >= 2 &&
@@ -1325,7 +1321,6 @@ export class WantedSystem {
       }
     }
 
-    // SWAT Tactical Van deploys armed Rocketbox SWAT team when close
     if (c.isSwatVan && !c.disembarked && distToPlayer < 22.0) {
       c.disembarked = true;
       const cs = this.combatSystem || (typeof window !== 'undefined' ? window.__combatSystem : null);
@@ -1388,11 +1383,12 @@ export class WantedSystem {
 
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
-    if (this._heliRespawnCooldown > 0) {
-      this._heliRespawnCooldown = Math.max(0, this._heliRespawnCooldown - safeDt);
-    }
-    for (const hObj of this.helis) {
-      if (hObj.respawnCooldown > 0) {
+    for (let hIdx = 0; hIdx < this.helis.length; hIdx++) {
+      if (this._heliCooldowns[hIdx] > 0) {
+        this._heliCooldowns[hIdx] = Math.max(0, this._heliCooldowns[hIdx] - safeDt);
+      }
+      const hObj = this.helis[hIdx];
+      if (hObj && hObj.respawnCooldown > 0) {
         hObj.respawnCooldown = Math.max(0, hObj.respawnCooldown - safeDt);
       }
     }
@@ -1457,7 +1453,6 @@ export class WantedSystem {
     const isStealthy = Boolean(activeHero && (activeHero.isCrouching || activeHero.inCover));
     const vp = typeof window !== 'undefined' ? window.__vehiclePhysics : null;
 
-    // Spike Strip Tire Blowout physics
     for (const sp of this.spikeStrips) {
       if (sp.hitCooldown > 0) sp.hitCooldown = Math.max(0, sp.hitCooldown - safeDt);
       if (vp?.state === 'driving' && vp.chassisBody && sp.hitCooldown <= 0) {
@@ -1533,12 +1528,11 @@ export class WantedSystem {
       if (distToPlayer < minDist) minDist = distToPlayer;
     }
 
-    // Dual VCPD Helicopters (each tracked independently) + Rappelling SWAT
     let closestHeliDist = Infinity;
     for (let hIdx = 0; hIdx < this.helis.length; hIdx++) {
       const hObj = this.helis[hIdx];
       const needed = hIdx === 0 ? this.stars >= 3 : this.stars >= 4;
-      if (!needed || !hObj?.root || this._heliRespawnCooldown > 0 || (hObj.respawnCooldown || 0) > 0) {
+      if (!needed || !hObj?.root || (this._heliCooldowns[hIdx] || 0) > 0) {
         if (hObj?.root) hObj.root.visible = false;
         continue;
       }
@@ -1675,8 +1669,11 @@ export class WantedSystem {
       this._removePursuitPhysicsBody(v);
       this.group.remove(v.root);
     }
+    this.swatVans.length = 0;
     for (const sp of this.spikeStrips) this.group.remove(sp.root);
+    this.spikeStrips.length = 0;
     for (const rb of this.roadblocks) rb.dispose?.();
+    this.roadblocks.length = 0;
     for (const t of this._heliTracers) this.scene.remove(t.mesh);
     this._heliTracers = [];
     this._sirenOsc?.stop?.();

@@ -151,10 +151,11 @@ function createBrushedAlloyMaterial(name, mesh) {
 /**
  * Drivable multi-model .glb vehicle backed by Cannon-es RaycastVehicle.
  * - Exits at actual car world position & ground height across all 5 regions
+ * - Guards async loadVehicleGLB() against racing enter() / exit()
  * - Cleanly disposes swapped meshes/materials on hijackVehicleModel()
  * - Fixes hijack wheel pivots via root.worldToLocal(wCenter) & !/steering/i,
- *   applies accurate forward wheel spin sign + live Cannon-es suspension travel,
- *   separates front/rear wheel pivots for visual front steering, updates seat/lamps
+ *   applies accurate forward wheel spin sign once per render frame (zero >60Hz double integration),
+ *   applies live Cannon-es suspension travel, separates front/rear wheel pivots for visual front steering
  * - Enforces a 0.35s enter/exit debounce so [F] never races
  * - Runs unified fixed-timestep (60Hz) drive integration so acceleration is identical at any FPS
  */
@@ -188,6 +189,7 @@ export class VehiclePhysics {
     this._driverPrevTimeScale = 1;
     this.stateTimer = 0;
     this._enterExitCooldown = 0;
+    this._hijackRequestId = 0;
     this._flippedTimer = 0;
     this._controlAccum = 0;
     this._chassisPitch = 0;
@@ -478,12 +480,11 @@ export class VehiclePhysics {
   }
 
   async hijackVehicleModel(url, worldPos, worldYaw, driver) {
-    if (!url || !this.chassisBody || this._enterExitCooldown > 0) return false;
+    if (!url || !this.chassisBody || this.state !== 'on_foot' || this._enterExitCooldown > 0) {
+      return false;
+    }
 
-    const gy = this.groundSampler ? this.groundSampler(worldPos.x, worldPos.z, worldPos.y) : worldPos.y;
-    const safeGy = Number.isFinite(gy) ? gy : 0;
-    const isSupercar = /supercar|ferrari/i.test(url);
-    const bodyYaw = isSupercar ? worldYaw : worldYaw + Math.PI;
+    const reqId = ++this._hijackRequestId;
 
     let gltf;
     try {
@@ -491,6 +492,16 @@ export class VehiclePhysics {
     } catch {
       return false;
     }
+
+    // Abort cleanly if enter() / exit() / another hijack raced while awaiting loadVehicleGLB()
+    if (reqId !== this._hijackRequestId || this.state !== 'on_foot' || this._enterExitCooldown > 0) {
+      return false;
+    }
+
+    const gy = this.groundSampler ? this.groundSampler(worldPos.x, worldPos.z, worldPos.y) : worldPos.y;
+    const safeGy = Number.isFinite(gy) ? gy : 0;
+    const isSupercar = /supercar|ferrari/i.test(url);
+    const bodyYaw = isSupercar ? worldYaw : worldYaw + Math.PI;
 
     this.chassisBody.position.set(worldPos.x, Math.max(safeGy + 0.58, 0.58), worldPos.z);
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
@@ -737,6 +748,7 @@ export class VehiclePhysics {
 
   enter(protagonist) {
     if (this.state !== 'on_foot' || this._enterExitCooldown > 0) return false;
+    this._hijackRequestId++;
     this._enterExitCooldown = ENTER_EXIT_DEBOUNCE;
     this.driver = protagonist;
     this.state = 'entering';
@@ -759,6 +771,7 @@ export class VehiclePhysics {
 
   exit() {
     if ((this.state !== 'driving' && this.state !== 'entering') || this._enterExitCooldown > 0) return null;
+    this._hijackRequestId++;
     this._enterExitCooldown = ENTER_EXIT_DEBOUNCE;
     this.state = 'exiting';
     this.stateTimer = 0.16;
@@ -947,7 +960,6 @@ export class VehiclePhysics {
       const spin = (forwardSpeed * dt) / radius;
       const spinPivot = steerGroup.children[0];
       if (spinPivot) {
-        // VehiclePhysics local forward is -Z; positive forwardSpeed requires negative rotation.x
         spinPivot.rotation.x -= spin;
       }
     }
@@ -1056,9 +1068,6 @@ export class VehiclePhysics {
     this.vehicle.setBrake(handbrake ? 110 : brakeForce, 2);
     this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
 
-    this._updateProceduralWheelVisuals(forwardSpeed, fixedDt);
-
-    // Subtle chassis squat/dive/body-roll suspension feel
     const targetPitch = this.isBraking
       ? -0.022
       : (forward > 0 && forwardSpeed < topSpeedMs * 0.9 ? 0.016 : 0);
@@ -1124,21 +1133,17 @@ export class VehiclePhysics {
     const handbrake = input.isDown('Space');
 
     this._controlAccum = Math.min(this._controlAccum + safeDt, FIXED_STEP * 4);
-    let stepped = false;
     while (this._controlAccum >= FIXED_STEP) {
       this._stepDrivePhysics(FIXED_STEP, forward, right, handbrake);
       this._controlAccum -= FIXED_STEP;
-      stepped = true;
-    }
-    if (!stepped && safeDt > 0) {
-      const fracDt = Math.min(this._controlAccum, safeDt);
-      const vel = this.chassisBody.velocity;
-      const fwd = this.getForward(this._tmpVec);
-      const fs = vel.x * fwd.x + vel.z * fwd.z;
-      this._updateProceduralWheelVisuals(fs, fracDt);
     }
 
+    // Integrate visual wheel spin exactly once per render frame with safeDt (zero >60Hz double-integration)
     const vel = this.chassisBody.velocity;
+    const fwd = this.getForward(this._tmpVec);
+    const forwardSpeed = vel.x * fwd.x + vel.z * fwd.z;
+    this._updateProceduralWheelVisuals(forwardSpeed, safeDt);
+
     this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
 
     if (this.isReversing) {
@@ -1219,7 +1224,6 @@ export class VehiclePhysics {
       wp.quaternion.copy(this._tmpQuat);
     }
 
-    // Apply live Cannon-es suspension travel to hijacked vehicle wheel pivots
     for (let i = 0; i < this._proceduralWheelPivots.length; i++) {
       const steerGroup = this._proceduralWheelPivots[i];
       const basePos = steerGroup.userData.baseLocalPos;

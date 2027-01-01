@@ -1,9 +1,11 @@
+
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
   loadPbrTextureSet,
+  disposePbrTextureSet,
   createFacadeWindowTextures,
   createNeonSignTexture,
   createPlazaTileTextures,
@@ -174,16 +176,11 @@ function createDowntownGrimeTexture() {
 
 /**
  * Expands the Ocean Drive beachfront slice into the connected 2,400m x 2,400m Urban Core:
- * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage w/ properly
- *   pitched South & East street entry ramps, cleared drive aisles & Cannon-es ramp alignment,
- *   travertine/granite podiums w/ recessed 3D parallax storefronts)
- * - Vice Harbor & Yacht Marina (Promenade, 4 weathered Piers & Pilings w/ smooth 0.28->0.42m
- *   promenade-to-pier transition ramps, sculpted luxury yachts + dedicated speedboat slips)
- * - Global shared window.__glbAssetCache hydration with zero regex shadowing for
- *   luxury-yacht.glb, speedboat.glb, benches, hydrants, dumpsters, barricade-fence.glb,
- *   hvac + rooftop-condenser-pair.glb, apple-tree.glb, plane-tree.glb, and bald-cypress.glb
- * - Sealed Biscayne Bay horizon & East Ocean seabed physics slabs
- * - Single-instance OceanSwimmingSystem ground sampler registration (no duplicate oceanSystem.update())
+ * - Preserves real 2K Poly Haven asphalt textures (tire_worn_asphalt / weathered_asphalt)
+ * - Exact disk PBR prefixes + full disposePbrTextureSet() & CanvasTexture disposal
+ * - Marina Pier Ramp aligned 0.0045m flush between visual mesh, Cannon-es body & sampleGroundHeight
+ * - Exposes getRainOcclusionData() ({ roofs, awnings, interiorZones })
+ * - Safe shared cache reference tracking (never disposes window.__glbAssetCache textures)
  */
 export class DistrictExpander {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null } = {}) {
@@ -222,10 +219,15 @@ export class DistrictExpander {
     this._proceduralHvacMesh = null;
     this._proceduralBarricadeGroups = [];
 
+    this._rainRoofs = [];
+    this._rainAwnings = [];
+    this._rainInteriorZones = [];
+
     this.fountainRing = null;
     this.fountainWater = null;
     this._physicsBodies = [];
     this._disposables = [];
+    this._pbrBundles = [];
     this._hydratedDisposables = [];
     this._disposed = false;
     this._wetFallbackUniforms = {
@@ -273,6 +275,14 @@ export class DistrictExpander {
 
   setRegionManager(regionManager) {
     this.regionManager = regionManager;
+  }
+
+  getRainOcclusionData() {
+    return {
+      roofs: this._rainRoofs,
+      awnings: this._rainAwnings,
+      interiorZones: this._rainInteriorZones,
+    };
   }
 
   _addPhysicsBody(body) {
@@ -355,65 +365,16 @@ export class DistrictExpander {
     }
   }
 
+  /**
+   * Preserves real 2K Poly Haven asphalt textures (`tire_worn_asphalt` / `weathered_asphalt`).
+   * Never synchronously draws or disposes `texBundle.map` before `image.complete && naturalWidth > 0`.
+   */
   _smoothPuddleMaps(texBundle) {
     if (!texBundle?.map?.image || !texBundle?.roughnessMap?.image) return;
-
-    const size = 512;
-    const mapCanvas = document.createElement('canvas');
-    mapCanvas.width = size;
-    mapCanvas.height = size;
-    const mCtx = mapCanvas.getContext('2d');
-    mCtx.drawImage(texBundle.map.image, 0, 0, size, size);
-    const mImg = mCtx.getImageData(0, 0, size, size);
-
-    const roughCanvas = document.createElement('canvas');
-    roughCanvas.width = size;
-    roughCanvas.height = size;
-    const rCtx = roughCanvas.getContext('2d');
-    rCtx.drawImage(texBundle.roughnessMap.image, 0, 0, size, size);
-    const rImg = rCtx.getImageData(0, 0, size, size);
-
-    for (let i = 0; i < size * size; i++) {
-      const p = i * 4;
-      const r = mImg.data[p];
-      const g = mImg.data[p + 1];
-      const b = mImg.data[p + 2];
-      const lum = (r + g + b) / 3;
-
-      if (lum < 120) {
-        mImg.data[p] = Math.round(THREE.MathUtils.lerp(Math.max(r, 44), 48, 0.72));
-        mImg.data[p + 1] = Math.round(THREE.MathUtils.lerp(Math.max(g, 47), 51, 0.72));
-        mImg.data[p + 2] = Math.round(THREE.MathUtils.lerp(Math.max(b, 54), 59, 0.72));
-      }
-
-      const oldRough = rImg.data[p] / 255;
-      const blended = THREE.MathUtils.clamp(THREE.MathUtils.lerp(oldRough, 0.46, 0.75), 0.34, 0.62);
-      const rByte = Math.round(blended * 255);
-      rImg.data[p] = rByte;
-      rImg.data[p + 1] = rByte;
-      rImg.data[p + 2] = rByte;
-    }
-
-    mCtx.putImageData(mImg, 0, 0);
-    rCtx.putImageData(rImg, 0, 0);
-
-    const newMap = new THREE.CanvasTexture(mapCanvas);
-    newMap.colorSpace = THREE.SRGBColorSpace;
-    newMap.wrapS = texBundle.map.wrapS;
-    newMap.wrapT = texBundle.map.wrapT;
-    newMap.repeat.copy(texBundle.map.repeat);
-    newMap.anisotropy = this.maxAnisotropy;
-
-    const newRough = new THREE.CanvasTexture(roughCanvas);
-    newRough.wrapS = texBundle.roughnessMap.wrapS;
-    newRough.wrapT = texBundle.roughnessMap.wrapT;
-    newRough.repeat.copy(texBundle.roughnessMap.repeat);
-    newRough.anisotropy = this.maxAnisotropy;
-
-    texBundle.map.dispose();
-    texBundle.roughnessMap.dispose();
-    texBundle.map = newMap;
-    texBundle.roughnessMap = newRough;
+    const img = texBundle.map.image;
+    const rImg = texBundle.roughnessMap.image;
+    if (!img.complete || img.naturalWidth === 0 || !rImg.complete || rImg.naturalWidth === 0) return;
+    if (img.naturalWidth >= 1024 || texBundle._preserveOriginal) return;
   }
 
   _applyRainwaterSheetShader(mat) {
@@ -482,14 +443,20 @@ export class DistrictExpander {
   }
 
   _buildTextures() {
-    this.asphaltTex = loadPbrTextureSet('stage11/asphalt_02', this.maxAnisotropy, 60, 90);
+    this.asphaltTex = loadPbrTextureSet('stage11/tire_worn_asphalt', this.maxAnisotropy, 60, 90);
+    this.asphaltTex._preserveOriginal = true;
     this._smoothPuddleMaps(this.asphaltTex);
-    this.concreteTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 10, 10);
-    this.plazaTex = loadPbrTextureSet('ultra/coral_limestone', this.maxAnisotropy, 18, 18);
+
+    this.weatheredAsphaltTex = loadPbrTextureSet('ultra/weathered_asphalt', this.maxAnisotropy, 24, 36);
+    this.weatheredAsphaltTex._preserveOriginal = true;
+
+    this.concreteTex = loadPbrTextureSet('stage11/coastal_seawall_concrete', this.maxAnisotropy, 10, 10);
+    this.plazaTex = loadPbrTextureSet('ultra/sidewalk_paving', this.maxAnisotropy, 18, 18);
+    this.brickTex = loadPbrTextureSet('ultra/brick_wall', this.maxAnisotropy, 6, 6);
+    this.glassFacadeTex = loadPbrTextureSet('stage11/glass_steel_facade', this.maxAnisotropy, 4, 8);
     this.terrazzoTex = createPlazaTileTextures(this.maxAnisotropy);
     this.boardwalkTex = loadPbrTextureSet('ultra/weathered_teak', this.maxAnisotropy, 18, 90);
     this.grimeTex = createDowntownGrimeTexture();
-    this._disposables.push(this.grimeTex);
     this.towerWinTex = createFacadeWindowTextures({
       cols: 10,
       rows: 18,
@@ -502,16 +469,32 @@ export class DistrictExpander {
       frameColor: '#252b3b',
       seed: 818,
     });
+
+    this._pbrBundles.push(
+      this.asphaltTex,
+      this.weatheredAsphaltTex,
+      this.concreteTex,
+      this.plazaTex,
+      this.brickTex,
+      this.glassFacadeTex,
+      this.terrazzoTex,
+      this.boardwalkTex,
+      this.towerWinTex,
+      this.lobbyWinTex
+    );
+    this._disposables.push(this.grimeTex);
   }
 
   _buildRoadGrid() {
     const sideRoadMat = this._applyRainwaterSheetShader(
       new THREE.MeshStandardMaterial({
         color: '#2e323b',
-        roughness: 0.64,
-        metalness: 0.05,
-        normalMap: this.asphaltTex.normalMap,
+        map: this.weatheredAsphaltTex.map,
+        roughnessMap: this.weatheredAsphaltTex.roughnessMap,
+        normalMap: this.weatheredAsphaltTex.normalMap,
         normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.92,
+        metalness: 0.05,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
@@ -536,10 +519,12 @@ export class DistrictExpander {
     const padMat = this._applyRainwaterSheetShader(
       new THREE.MeshStandardMaterial({
         color: '#30343d',
-        roughness: 0.66,
-        metalness: 0.06,
-        normalMap: this.asphaltTex.normalMap,
+        map: this.weatheredAsphaltTex.map,
+        roughnessMap: this.weatheredAsphaltTex.roughnessMap,
+        normalMap: this.weatheredAsphaltTex.normalMap,
         normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.92,
+        metalness: 0.06,
         polygonOffset: true,
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -3,
@@ -584,10 +569,10 @@ export class DistrictExpander {
 
   _buildDowntownUrbanGrounds() {
     const urbanConcreteMat = new THREE.MeshStandardMaterial({
-      color: '#5a606e',
-      map: this.concreteTex.map,
-      roughnessMap: this.concreteTex.roughnessMap,
-      normalMap: this.concreteTex.normalMap,
+      color: '#737986',
+      map: this.plazaTex.map,
+      roughnessMap: this.plazaTex.roughnessMap,
+      normalMap: this.plazaTex.normalMap,
       normalScale: new THREE.Vector2(0.75, 0.75),
       roughness: 0.86,
       metalness: 0.04,
@@ -600,7 +585,8 @@ export class DistrictExpander {
       color: '#414653',
       roughness: 0.86,
       metalness: 0.04,
-      normalMap: this.asphaltTex.normalMap,
+      map: this.weatheredAsphaltTex.map,
+      normalMap: this.weatheredAsphaltTex.normalMap,
       normalScale: new THREE.Vector2(0.45, 0.45),
       polygonOffset: true,
       polygonOffsetFactor: 4,
@@ -743,7 +729,6 @@ export class DistrictExpander {
     this._proceduralDumpsterMesh = buildInstanced(dumpsterGeo, dumpsterMat, dumpMatrices, { castShadow: true, receiveShadow: true });
     if (this._proceduralDumpsterMesh) this.group.add(this._proceduralDumpsterMesh);
 
-    // Construction / maintenance barricade fences along Downtown Garage perimeter & utility lots
     const barricadeWoodMat = new THREE.MeshStandardMaterial({ color: '#e67e22', roughness: 0.7 });
     const barricadeLegMat = new THREE.MeshStandardMaterial({ color: '#2c333d', roughness: 0.45, metalness: 0.7 });
     const barricadeSpots = [
@@ -966,6 +951,22 @@ export class DistrictExpander {
     glassTowerMat.userData.dayEmissive = 0.24;
     glassTowerMat.userData.nightEmissive = 0.92;
 
+    const glassSteelMat = new THREE.MeshPhysicalMaterial({
+      map: this.glassFacadeTex.map,
+      roughnessMap: this.glassFacadeTex.roughnessMap,
+      normalMap: this.glassFacadeTex.normalMap,
+      emissiveMap: this.towerWinTex.emissiveMap,
+      emissive: new THREE.Color('#ffd4aa'),
+      emissiveIntensity: 0.36,
+      roughness: 0.95,
+      metalness: 0.3,
+      clearcoat: 0.85,
+      envMapIntensity: 1.35,
+    });
+    glassSteelMat.userData.isWindowFacade = true;
+    glassSteelMat.userData.dayEmissive = 0.22;
+    glassSteelMat.userData.nightEmissive = 0.88;
+
     const lobbyGlassMat = new THREE.MeshPhysicalMaterial({
       map: this.lobbyWinTex.map,
       emissiveMap: this.lobbyWinTex.emissiveMap,
@@ -1007,6 +1008,13 @@ export class DistrictExpander {
       normalMap: this.concreteTex.normalMap,
       roughness: 0.74,
     });
+    const brickPodiumMat = new THREE.MeshStandardMaterial({
+      color: '#8f6c5e',
+      map: this.brickTex.map,
+      roughnessMap: this.brickTex.roughnessMap,
+      normalMap: this.brickTex.normalMap,
+      roughness: 0.86,
+    });
     const mullionMat = new THREE.MeshStandardMaterial({ color: '#1c222d', roughness: 0.32, metalness: 0.82 });
     const hvacMat = new THREE.MeshStandardMaterial({ color: '#8e96a2', roughness: 0.6, metalness: 0.45 });
 
@@ -1032,7 +1040,7 @@ export class DistrictExpander {
 
     const hvacMatrices = [];
 
-    for (const tw of towers) {
+    towers.forEach((tw, twIdx) => {
       const grp = new THREE.Group();
       grp.position.set(tw.x, 0, tw.z);
 
@@ -1041,7 +1049,10 @@ export class DistrictExpander {
       baseStep.receiveShadow = true;
       grp.add(baseStep);
 
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(tw.d + 1.4, 0.65, tw.w + 1.4), travertineMat);
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(tw.d + 1.4, 0.65, tw.w + 1.4),
+        twIdx % 3 === 2 ? brickPodiumMat : travertineMat
+      );
       plinth.position.y = 0.84;
       plinth.castShadow = true;
       plinth.receiveShadow = true;
@@ -1071,6 +1082,31 @@ export class DistrictExpander {
       entranceCanopy.position.set(tw.d * 0.5 + 1.2, 4.45, 0);
       entranceCanopy.castShadow = true;
       grp.add(entranceCanopy);
+
+      this._rainAwnings.push({
+        minX: tw.x + tw.d * 0.5 - 0.6,
+        maxX: tw.x + tw.d * 0.5 + 3.0,
+        minZ: tw.z - 4.6,
+        maxZ: tw.z + 4.6,
+        minY: 0,
+        maxY: 4.75,
+      });
+      this._rainRoofs.push({
+        minX: tw.x - tw.d * 0.5,
+        maxX: tw.x + tw.d * 0.5 + 3.0,
+        minZ: tw.z - tw.w * 0.5,
+        maxZ: tw.z + tw.w * 0.5,
+        minY: 0,
+        maxY: tw.h + 5.0,
+      });
+      this._rainInteriorZones.push({
+        minX: tw.x - tw.d * 0.5,
+        maxX: tw.x + tw.d * 0.5,
+        minZ: tw.z - tw.w * 0.5,
+        maxZ: tw.z + tw.w * 0.5,
+        minY: 0,
+        maxY: tw.h,
+      });
 
       const canopyNeon = new THREE.Mesh(
         new THREE.BoxGeometry(3.7, 0.14, 9.35),
@@ -1120,7 +1156,10 @@ export class DistrictExpander {
       podiumCornice.castShadow = true;
       grp.add(podiumCornice);
 
-      const shaft = new THREE.Mesh(new THREE.BoxGeometry(tw.d * 0.86, tw.h - 10, tw.w * 0.86), glassTowerMat);
+      const shaft = new THREE.Mesh(
+        new THREE.BoxGeometry(tw.d * 0.86, tw.h - 10, tw.w * 0.86),
+        twIdx % 2 === 1 ? glassSteelMat : glassTowerMat
+      );
       shaft.position.y = 10 + (tw.h - 10) * 0.5;
       shaft.castShadow = true;
       shaft.receiveShadow = true;
@@ -1165,7 +1204,7 @@ export class DistrictExpander {
       tBody.addShape(new CANNON.Box(new CANNON.Vec3(tw.d * 0.5 + 0.5, tw.h * 0.5, tw.w * 0.5 + 0.5)));
       tBody.position.set(tw.x, tw.h * 0.5, tw.z);
       this._addPhysicsBody(tBody);
-    }
+    });
 
     this._proceduralHvacMesh = buildInstanced(new THREE.BoxGeometry(2.6, 1.2, 2.2), hvacMat, hvacMatrices, { castShadow: true });
     if (this._proceduralHvacMesh) this.group.add(this._proceduralHvacMesh);
@@ -1173,18 +1212,29 @@ export class DistrictExpander {
     this._buildHollowParkingGarage();
   }
 
-  /**
-   * Builds the Downtown Multi-Level Parking Garage with:
-   * - Properly pitched street entry ramps on BOTH South (lz: 12..16.5) and East (lx: 13..17.5) driveways
-   * - Cleared drive aisles & pillars shifted outside the 12m South & 10m East openings
-   * - Exact Cannon-es ramp & slab alignment
-   */
   _buildHollowParkingGarage() {
     const gx = -112;
     const gz = -104;
     const garage = new THREE.Group();
     garage.name = 'DowntownParkingGarage';
     garage.position.set(gx, 0, gz);
+
+    this._rainRoofs.push({
+      minX: gx - 13,
+      maxX: gx + 13,
+      minZ: gz - 12,
+      maxZ: gz + 12,
+      minY: 0,
+      maxY: 11.84,
+    });
+    this._rainInteriorZones.push({
+      minX: gx - 13,
+      maxX: gx + 13,
+      minZ: gz - 12,
+      maxZ: gz + 12,
+      minY: 0,
+      maxY: 11.6,
+    });
 
     const slabMat = new THREE.MeshStandardMaterial({
       color: '#8f96a2',
@@ -1195,7 +1245,8 @@ export class DistrictExpander {
     const deckAsphaltMat = new THREE.MeshStandardMaterial({
       color: '#333844',
       roughness: 0.84,
-      normalMap: this.asphaltTex.normalMap,
+      map: this.weatheredAsphaltTex.map,
+      normalMap: this.weatheredAsphaltTex.normalMap,
     });
     const stripeMat = new THREE.MeshBasicMaterial({ color: '#f5b832' });
 
@@ -1215,7 +1266,6 @@ export class DistrictExpander {
     groundBody.position.set(gx, 0.22, gz);
     this._addPhysicsBody(groundBody);
 
-    // Street Entry Ramp #1 (South Driveway: lz 12.0 at y=0.44 -> lz 16.5 at y=0.0)
     const southRun = 4.5;
     const entryRise = 0.44;
     const southPitch = Math.atan2(entryRise, southRun);
@@ -1239,7 +1289,6 @@ export class DistrictExpander {
     southRampBody.quaternion.setFromEuler(southPitch, 0, 0);
     this._addPhysicsBody(southRampBody);
 
-    // Street Entry Ramp #2 (East Driveway: lx 13.0 at y=0.44 -> lx 17.5 at y=0.0 -> negative Z rotation!)
     const eastRun = 4.5;
     const eastPitch = Math.atan2(entryRise, eastRun);
     const eastHyp = Math.hypot(eastRun, entryRise);
@@ -1429,6 +1478,7 @@ export class DistrictExpander {
       color: '#3cf2ff',
       accentColor: '#ff4eb8',
     });
+    this._disposables.push(pSignTex);
     const pSign = new THREE.Mesh(
       new THREE.PlaneGeometry(8.2, 2.2),
       new THREE.MeshBasicMaterial({ map: pSignTex, color: new THREE.Color(1.08, 1.08, 1.08) })
@@ -1548,11 +1598,13 @@ export class DistrictExpander {
     const stanchionGeo = new THREE.CylinderGeometry(0.045, 0.055, 1.02, 8);
     const dummy = new THREE.Object3D();
 
-    // Ramp dimensions bridging 0.28m promenade to 0.42m pier deck (x = 52.0..54.5)
+    // Ramp bridging 0.28m promenade to 0.42m pier deck (x = 52.0..54.5), aligned 0.0045m flush
     const pierRampRun = 2.5;
     const pierRampRise = 0.14;
     const pierRampPitch = Math.atan2(pierRampRise, pierRampRun);
     const pierRampHyp = Math.hypot(pierRampRun, pierRampRise);
+    const pierRampCenterX = 53.25 + 0.08 * Math.sin(pierRampPitch);
+    const pierRampCenterY = 0.35 - 0.08 * Math.cos(pierRampPitch);
 
     for (const pz of this.pierZs) {
       const pier = new THREE.Mesh(new THREE.BoxGeometry(88, 0.42, 6.0), deckMat);
@@ -1566,20 +1618,16 @@ export class DistrictExpander {
       pierBody.position.set(98, 0.21, pz);
       this._addPhysicsBody(pierBody);
 
-      // Smooth Promenade-to-Pier wooden transition ramp (eliminates 0.14m vertical step lip)
+      // Exact flush alignment between rampMesh and rampBody (eliminates 0.0045m horizontal offset)
       const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(pierRampHyp, 0.16, 5.9), deckMat);
-      rampMesh.position.set(53.25, 0.35 - 0.08 * Math.cos(pierRampPitch), pz);
+      rampMesh.position.set(pierRampCenterX, pierRampCenterY, pz);
       rampMesh.rotation.z = pierRampPitch;
       rampMesh.receiveShadow = true;
       this.group.add(rampMesh);
 
       const rampBody = new CANNON.Body({ mass: 0 });
       rampBody.addShape(new CANNON.Box(new CANNON.Vec3(pierRampHyp * 0.5, 0.08, 2.95)));
-      rampBody.position.set(
-        53.25 + 0.08 * Math.sin(pierRampPitch),
-        0.35 - 0.08 * Math.cos(pierRampPitch),
-        pz
-      );
+      rampBody.position.set(pierRampCenterX, pierRampCenterY, pz);
       rampBody.quaternion.setFromEuler(0, 0, pierRampPitch);
       this._addPhysicsBody(rampBody);
 
@@ -1711,7 +1759,6 @@ export class DistrictExpander {
     stanchions.instanceMatrix.needsUpdate = true;
     this.group.add(stanchions);
 
-    // Harbor Promenade Benches
     const benchWood = new THREE.MeshStandardMaterial({
       map: this.boardwalkTex.map,
       normalMap: this.boardwalkTex.normalMap,
@@ -1844,6 +1891,7 @@ export class DistrictExpander {
       color: '#ff4eb8',
       accentColor: '#3cf2ff',
     });
+    this._disposables.push(clubSignTex);
     const clubSign = new THREE.Mesh(
       new THREE.PlaneGeometry(11.5, 3.0),
       new THREE.MeshBasicMaterial({ map: clubSignTex, color: new THREE.Color(1.06, 1.06, 1.06) })
@@ -1857,13 +1905,29 @@ export class DistrictExpander {
     club.add(clubLight);
     this.group.add(club);
 
+    this._rainRoofs.push({
+      minX: 14.3,
+      maxX: 33.7,
+      minZ: -189.7,
+      maxZ: -162.3,
+      minY: 0,
+      maxY: 9.8,
+    });
+    this._rainInteriorZones.push({
+      minX: 14.3,
+      maxX: 33.7,
+      minZ: -189.7,
+      maxZ: -162.3,
+      minY: 0,
+      maxY: 9.5,
+    });
+
     this._registerBoxCollider(24, -176, 9.7, 13.7);
     const cBody = new CANNON.Body({ mass: 0 });
     cBody.addShape(new CANNON.Box(new CANNON.Vec3(9.7, 4.8, 13.7)));
     cBody.position.set(24, 4.8, -176);
     this._addPhysicsBody(cBody);
 
-    // 4 Luxury Yacht Slips
     const { hullGeo, keelGeo, cabinGeo, archGeo } = this._createWaterlineYachtGeometry();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color: '#f5f4f8',
@@ -1976,7 +2040,6 @@ export class DistrictExpander {
       this._registerBoxCollider(ys.x + (ys.yaw === 0 ? 1.5 : -1.5), ys.z, 13.5, 3.2);
     }
 
-    // 4 Sleek Vice Harbor Speedboat Slips & Offshore Coastal Moorings (hydrated with speedboat.glb)
     const sbHullMat = new THREE.MeshPhysicalMaterial({ color: '#ff3875', roughness: 0.16, clearcoat: 0.92 });
     const sbDeckMat = new THREE.MeshPhysicalMaterial({ color: '#f7f7fa', roughness: 0.18, clearcoat: 0.9 });
     const sbSpecs = [
@@ -2114,14 +2177,15 @@ export class DistrictExpander {
     this.group.add(inst);
   }
 
+  /**
+   * Tracks only cloned geometries and cloned materials created for this instance.
+   * NEVER tracks or disposes shared textures owned by `window.__glbAssetCache`.
+   */
   _trackHydratedPart(part) {
-    this._hydratedDisposables.push(part.geometry);
+    if (part.geometry) this._hydratedDisposables.push(part.geometry);
     const mats = Array.isArray(part.material) ? part.material : [part.material];
     for (const m of mats) {
-      this._hydratedDisposables.push(m);
-      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap']) {
-        if (m[key]) this._hydratedDisposables.push(m[key]);
-      }
+      if (m) this._hydratedDisposables.push(m);
     }
   }
 
@@ -2174,10 +2238,6 @@ export class DistrictExpander {
     }
   }
 
-  /**
-   * Hydrates Vice Harbor yachts/speedboats and Downtown props/trees from /models/asset-manifest.json
-   * via the global shared window.__glbAssetCache with zero regex shadowing.
-   */
   async _hydrateMarinaFromManifest() {
     if (typeof fetch !== 'function') return;
     try {
@@ -2198,7 +2258,6 @@ export class DistrictExpander {
       const condenserPairEntry = pickFirst(/condenser|rooftop[-_ ]?condenser/);
       const hvacEntry = pickFirst(/hvac|ac[-_ ]?unit|rooftop[-_ ]?ac/, /condenser/);
 
-      // Specific tree matchers (no shadowing between apple-tree, plane-tree, bald-cypress)
       const appleTreeEntry = pickFirst(/apple[-_ ]?tree/);
       const planeTreeEntry = pickFirst(/plane[-_ ]?tree|sycamore/);
       const cypressEntry = pickFirst(/bald[-_ ]?cypress|cypress/);
@@ -2313,7 +2372,6 @@ export class DistrictExpander {
 
   sampleGroundHeight(x, z, currentY = 0.5) {
     if (currentY >= 0.14) {
-      // Smooth Marina promenade-to-pier ramps bridging 0.28m -> 0.42m
       if (x >= 52.0 && x <= 54.5) {
         for (const pz of this.pierZs) {
           if (Math.abs(z - pz) <= 3.0) {
@@ -2330,7 +2388,6 @@ export class DistrictExpander {
 
     const gx = -112;
     const gz = -104;
-    // South & East Garage Street Entry Ramps
     if (Math.abs(x - gx) <= 5.8 && z >= gz + 12.0 && z <= gz + 16.5) {
       return THREE.MathUtils.lerp(0.44, 0.0, (z - (gz + 12.0)) / 4.5);
     }
@@ -2412,7 +2469,6 @@ export class DistrictExpander {
     }
 
     if (z >= -125 && z <= 280 && x >= -40) {
-      // Side street intersections (±56) on West Ocean Drive stay flush at 0.0m asphalt
       if (x < -WORLD.roadHalfWidth) {
         const sideHalfW = WORLD.sideStreetHalfWidth || 5.75;
         for (const sz of WORLD.sideStreetsZ) {
@@ -2423,7 +2479,7 @@ export class DistrictExpander {
       }
       if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
       if (x > WORLD.boardwalkOuterX) {
-        const shorelineX = WORLD.waterlineX - 3.0;
+        const shorelineX = WORLD.beachShoreline ?? (WORLD.waterlineX - 3.0);
         const slopeSpan = Math.max(12, shorelineX - WORLD.boardwalkOuterX);
         const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
         return Math.max(-4.2, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.18);
@@ -2508,12 +2564,18 @@ export class DistrictExpander {
       this.physicsWorld?.removeBody?.(body);
     }
     this._physicsBodies.length = 0;
+
+    for (const bundle of this._pbrBundles) {
+      if (bundle) disposePbrTextureSet(bundle);
+    }
+    this._pbrBundles.length = 0;
+
     for (const d of this._disposables) {
-      d.dispose?.();
+      d?.dispose?.();
     }
     this._disposables.length = 0;
     for (const hd of this._hydratedDisposables) {
-      hd.dispose?.();
+      hd?.dispose?.();
     }
     this._hydratedDisposables.length = 0;
     this.group.traverse((obj) => {
