@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const localPbrLoader = new THREE.TextureLoader();
 
-const MAX_ANISOTROPY_CAP = 8;
+const MAX_ANISOTROPY_CAP = 4;
 
 function capAnisotropy(val = MAX_ANISOTROPY_CAP) {
   const num = Number(val);
@@ -169,6 +169,12 @@ function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
       url,
       (tex) => {
         tex.needsUpdate = true;
+        const waiting = tex.userData?.__pbrClonesWaiting || [];
+        for (const clone of waiting) {
+          clone.image = tex.image;
+          clone.needsUpdate = true;
+        }
+        if (tex.userData) tex.userData.__pbrClonesWaiting = [];
       },
       undefined,
       () => {
@@ -330,7 +336,11 @@ export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeat
     const url = `/textures/${resolvedPrefix}_${fileSuffix}`;
     const base = getOrLoadBasePbrTexture(url, isColor, aniso);
     const tex = base.clone();
-    tex.image = base.image;
+    if (base.image) tex.image = base.image;
+    else {
+      base.userData ||= {};
+      (base.userData.__pbrClonesWaiting ||= []).push(tex);
+    }
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);

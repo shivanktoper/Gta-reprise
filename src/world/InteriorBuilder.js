@@ -801,6 +801,8 @@ export class InteriorBuilder {
     const wallH = ceilY - floorY;
     const doorWidth = 4.2;
 
+    this.zones.push({ id: 'diner', minX: centerX - d / 2, maxX: centerX + d / 2, minZ: cz - w / 2, maxZ: cz + w / 2 });
+
     this._dinerFloorY = floorY;
     this._dinerOrigin = new THREE.Vector3(centerX + 4.5, floorY + 1.0, cz);
 
@@ -1233,6 +1235,8 @@ export class InteriorBuilder {
     const wallH = ceilY - floorY;
     const doorWidth = 4.0;
 
+    this.zones.push({ id: 'laundromat', minX: centerX - d / 2, maxX: centerX + d / 2, minZ: cz - w / 2, maxZ: cz + w / 2 });
+
     this._laundryOrigin = new THREE.Vector3(centerX, floorY + 1.0, cz);
 
     const laundryGroup = new THREE.Group();
@@ -1456,6 +1460,8 @@ export class InteriorBuilder {
     const ceilY = 4.6;
     const wallH = ceilY - floorY;
     const doorWidth = 4.0;
+
+    this.zones.push({ id: 'ammunition', minX: centerX - w / 2, maxX: centerX + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
 
     this._rangeBounds = {
       minX: centerX - w * 0.5,
@@ -1793,6 +1799,8 @@ export class InteriorBuilder {
     const totalH = 12.0;
     const doorWidth = 4.0;
 
+    this.zones.push({ id: 'bank', minX: centerX - w / 2, maxX: centerX + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
+
     const bankGroup = new THREE.Group();
     bankGroup.name = 'ViceCityNationalBank';
     this.group.add(bankGroup);
@@ -2021,6 +2029,8 @@ export class InteriorBuilder {
     const ceilY = 4.5;
     const wallH = ceilY - floorY;
     const doorWidth = 4.2;
+
+    this.zones.push({ id: 'club_vice', minX: centerX - d / 2, maxX: centerX + d / 2, minZ: cz - w / 2, maxZ: cz + w / 2 });
 
     const safeGroup = new THREE.Group();
     safeGroup.name = 'StarlightSafehouseMansion';

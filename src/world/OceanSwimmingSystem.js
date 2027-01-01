@@ -369,7 +369,7 @@ export class OceanSwimmingSystem {
       el.id = 'swim-oxygen-hud';
       el.style.cssText = [
         'position:fixed',
-        'bottom:96px',
+        'position:static',
         'left:50%',
         'transform:translateX(-50%)',
         'width:220px',
@@ -399,7 +399,7 @@ export class OceanSwimmingSystem {
       track.appendChild(fill);
       el.appendChild(label);
       el.appendChild(track);
-      document.body.appendChild(el);
+      (document.querySelector('.hud-bottom-stack') || document.body).appendChild(el);
 
       this._hudEl = el;
       this._hudFillEl = fill;
@@ -475,7 +475,7 @@ export class OceanSwimmingSystem {
 
     // 4. Atlantic Ocean along Ocean Drive & South Beach (z in [-280..280], consistent WORLD.beachShoreline = 85.0)
     if (z >= -280 && z <= 280 && x >= BEACH_SHORELINE_X) {
-      const bedY = Math.max(-4.2, -0.22 - (x - BEACH_SHORELINE_X) * 0.21);
+      const bedY = Math.max(-4.2, -0.22 - (x - BEACH_SHORELINE_X) * 0.18);
       const wave = Math.sin(x * 0.15 + this.elapsed * 1.4) * 0.08;
       const surfaceY = -0.22 + wave;
       const depth = Math.max(0, surfaceY - bedY);

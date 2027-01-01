@@ -1456,7 +1456,7 @@ export class PlayerController {
   _triggerWaterSplash(pos, intensity = 1.0) {
     const foley = this.worldFoley || (typeof window !== 'undefined' ? window.__worldFoley : null);
     if (foley?.triggerWaterSplash) {
-      foley.triggerWaterSplash(pos, intensity);
+      if (foley.triggerWaterSplash(pos, intensity) === false) return;
     } else {
       this._playWaterSplashSound(intensity);
     }

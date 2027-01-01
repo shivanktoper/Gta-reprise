@@ -1888,6 +1888,7 @@ export class WeatherTimeSystem {
       this._bounceRingMesh,
     ]) {
       if (mesh) {
+        mesh.dispose?.();
         mesh.geometry.dispose();
         mesh.material.dispose();
         this.scene.remove(mesh);
@@ -1900,6 +1901,9 @@ export class WeatherTimeSystem {
       });
     }
     this._boltPool.length = 0;
+    for (const key of ['__weatherTime', '__weatherSharedUniforms', '__isRaining']) {
+      if (window[key] === this || key === '__isRaining') delete window[key];
+    }
     this._boltMat.dispose();
     this.scene.remove(this._lightningGroup);
   }

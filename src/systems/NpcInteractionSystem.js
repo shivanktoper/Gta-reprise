@@ -1007,6 +1007,10 @@ export class NpcInteractionSystem {
     );
   }
 
+  openJobsModal() {
+    this._openJobsModal();
+  }
+
   _startJob(job) {
     this._activeJob = { job, stage: 'pickup' };
     this._setWaypoint({

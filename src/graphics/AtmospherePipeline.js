@@ -14,7 +14,7 @@ const SHADOW_HALF_SIZE = 58;
 const SHADOW_MAP_SIZE = { high: 2048, medium: 1024, low: 512 };
 const BLOOM_STRENGTH = { high: 0.24, medium: 0.18, low: 0.12 };
 const BLOOM_THRESHOLD = 1.28;
-const QUALITY_MAX_DPR = { high: 1.15, medium: 0.95, low: 0.8 };
+const QUALITY_MAX_DPR = { high: 1.1, medium: 0.85, low: 0.7 };
 
 function normalizeQualityTier(q) {
   const s = String(q || 'high').toLowerCase();
@@ -745,7 +745,7 @@ export class AtmospherePipeline {
   }
 
   render() {
-    if (this.composer && this.quality !== 'low') {
+    if (this.composer && this.quality === 'high') {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);

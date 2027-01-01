@@ -1109,8 +1109,8 @@
         z-index: 95;
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-DK0FBuLa.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DZC2yCD-.css">
+    <script type="module" crossorigin src="/assets/index-CtCx4N3e.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Cjqe2hVX.css">
   </head>
   <body>
     <canvas id="game-canvas" aria-label="Ocean Drive 3D Viewport"></canvas>
@@ -1440,3 +1440,14 @@
     </script>
   </body>
 </html>
+
+<style>
+@media (max-width: 1280px) {
+  .hud-safe-top .hud-topleft,
+  .hud-safe-top .hud-topright { position: static !important; }
+  .hud-bottom-stack { bottom: max(20px, calc(env(safe-area-inset-bottom) + 82px)); width: min(500px, calc(100vw - 300px)); }
+}
+@media (max-width: 900px) {
+  .hud-bottom-stack { bottom: max(20px, calc(env(safe-area-inset-bottom) + 120px)); width: calc(100vw - 32px); }
+}
+</style>

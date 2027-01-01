@@ -91,7 +91,7 @@ const MAX_SUBSTEPS = 3;
 const PHYSICS_SLEEP_RADIUS_SQ = 42 * 42;
 const CHUNK_CULL_RADIUS_SQ = 230 * 230;
 const OCEAN_DRIVE_SHADOW_EXTENT = 85;
-const QUALITY_MAX_DPR = { high: 1.1, medium: 0.95, low: 0.8 };
+const QUALITY_MAX_DPR = { high: 1.1, medium: 0.85, low: 0.7 };
 const SETTINGS_STORAGE_KEY = 'ocean_drive_settings_v1';
 const SAVE_SLOT_PREFIX = 'ocean_drive_save_v1_';
 
@@ -1107,6 +1107,10 @@ class OceanDriveGame {
       ...(this.districts?.rainOccluders || []),
       ...(this.districts?.roofs || []),
       ...(this.interiors?.roofs || []),
+      ...toArray(cityOcc, 'roofs'),
+      ...toArray(cityOcc, 'awnings'),
+      ...toArray(expOcc, 'roofs'),
+      ...toArray(expOcc, 'awnings'),
     ];
 
     const umbrellaList = [
@@ -1122,6 +1126,8 @@ class OceanDriveGame {
       ...(Array.isArray(this.interiors?.bounds) ? this.interiors.bounds : []),
       ...(this.interiors?.getBounds?.() || []),
       ...(this.interiors?.getInteriorZones?.() || []),
+      ...toArray(cityOcc, 'interiorZones'),
+      ...toArray(expOcc, 'interiorZones'),
     ];
 
     this.weatherTime.registerOcclusionBoxes?.(occlusionBoxes);
@@ -1134,10 +1140,8 @@ class OceanDriveGame {
       this.weatherTime.registerShelterZones?.(combinedShelter);
     }
 
-    this.weatherTime.registerVehicleSource?.(
-      () => this.vehicle,
-      () => this.traffic?.vehicles || []
-    );
+    this.weatherTime.registerVehicleSource?.(() => this.vehicle);
+    this.weatherTime.registerVehicleSource?.(() => this.traffic?.vehicles || []);
     this.weatherTime.registerTrafficSource?.(() => this.traffic?.vehicles || []);
     this.weatherTime.scanWorldLights?.();
   }
@@ -1836,10 +1840,6 @@ class OceanDriveGame {
   }
 
   _triggerFreelanceJobs() {
-    if (typeof this.missions?.toggleFreelanceMenu === 'function') {
-      this.missions.toggleFreelanceMenu();
-      return;
-    }
     if (typeof this.npcInteraction?.openJobsModal === 'function') {
       this.npcInteraction.openJobsModal();
       return;
@@ -1931,7 +1931,7 @@ class OceanDriveGame {
 
     this._onWantedCooldownEvt = (ev) => {
       const drop = Number(ev?.detail?.stars) || 5;
-      if (drop >= 5) {
+      if (ev?.detail?.isBedRest === true) {
         this._clearAllWantedStars();
       } else {
         this.wanted?.setWantedLevel?.(Math.max(0, (this.wanted?.stars ?? 0) - drop));
@@ -2128,7 +2128,7 @@ class OceanDriveGame {
           res.driver.vel.set(0, 0, 0);
           this._hasPrevPlayerPos = false;
         }
-      } else if (this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5)) {
+      } else if (!this._hijackingInProgress && this.vehicle.state === 'on_foot' && this.vehicle.isNear(active.pivot.position, 4.5)) {
         this.emoteController.cancel(active);
         active.inVehicle = true;
         this.vehicle.enter(active);
@@ -2674,9 +2674,8 @@ class OceanDriveGame {
     if (this.renderer.shadowMap) {
       const q = qualitySelect.value;
       const mod = q === 'high' ? 2 : q === 'medium' ? 4 : 8;
-      if (this._shadowFrame++ % mod === 0) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = this._shadowFrame++ % 2 === 0;
     }
 
     this._chunkAccum += dt;
@@ -2812,8 +2811,9 @@ class OceanDriveGame {
         const cur = this.wanted?.stars ?? 0;
         this.wanted?.setWantedLevel?.(Math.min(5, cur + stars));
       },
-      onWantedCooldown: () => {
-        this._clearAllWantedStars();
+      onWantedCooldown: (stars = 1, isBedRest = false) => {
+        if (isBedRest === true) this._clearAllWantedStars();
+        else this.wanted?.setWantedLevel?.(Math.max(0, (this.wanted?.stars ?? 0) - stars));
       },
       onOutfitCleaned: () => {
         const nextRespect = (window.__viceRespect || 0) + 15;
@@ -2923,10 +2923,7 @@ class OceanDriveGame {
 
     const distToWater = Math.max(0, WORLD.waterlineX - playerWorldPos.x);
     const oceanProximity = Math.max(0.05, Math.min(1, 1 - distToWater / 260));
-    const indoorOcclusion =
-      this.weatherTime?.indoorOcclusion ??
-      this.interiors?.getIndoorOcclusion?.(playerWorldPos) ??
-      0;
+    const indoorOcclusion = this.weatherTime?.indoorOcclusion ?? 0;
     const windStrength = this.weatherTime?.windStrength ?? (window.__isRaining ? 0.65 : 0.25);
     this.audioManager?.updateAmbience?.({
       rainIntensity,

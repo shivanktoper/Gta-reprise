@@ -628,8 +628,8 @@ export class CinematicCutsceneSystem {
 
   dispose() {
     window.removeEventListener('keydown', this._onKeyDown);
-    clearTimeout(this._scoreStopTimer);
     this._stopDramaticScore();
+    clearTimeout(this._scoreStopTimer);
     this.topBar?.remove();
     this.bottomBar?.remove();
     this.titleCard?.remove();

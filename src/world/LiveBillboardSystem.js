@@ -1068,7 +1068,7 @@ export class LiveBillboardSystem {
       s.material?.dispose?.();
       if (s.createdInScene && s.group) {
         s.group.traverse((obj) => {
-          if (obj.geometry) obj.geometry.dispose();
+          if (obj.geometry && !window.__glbAssetCache?.geometries?.has?.(obj.geometry)) obj.geometry.dispose();
           if (obj.material) {
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             mats.forEach((m) => m?.dispose?.());
@@ -1090,7 +1090,7 @@ export class LiveBillboardSystem {
 
     if (this._premiereGroup) {
       this._premiereGroup.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry && !window.__glbAssetCache?.geometries?.has?.(obj.geometry)) obj.geometry.dispose();
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((m) => m.dispose());

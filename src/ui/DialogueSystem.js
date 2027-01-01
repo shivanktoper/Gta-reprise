@@ -49,7 +49,7 @@ export class DialogueSystem {
       bottom: anchor ? '0' : '64px',
       transform: anchor ? 'none' : 'translateX(-50%)',
       width: anchor ? '100%' : 'min(580px, calc(100vw - 400px))',
-      minWidth: '300px',
+      minWidth: 'min(300px, 88vw)',
       display: 'none',
       alignItems: 'center',
       gap: '14px',
