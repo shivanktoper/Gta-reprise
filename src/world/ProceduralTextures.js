@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 const localPbrLoader = new THREE.TextureLoader();
+const pbrSetCache = new Map();
 
 const MAX_ANISOTROPY_CAP = 4;
 
@@ -168,6 +169,14 @@ function getOrLoadBasePbrTexture(url, isColor, maxAnisotropy) {
     base = localPbrLoader.load(
       url,
       (tex) => {
+        if (tex.image && tex.image.width > 1024 && typeof document !== 'undefined') {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1024;
+          canvas.height = 1024;
+          const ctx = canvas.getContext('2d', { alpha: false });
+          ctx?.drawImage(tex.image, 0, 0, 1024, 1024);
+          if (ctx) tex.image = canvas;
+        }
         tex.needsUpdate = true;
         const waiting = tex.userData?.__pbrClonesWaiting || [];
         for (const clone of waiting) {
@@ -330,6 +339,9 @@ export function grassTex(maxAnisotropy = 8, repeatX = 12, repeatY = 12) {
 export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeatY = 1) {
   const aniso = capAnisotropy(maxAnisotropy);
   const resolvedPrefix = resolvePbrPrefix(prefix);
+  const cacheKey = `${resolvedPrefix}|${aniso}|${repeatX}|${repeatY}`;
+  const cachedSet = pbrSetCache.get(cacheKey);
+  if (cachedSet) return cachedSet;
 
   const load = (kind, isColor = false) => {
     const fileSuffix = PBR_MAP_SUFFIXES[kind] || `${kind}_2k.jpg`;
@@ -353,11 +365,13 @@ export function loadPbrTextureSet(prefix, maxAnisotropy = 8, repeatX = 1, repeat
     return tex;
   };
 
-  return {
+  const set = {
     map: load('albedo', true),
     normalMap: load('normal', false),
     roughnessMap: load('roughness', false),
   };
+  pbrSetCache.set(cacheKey, set);
+  return set;
 }
 
 /**
@@ -1535,6 +1549,3 @@ export function createWaterNormalMap(maxAnisotropy = 8) {
 }
 
 // Immediately hydrate all 30 2K Poly Haven PBR maps when executing in a browser context
-if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
-  preload2KPbrTextureSets(MAX_ANISOTROPY_CAP);
-}

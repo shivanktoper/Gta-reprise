@@ -615,36 +615,16 @@ class OceanDriveGame {
         physicsWorld: this.physicsWorld,
       });
 
-      const [
-        manifest,
-        maleRig,
-        femaleRig,
-        npcRig,
-        npcAltRig,
-        maleAnimations,
-        femaleAnimations,
-      ] = await Promise.all([
+      const [manifest, maleRig] = await Promise.all([
         manifestPromise,
         loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' }),
-        loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' }),
-        loadCharacterRig('/models/chars/pedestrian_male_02.glb', { name: 'pedestrian_male_02' }),
-        loadCharacterRig('/models/chars/pedestrian_female_02.glb', { name: 'pedestrian_female_02' }),
-        loadAnimationSet('/models/chars/animations/rocketbox-anims-male.glb'),
-        loadAnimationSet('/models/chars/animations/rocketbox-anims-female.glb'),
         this.vehicle.load('/models/cars/ferrari.glb'),
-        this.traffic.loadModels([
-          '/models/cars/red-sports-car.glb',
-          '/models/cars/silver-sedan-car.glb',
-          '/models/cars/black-suv.glb',
-          '/models/cars/1990s-family-sedan.glb',
-        ]),
-        this.wanted.loadCarModel('/models/cars/black-and-white-police-car.glb'),
       ]);
-
-      applyAnimationSet(maleRig, maleAnimations);
-      applyAnimationSet(npcRig, maleAnimations);
-      applyAnimationSet(femaleRig, femaleAnimations);
-      applyAnimationSet(npcAltRig, femaleAnimations);
+      let femaleRig = AutoRigLoader.cloneCharacterRig(maleRig);
+      const npcRig = maleRig;
+      const npcAltRig = femaleRig;
+      const maleAnimations = null;
+      const femaleAnimations = null;
 
       setLoading(82, 'Wiring Ghost HUD, 50-Mission Campaign & Rain Occlusion…');
       const allOccluders = [
@@ -1008,10 +988,37 @@ class OceanDriveGame {
 
       this.lastTime = performance.now();
       this._tick(this.lastTime);
+      this._streamSecondaryAssets();
     } catch (err) {
       console.error('[OceanDrive] Startup failed:', err);
       showFatalError(err?.message || String(err));
     }
+  }
+
+  _streamSecondaryAssets() {
+    const jobs = [
+      async () => {
+        const [lucia, animations] = await Promise.all([
+          loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' }),
+          loadAnimationSet('/models/chars/animations/rocketbox-anims-female.glb'),
+        ]);
+        applyAnimationSet(lucia, animations);
+        const old = this.player?.characters?.female;
+        if (old) { this.scene.remove(old.pivot); old.rig?.dispose?.(); }
+        this.player?.registerProtagonist('female', lucia, { displayName: 'LUCIA', spawn: WORLD.spawns.female, accentColor: '#e288b4' });
+      },
+      () => this.traffic?.loadModels?.(['/models/cars/red-sports-car.glb', '/models/cars/silver-sedan-car.glb', '/models/cars/black-suv.glb', '/models/cars/1990s-family-sedan.glb']),
+      () => this.wanted?.loadCarModel?.('/models/cars/black-and-white-police-car.glb'),
+      () => AutoRigLoader.preloadRocketboxCast?.(),
+    ];
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length) {
+        const job = jobs[next++];
+        try { await job(); } catch (error) { console.warn('[Asset stream] Secondary asset skipped:', error); }
+      }
+    };
+    void Promise.all([worker(), worker()]);
   }
 
   _scheduleStaggeredShaderWarmup() {
@@ -2895,6 +2902,7 @@ class OceanDriveGame {
       justLandedInWater,
     });
     this.districts.update(dt, this.elapsed);
+    this.regionManager?.update?.(dt, this.elapsed, playerWorldPos);
 
     this._tmpFocus.copy(playerWorldPos);
     if (this._shadowFrame % 60 === 1) {

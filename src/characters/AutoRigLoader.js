@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { enqueueAssetLoad } from '../core/AssetLoadQueue.js';
 
 const TARGET_HEIGHT = 1.78;
 const FOOT_GROUND_BIAS = 0.0;
@@ -280,7 +281,8 @@ export async function preloadRocketboxCast() {
       }
     }
 
-    const entries = Object.entries(ROCKETBOX_ROLES);
+    const donorKeys = ['companion_male', 'companion_female', 'police_male', 'construction'];
+    const entries = donorKeys.map((key) => [key, ROCKETBOX_ROLES[key]]);
     await Promise.all(
       entries.map(async ([roleKey, file]) => {
         if (rocketboxRoleRigs.has(roleKey)) return;
@@ -1510,9 +1512,7 @@ export async function loadCharacterRig(url, {
   onProgress = null,
 } = {}) {
   const loader = getSharedGLTFLoader();
-  const gltf = await new Promise((resolve, reject) => {
-    loader.load(url, resolve, onProgress, reject);
-  });
+  const gltf = await enqueueAssetLoad(() => new Promise((resolve, reject) => loader.load(url, resolve, onProgress, reject)));
 
   const model = gltf.scene;
   const skinnedMeshes = [];

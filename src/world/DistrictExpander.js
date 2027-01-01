@@ -1,6 +1,7 @@
 
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { enqueueAssetLoad } from '../core/AssetLoadQueue.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
@@ -106,7 +107,7 @@ function loadSharedGlb(url) {
   if (!url) return Promise.resolve(null);
   const cache = getSharedGlbCache();
   if (!cache.gltfPromises.has(url)) {
-    const p = cache.loader.loadAsync(url).catch(() => null);
+    const p = enqueueAssetLoad(() => cache.loader.loadAsync(url)).catch(() => null);
     cache.gltfPromises.set(url, p);
   }
   return cache.gltfPromises.get(url);

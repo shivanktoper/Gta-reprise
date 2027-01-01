@@ -1,6 +1,7 @@
 
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
+import { enqueueAssetLoad } from '../core/AssetLoadQueue.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { WORLD } from './WorldLayout.js';
 import {
@@ -157,7 +158,7 @@ function loadSharedGlb(url) {
   if (!url) return Promise.resolve(null);
   const cache = getSharedGlbCache();
   if (!cache.gltfPromises.has(url)) {
-    const p = cache.loader.loadAsync(url).catch(() => null);
+    const p = enqueueAssetLoad(() => cache.loader.loadAsync(url)).catch(() => null);
     cache.gltfPromises.set(url, p);
   }
   return cache.gltfPromises.get(url);
@@ -397,7 +398,7 @@ export class RegionManager {
       window.__regionManager = this;
     }
 
-    this._hydrateFromRuntimeManifest();
+    this._hydrationStarted = false;
   }
 
   _addBody(body) {
@@ -3336,7 +3337,14 @@ export class RegionManager {
     return 'OCEAN DRIVE';
   }
 
-  update(dt, elapsed) {
+  update(dt, elapsed, playerPos = null) {
+    if (!this._hydrationStarted && playerPos) {
+      const outer = [{ x: -820, z: 55 }, { x: -480, z: 640 }, { x: -520, z: -480 }, { x: -145, z: 800 }];
+      if (outer.some((p) => (p.x - playerPos.x) ** 2 + (p.z - playerPos.z) ** 2 <= 450 ** 2)) {
+        this._hydrationStarted = true;
+        void this._hydrateFromRuntimeManifest();
+      }
+    }
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this._meadowTimeUniform.value = elapsed;
 

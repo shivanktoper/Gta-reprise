@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { enqueueAssetLoad } from '../core/AssetLoadQueue.js';
 
 let sharedLoader = null;
 let sharedDraco = null;
@@ -130,7 +131,7 @@ export function loadCarAsset(url) {
   if (!cache.has(url)) {
     cache.set(
       url,
-      getLoader().loadAsync(url).then((gltf) => {
+      enqueueAssetLoad(() => getLoader().loadAsync(url)).then((gltf) => {
         if (gltf?.scene) loadedAssetScenes.add(gltf.scene);
         return {
           scene: gltf.scene,
