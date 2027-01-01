@@ -19,7 +19,7 @@ export const PROPERTIES = [
       { id: 'gold_deco', label: 'Art Deco Gold', wall: '#28221b', accent: '#d4b26a', light: '#ffd480' },
       { id: 'minimal_zen', label: 'Coastal Zen', wall: '#e5dfd5', accent: '#58b4a6', light: '#fff2de' },
     ],
-    description: 'Oceanfront studio suite with neon balcony, save bed, wardrobe, 2-car garage & $350/min rental income.',
+    description: 'Oceanfront studio suite with neon balcony, save bed, wardrobe, 2-car garage & $350/45s rental income.',
   },
   {
     id: 'downtown_penthouse',
@@ -37,7 +37,7 @@ export const PROPERTIES = [
       { id: 'gold_deco', label: 'Executive Gold', wall: '#1b1916', accent: '#d4b26a', light: '#ffe1a8' },
       { id: 'minimal_zen', label: 'Monolith White', wall: '#cfd6df', accent: '#2b3240', light: '#e8f1ff' },
     ],
-    description: 'Panoramic high-rise loft overlooking National Bank Plaza with 4-car vault garage & $950/min passive returns.',
+    description: 'Panoramic high-rise loft overlooking National Bank Plaza with 4-car vault garage & $950/45s passive returns.',
   },
   {
     id: 'starlight_villa',
@@ -56,7 +56,7 @@ export const PROPERTIES = [
       { id: 'neon_miami', label: 'Afterhours Villa', wall: '#161426', accent: '#e288b4', light: '#5ad1e8' },
       { id: 'minimal_zen', label: 'Mediterranean Limestone', wall: '#ece4d8', accent: '#7c6244', light: '#fff4df' },
     ],
-    description: 'Hilltop mansion in Starlight Hills with infinity overlook, 6-car gallery, private helipad & $2,200/min dividends.',
+    description: 'Hilltop mansion in Starlight Hills with infinity overlook, 6-car gallery, private helipad & $2,200/45s dividends.',
   },
 ];
 
@@ -230,6 +230,17 @@ export class OwnershipSystem {
     this._refreshMarkerColors();
     this._applySavedOutfit();
     this._applySavedVehicleCustoms();
+  }
+
+  refreshOwnershipMarkers() {
+    this._refreshMarkerColors();
+  }
+
+  applyEquippedOutfit(outfitId = null) {
+    if (outfitId && WARDROBE_OUTFITS.some((o) => o.id === outfitId)) {
+      this.state.equippedOutfit = outfitId;
+    }
+    this._applySavedOutfit();
   }
 
   getTotalPassiveIncomePerCycle() {
@@ -437,6 +448,7 @@ export class OwnershipSystem {
     this.activeHub = { kind, propertyId };
     this.activeTab = kind === 'property' ? 'overview' : kind === 'dealership' ? 'showroom' : 'wardrobe';
     this.isOpen = true;
+    if (typeof window !== 'undefined') window.__viceModalOpen = true;
     this.overlay.style.display = 'flex';
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -446,6 +458,7 @@ export class OwnershipSystem {
 
   close() {
     this.isOpen = false;
+    if (typeof window !== 'undefined') window.__viceModalOpen = false;
     this.overlay.style.display = 'none';
   }
 
@@ -588,7 +601,7 @@ export class OwnershipSystem {
         this._saveState();
         this._refreshMarkerColors();
         this.dialogue?.startSequence?.(
-          [{ speaker: 'RAFAEL', text: `Deed recorded for ${prop.name}. Passive income (+$${prop.passiveIncome}) & private garage are now live.` }],
+          [{ speaker: 'RAFAEL', text: `Deed recorded for ${prop.name}. Passive income (+$${prop.passiveIncome}/45s) & private garage are now live.` }],
           { autoAdvanceMs: 3600 }
         );
         this._renderModal();
@@ -1005,24 +1018,43 @@ export class OwnershipSystem {
 
     const root = this.vehicle.chassisMesh || this.vehicle.root;
     if (root) {
-      root.traverse((obj) => {
-        if (!obj.isMesh || !obj.material) return;
-        const name = obj.name || '';
+      root.traverse((mesh) => {
+        if (!mesh.isMesh || !mesh.material) return;
+        const name = mesh.name || '';
         if (name === 'CustomLicensePlate3D') return;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (!m.color) continue;
-          const combined = `${name} ${m.name || ''}`;
+
+        const cloneMat = (m) => {
+          if (!m) return m;
+          if (m.userData?.__ownCloned) return m;
+          const cloned = m.clone();
+          cloned.userData = { ...(m.userData || {}), __ownCloned: true };
+          return cloned;
+        };
+
+        const rawMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        let mutated = false;
+        const nextMats = rawMats.map((orig) => {
+          if (!orig?.color) return orig;
+          const combined = `${name} ${orig.name || ''}`;
           if (rimRe.test(combined) && !/(tire|rubber)/i.test(combined)) {
+            const m = cloneMat(orig);
             m.color.set(rim.color);
-            continue;
+            mutated = true;
+            return m;
           }
-          if (excludeRe.test(combined) || m.transparent) continue;
-          if (exteriorRe.test(combined) || m.metalness >= 0.35 || obj === root) {
+          if (excludeRe.test(combined) || orig.transparent) return orig;
+          if (exteriorRe.test(combined) || orig.metalness >= 0.35) {
+            const m = cloneMat(orig);
             m.color.set(paint.hex);
             if ('metalness' in m) m.metalness = paint.metalness;
             if ('roughness' in m) m.roughness = paint.roughness;
+            mutated = true;
+            return m;
           }
+          return orig;
+        });
+        if (mutated) {
+          mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
         }
       });
 
@@ -1162,6 +1194,9 @@ export class OwnershipSystem {
   }
 
   dispose() {
+    if (this.isOpen && typeof window !== 'undefined') {
+      window.__viceModalOpen = false;
+    }
     if (this._underglowLight) {
       this._underglowLight.parent?.remove(this._underglowLight);
       this._underglowLight.dispose?.();

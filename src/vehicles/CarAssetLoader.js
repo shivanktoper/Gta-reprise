@@ -25,6 +25,7 @@ function getLoader() {
 }
 
 const cache = new Map();
+const loadedAssetScenes = new Set();
 
 let sharedGlassMaterial = null;
 let sharedFallbackBulbGeo = null;
@@ -102,30 +103,65 @@ function getSharedFallbackBulbGeo() {
   return sharedFallbackBulbGeo;
 }
 
+function disposeSceneResources(root) {
+  if (!root) return;
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  root.traverse((obj) => {
+    if (obj.geometry) geometries.add(obj.geometry);
+    if (obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        materials.add(m);
+        for (const val of Object.values(m)) {
+          if (val && val.isTexture) textures.add(val);
+        }
+      }
+    }
+  });
+  for (const t of textures) t.dispose?.();
+  for (const m of materials) m.dispose?.();
+  for (const g of geometries) g.dispose?.();
+}
+
 export function loadCarAsset(url) {
   if (!cache.has(url)) {
     cache.set(
       url,
-      getLoader().loadAsync(url).then((gltf) => ({
-        scene: gltf.scene,
-        url,
-      }))
+      getLoader().loadAsync(url).then((gltf) => {
+        if (gltf?.scene) loadedAssetScenes.add(gltf.scene);
+        return {
+          scene: gltf.scene,
+          url,
+        };
+      })
     );
   }
   return cache.get(url);
 }
 
 export function disposeCarAssetCache() {
+  for (const scene of loadedAssetScenes) {
+    disposeSceneResources(scene);
+  }
+  loadedAssetScenes.clear();
+
   sharedGlassMaterial?.dispose?.();
   sharedGlassMaterial = null;
   sharedFallbackBulbGeo?.dispose?.();
   sharedFallbackBulbGeo = null;
-  for (const m of SHARED_PAINT_MATS.values()) m.dispose();
+  for (const m of SHARED_PAINT_MATS.values()) m.dispose?.();
   SHARED_PAINT_MATS.clear();
-  for (const m of SHARED_HEADLIGHT_MATS.values()) m.dispose();
+  for (const m of SHARED_HEADLIGHT_MATS.values()) m.dispose?.();
   SHARED_HEADLIGHT_MATS.clear();
-  for (const m of SHARED_TAILLIGHT_MATS.values()) m.dispose();
+  for (const m of SHARED_TAILLIGHT_MATS.values()) m.dispose?.();
   SHARED_TAILLIGHT_MATS.clear();
+
+  sharedDraco?.dispose?.();
+  sharedDraco = null;
+  sharedLoader = null;
   cache.clear();
 }
 

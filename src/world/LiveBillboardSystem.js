@@ -23,14 +23,81 @@ function normalizeAssetUrl(rawFile) {
   return `/models/${clean}`;
 }
 
+function parseManifestEntries(manifest) {
+  const assets = manifest?.assets || manifest;
+  if (!assets || typeof assets !== 'object') return [];
+  const rawList = Array.isArray(assets)
+    ? assets
+    : Object.entries(assets).map(([key, val]) =>
+        typeof val === 'string' ? { key, file: val } : { key, ...val }
+      );
+  return rawList
+    .map((entry) => {
+      const file = entry.file || entry.url || entry.path || '';
+      const role = String(entry.role || entry.category || entry.key || entry.name || '').toLowerCase();
+      const key = String(entry.key || entry.name || '').toLowerCase();
+      return {
+        ...entry,
+        role,
+        key,
+        url: normalizeAssetUrl(file),
+        searchText: `${role} ${key} ${file}`.toLowerCase(),
+      };
+    })
+    .filter((entry) => Boolean(entry.url));
+}
+
+function getSharedGlbCache() {
+  if (typeof window === 'undefined') {
+    return { loader: new GLTFLoader(), manifestPromise: null, gltfPromises: new Map() };
+  }
+  if (!window.__glbAssetCache) {
+    window.__glbAssetCache = {
+      loader: new GLTFLoader(),
+      manifestPromise: null,
+      gltfPromises: new Map(),
+    };
+  }
+  if (!window.__glbAssetCache.loader) {
+    window.__glbAssetCache.loader = new GLTFLoader();
+  }
+  if (!window.__glbAssetCache.gltfPromises) {
+    window.__glbAssetCache.gltfPromises = new Map();
+  }
+  return window.__glbAssetCache;
+}
+
+function fetchSharedManifestEntries() {
+  if (typeof fetch !== 'function') return Promise.resolve([]);
+  const cache = getSharedGlbCache();
+  if (!cache.manifestPromise) {
+    cache.manifestPromise = fetch('/models/asset-manifest.json')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((manifest) => (manifest ? parseManifestEntries(manifest) : []))
+      .catch(() => []);
+  }
+  return cache.manifestPromise;
+}
+
+function loadSharedGlb(url) {
+  if (!url) return Promise.resolve(null);
+  const cache = getSharedGlbCache();
+  if (!cache.gltfPromises.has(url)) {
+    const p = cache.loader.loadAsync(url).catch(() => null);
+    cache.gltfPromises.set(url, p);
+  }
+  return cache.gltfPromises.get(url);
+}
+
 /**
  * Dynamic HTML5 Canvas-powered High-FPS Video Billboard, Highway Gantry, Stadium Jumbotron,
  * and Downtown Outdoor Cinema + Live Red-Carpet Rocketbox Celebrity Movie Premiere System.
  * - Uses THREE.LinearFilter with generateMipmaps = false (zero per-frame mipmap regeneration).
  * - Mounts active billboards across Ocean Drive, Downtown Vice, and Highway Gantries.
- * - Upgrades Red-Carpet Celebrities (Scarlett Vega & Dante Sterling) with real Rocketbox formal avatars
- *   hydrated from /models/asset-manifest.json or /models/avatar_female.glb & /models/avatar_male.glb.
- * - Clamps night emissive gain to 1.05.
+ * - Scores manifest entries cleanly (never last-match-wins) so Red-Carpet Celebrities
+ *   (Scarlett Vega & Dante Sterling) spawn formal gala avatars (formal_female_guest.glb, etc.)
+ *   rather than casual pedestrians, using the shared window.__glbAssetCache.
+ * - Properly disposes created billboard screen groups and geometries on cleanup.
  */
 export class LiveBillboardSystem {
   constructor(scene, { maxAnisotropy = 8, autoPopulate = true } = {}) {
@@ -267,48 +334,74 @@ export class LiveBillboardSystem {
     this._hydrateRocketboxCelebrities();
   }
 
+  _selectFormalStarUrls(entries) {
+    let bestFemaleUrl = '';
+    let bestFemaleScore = -Infinity;
+    let bestMaleUrl = '';
+    let bestMaleScore = -Infinity;
+
+    for (const e of entries) {
+      const txt = e.searchText;
+      if (!e.url) continue;
+
+      // Score female formal gala candidates (avoiding last-match-wins overwrite by casual peds)
+      if (/female|woman|lady|girl|scarlett|diva|guest/.test(txt)) {
+        let score = 0;
+        if (/formal[_ -]?female|formal_female_guest/.test(txt)) score += 160;
+        if (/formal|gala|vip|celebrity|premiere|red[-_ ]?carpet|guest|scarlett|gown|dress/.test(txt)) score += 100;
+        if (/avatar_female/.test(txt)) score += 45;
+        if (/casual|ped|swim|bikini|tourist|cop|police|swat|guard|zombie/.test(txt)) score -= 90;
+        if (score > bestFemaleScore) {
+          bestFemaleScore = score;
+          bestFemaleUrl = e.url;
+        }
+      }
+
+      // Score male formal gala candidates (excluding any female match)
+      if (/male|man|gentleman|dante|suit|tux|guest/.test(txt) && !/female|woman|lady/.test(txt)) {
+        let score = 0;
+        if (/formal[_ -]?male|formal_male_guest/.test(txt)) score += 160;
+        if (/formal|gala|vip|celebrity|premiere|red[-_ ]?carpet|guest|suit|tux|dante/.test(txt)) score += 100;
+        if (/avatar_male/.test(txt)) score += 45;
+        if (/casual|ped|swim|tourist|cop|police|swat|guard|zombie/.test(txt)) score -= 90;
+        if (score > bestMaleScore) {
+          bestMaleScore = score;
+          bestMaleUrl = e.url;
+        }
+      }
+    }
+
+    return { bestFemaleUrl, bestMaleUrl };
+  }
+
   async _hydrateRocketboxCelebrities() {
     if (!this._celebActors.length || typeof fetch !== 'function') return;
     try {
-      let femaleUrl = '/models/avatar_female.glb';
-      let maleUrl = '/models/avatar_male.glb';
+      const entries = await fetchSharedManifestEntries();
+      if (this._disposed) return;
 
-      try {
-        const res = await fetch('/models/asset-manifest.json');
-        if (res.ok) {
-          const manifest = await res.json();
-          const assets = manifest?.assets || manifest;
-          const entries = Array.isArray(assets)
-            ? assets
-            : Object.entries(assets || {}).map(([key, val]) =>
-                typeof val === 'string' ? { key, file: val } : { key, ...val }
-              );
-          for (const e of entries) {
-            const file = e.file || e.url || e.path || '';
-            const role = String(e.role || e.category || e.key || e.name || '').toLowerCase();
-            if (/female|woman|girl|scarlett/.test(role) && file) {
-              femaleUrl = normalizeAssetUrl(file);
-            } else if (/male|man|dante|suit/.test(role) && !/female/.test(role) && file) {
-              maleUrl = normalizeAssetUrl(file);
-            }
-          }
-        }
-      } catch {
-        // Fallback to standard /models/avatar_*.glb paths
-      }
+      const { bestFemaleUrl, bestMaleUrl } = this._selectFormalStarUrls(entries);
 
-      const loader = new GLTFLoader();
-      const loadAvatar = async (url) => {
-        try {
-          return await loader.loadAsync(url);
-        } catch {
-          return null;
+      const loadFirstAvailable = async (urls) => {
+        for (const u of urls) {
+          if (!u) continue;
+          const gltf = await loadSharedGlb(u);
+          if (gltf?.scene) return gltf;
         }
+        return null;
       };
 
       const [femaleGltf, maleGltf] = await Promise.all([
-        loadAvatar(femaleUrl),
-        loadAvatar(maleUrl),
+        loadFirstAvailable([
+          bestFemaleUrl,
+          '/models/formal_female_guest.glb',
+          '/models/avatar_female.glb',
+        ]),
+        loadFirstAvailable([
+          bestMaleUrl,
+          '/models/formal_male_guest.glb',
+          '/models/avatar_male.glb',
+        ]),
       ]);
 
       if (this._disposed) return;
@@ -341,9 +434,9 @@ export class LiveBillboardSystem {
               if (!m) return m;
               const cm = m.clone();
               const mName = String(cm.name || node.name || '').toLowerCase();
-              if (/suit|coat|jacket|dress|torso|cloth|pants|skirt/.test(mName)) {
-                cm.color.lerp(new THREE.Color(actor.suit), 0.55);
-                if (typeof cm.roughness === 'number') cm.roughness = Math.min(cm.roughness, 0.42);
+              if (/suit|coat|jacket|dress|gown|torso|cloth|pants|skirt/.test(mName)) {
+                cm.color.lerp(new THREE.Color(actor.suit), 0.45);
+                if (typeof cm.roughness === 'number') cm.roughness = Math.min(cm.roughness, 0.4);
               }
               this._avatarDisposables.push(cm);
               return cm;
@@ -437,7 +530,7 @@ export class LiveBillboardSystem {
     }
 
     this.scene.add(group);
-    this.screens.push({ group, material: mat, channel: chKey });
+    this.screens.push({ group, material: mat, channel: chKey, createdInScene: true });
     return group;
   }
 
@@ -455,7 +548,7 @@ export class LiveBillboardSystem {
       metalness: 0.08,
     });
     mesh.material = mat;
-    this.screens.push({ group: mesh, material: mat, channel: chKey });
+    this.screens.push({ group: mesh, material: mat, channel: chKey, createdInScene: false });
     return mat;
   }
 
@@ -970,10 +1063,22 @@ export class LiveBillboardSystem {
       entry.texture.dispose();
     }
     this.channelTextures.clear();
+
     for (const s of this.screens) {
-      s.material.dispose();
+      s.material?.dispose?.();
+      if (s.createdInScene && s.group) {
+        s.group.traverse((obj) => {
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach((m) => m?.dispose?.());
+          }
+        });
+        this.scene.remove(s.group);
+      }
     }
     this.screens.length = 0;
+
     for (const mixer of this._mixers) {
       mixer.stopAllAction();
     }
@@ -982,6 +1087,7 @@ export class LiveBillboardSystem {
       ad.dispose?.();
     }
     this._avatarDisposables.length = 0;
+
     if (this._premiereGroup) {
       this._premiereGroup.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();

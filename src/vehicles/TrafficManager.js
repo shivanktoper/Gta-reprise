@@ -39,12 +39,13 @@ const REGION_PARKING_SPOTS = [
 
 /**
  * Manages AI Traffic Fleet + Player Vehicle Enhancements:
- * - Real .glb car models with Cannon-es kinematic collision bodies, intersection traffic-light
- *   obedience, active siren yielding, per-car independent brake/headlight states, and [F] hijack support
+ * - Real .glb car models with solid Cannon-es kinematic collision bodies (traffic + parked),
+ *   intersection traffic-light obedience, active siren yielding, per-car independent
+ *   brake/headlight states, and [F] hijack support
  * - Player Vehicle FX & Audio Suite (attaches automatically to VehiclePhysics & AircraftWatercraft):
  *   - Drift skidmarks & billowing tire smoke
  *   - Exhaust backfire flames, light flash & audio crack on decel/downshift
- *   - Collision damage sparks, engine smoke & vehicle health
+ *   - Collision damage sparks (suppressed during enter/exit/hijack), engine smoke & vehicle health
  *   - Car Horn ([H]) with pedestrian/traffic reaction
  *   - Vice City Radio Stations ([N] / [Z] — Synthwave, Latin Pop, Hip-Hop, Talk Radio)
  */
@@ -84,6 +85,8 @@ export class TrafficManager {
     this._prevCarVel = new THREE.Vector3();
     this._prevCarSpeed = 0;
     this._prevGear = 'N';
+    this._wasDrivingForDamage = false;
+    this._enterGraceTimer = 0;
     this._backfireTimer = 0;
     this._skidEmitAccum = 0;
     this._damageSmokeAccum = 0;
@@ -109,6 +112,21 @@ export class TrafficManager {
 
     if (typeof window !== 'undefined') {
       window.__trafficManager = this;
+    }
+  }
+
+  setPhysicsWorld(physicsWorld) {
+    if (!physicsWorld) return;
+    this.physicsWorld = physicsWorld;
+    for (const car of this.vehicles) {
+      if (!car.physicsBody) {
+        this._attachTrafficPhysicsBody(car, car.root.position.x, car.root.position.y, car.root.position.z, car.yaw);
+      }
+    }
+    for (const parked of this.parkedVehicles) {
+      if (!parked.physicsBody) {
+        this._attachTrafficPhysicsBody(parked, parked.root.position.x, parked.root.position.y, parked.root.position.z, parked.yaw);
+      }
     }
   }
 
@@ -242,18 +260,18 @@ export class TrafficManager {
 
       const vp = window.__vehiclePhysics;
       const ac = window.__aircraftSystem;
-      const inAnyVehicle = Boolean(
-        (vp && (vp.state === 'driving' || vp.state === 'entering')) ||
-        (ac && ac.activeCraft)
-      );
-      if (!inAnyVehicle) return;
+      const inCar = Boolean(vp && (vp.state === 'driving' || vp.state === 'entering'));
+      const inCraft = Boolean(ac && (ac.isPiloting || ac.activeCraft));
+      if (!inCar && !inCraft) return;
 
       if (e.code === 'KeyN' && !e.repeat) {
         this.cycleRadioStation(1);
       } else if (e.code === 'KeyZ' && !e.repeat) {
         this.cycleRadioStation(-1);
       } else if (e.code === 'KeyH') {
-        this._setHorn(true);
+        if (!inCraft && !e.__boatHornHandled) {
+          this._setHorn(true);
+        }
       } else if (e.code === 'KeyR' && !e.repeat && vp?.state === 'driving') {
         this._playerVehicleHealth = 100;
       }
@@ -293,7 +311,9 @@ export class TrafficManager {
   }
 
   _setHorn(active) {
-    this._hornActive = Boolean(active);
+    const next = Boolean(active);
+    if (next === this._hornActive && (!next || this._hornGain)) return;
+    this._hornActive = next;
     const ctx = this._getAudioContext();
     if (!ctx) return;
     if (this._hornActive && !this._hornGain) {
@@ -343,7 +363,7 @@ export class TrafficManager {
     const ctx = this._getAudioContext();
     if (!ctx || ctx.state !== 'running') return;
 
-    const stepDur = 60 / st.bpm / 2; // eighth notes
+    const stepDur = 60 / st.bpm / 2;
     this._radioTimer += dt;
     if (this._radioTimer < stepDur) return;
     this._radioTimer -= stepDur;
@@ -480,7 +500,7 @@ export class TrafficManager {
     const vp = typeof window !== 'undefined' ? window.__vehiclePhysics : null;
     const ac = typeof window !== 'undefined' ? window.__aircraftSystem : null;
     const drivingCar = Boolean(vp && vp.ready && (vp.state === 'driving' || vp.state === 'entering'));
-    const pilotingCraft = Boolean(ac && ac.activeCraft);
+    const pilotingCraft = Boolean(ac && (ac.isPiloting || ac.activeCraft));
 
     if (this._radioToastTimer > 0) {
       this._radioToastTimer -= dt;
@@ -489,13 +509,16 @@ export class TrafficManager {
       }
     }
 
+    if (this._enterGraceTimer > 0) {
+      this._enterGraceTimer = Math.max(0, this._enterGraceTimer - dt);
+    }
+
     if (!drivingCar && !pilotingCraft && this._hornActive) {
       this._setHorn(false);
     }
 
     this._tickRadioAudio(dt, drivingCar || pilotingCraft);
 
-    // Update smoke puffs & sparks
     for (let i = this._activeSmokes.length - 1; i >= 0; i--) {
       const s = this._activeSmokes[i];
       s.age += dt;
@@ -552,20 +575,37 @@ export class TrafficManager {
 
     const vel = vp.chassisBody.velocity;
     const curVel = this._tmpA.set(vel.x, vel.y, vel.z);
-    const dv = curVel.distanceTo(this._prevCarVel);
-    this._prevCarVel.copy(curVel);
 
-    // Collision damage sparks & health reduction on heavy impact
-    if (dv > 6.8 && vp.state === 'driving') {
-      const dmg = Math.min(35, (dv - 6.0) * 2.4);
-      this._playerVehicleHealth = Math.max(10, this._playerVehicleHealth - dmg);
-      const carPos = vp.getPosition(this._tmpB);
-      this._emitCollisionSparks(this._tmpC.set(carPos.x, carPos.y + 0.55, carPos.z), 12);
-      this._playCrashImpactSound(Math.min(2, dv / 10));
+    // Suppress false crash sparks & velocity spikes during enter / exit / hijack transitions
+    if (vp.state !== 'driving') {
+      this._wasDrivingForDamage = false;
+      this._prevCarVel.copy(curVel);
+      this._prevCarSpeed = Math.hypot(vel.x, vel.z);
+      if (vp.state === 'entering') {
+        this._enterGraceTimer = 0.65;
+      }
+    } else {
+      const justEnteredCar = !this._wasDrivingForDamage;
+      this._wasDrivingForDamage = true;
+      if (justEnteredCar) {
+        this._enterGraceTimer = 0.65;
+        this._prevCarVel.copy(curVel);
+        this._prevCarSpeed = Math.hypot(vel.x, vel.z);
+      } else {
+        const dv = curVel.distanceTo(this._prevCarVel);
+        this._prevCarVel.copy(curVel);
+
+        if (dv > 7.2 && this._enterGraceTimer <= 0 && (vp._enterExitCooldown ?? 0) <= 0) {
+          const dmg = Math.min(35, (dv - 6.2) * 2.4);
+          this._playerVehicleHealth = Math.max(10, this._playerVehicleHealth - dmg);
+          const carPos = vp.getPosition(this._tmpB);
+          this._emitCollisionSparks(this._tmpC.set(carPos.x, carPos.y + 0.55, carPos.z), 12);
+          this._playCrashImpactSound(Math.min(2, dv / 10));
+        }
+      }
     }
 
-    // Engine damage smoke when chassis < 60%
-    if (this._playerVehicleHealth < 60) {
+    if (this._playerVehicleHealth < 60 && vp.state === 'driving') {
       this._damageSmokeAccum += dt;
       const rate = this._playerVehicleHealth < 30 ? 0.06 : 0.14;
       if (this._damageSmokeAccum >= rate) {
@@ -577,14 +617,13 @@ export class TrafficManager {
       }
     }
 
-    if (!drivingCar) return;
+    if (vp.state !== 'driving') return;
 
     const fwd = vp.getForward(this._tmpB);
     const right = this._tmpC.set(fwd.z, 0, -fwd.x).normalize();
     const speedMag = Math.hypot(vel.x, vel.z);
     const lateralSpeed = Math.abs(vel.x * right.x + vel.z * right.z);
 
-    // Drift skidmarks & rear tire smoke
     if (speedMag > 4.5 && (lateralSpeed > 2.8 || vp.isBraking)) {
       this._skidEmitAccum += dt;
       if (this._skidEmitAccum >= 0.032) {
@@ -600,13 +639,12 @@ export class TrafficManager {
       }
     }
 
-    // Exhaust backfire on sudden decel from high speed or downshift
     const gearChangedDown =
       this._prevGear !== vp.gear &&
       Number(vp.gear) > 0 &&
       Number(this._prevGear) > Number(vp.gear);
     const decelPop = this._prevCarSpeed - speedMag > 2.6 && speedMag > 14.0;
-    if ((gearChangedDown || decelPop) && this._backfireTimer <= 0) {
+    if ((gearChangedDown || decelPop) && this._backfireTimer <= 0 && this._enterGraceTimer <= 0) {
       this._backfireTimer = 0.13;
       this._playBackfirePop();
     }
@@ -905,6 +943,8 @@ export class TrafficManager {
     this.vehicles = this.vehicles.filter((v) => v !== car);
     this.parkedVehicles = this.parkedVehicles.filter((v) => v !== car);
     this._playerVehicleHealth = 100;
+    this._enterGraceTimer = 0.75;
+    this._wasDrivingForDamage = false;
     return info;
   }
 
@@ -923,12 +963,27 @@ export class TrafficManager {
     if (obstacles) this.obstacles = obstacles;
     if (boxObstacles) this.boxObstacles = boxObstacles;
     if (groundSampler) this.groundSampler = groundSampler;
-    if (physicsWorld) this.physicsWorld = physicsWorld;
+    if (physicsWorld && physicsWorld !== this.physicsWorld) {
+      this.setPhysicsWorld(physicsWorld);
+    }
 
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     this._elapsed += safeDt;
 
     this._updatePlayerVehicleFx(safeDt);
+
+    for (let i = 0; i < this.parkedVehicles.length; i++) {
+      const parked = this.parkedVehicles[i];
+      if (!parked.physicsBody) {
+        this._attachTrafficPhysicsBody(
+          parked,
+          parked.root.position.x,
+          parked.root.position.y,
+          parked.root.position.z,
+          parked.yaw
+        );
+      }
+    }
 
     const ps = typeof window !== 'undefined' ? window.__policeSystem : null;
     const policeCruisers = ps?.stars > 0 ? (ps.cruisers || []) : [];
@@ -966,7 +1021,6 @@ export class TrafficManager {
         }
       }
 
-      // Siren yielding: pull right & slow down when police cruisers or player horn approach
       let yieldingToSiren = false;
       for (let s = 0; s < policeCruisers.length; s++) {
         const pol = policeCruisers[s];
@@ -1002,7 +1056,6 @@ export class TrafficManager {
         car.creepTimer = Math.max(0, car.creepTimer - safeDt);
       }
 
-      // Traffic-light obedience at Ocean Drive crosswalks (±56, 0) when crosswalk is green for peds
       if (crosswalkGreen && Math.abs(car.root.position.x) < 9.5) {
         for (const cz of [-56, 0, 56]) {
           const toCross = (cz - car.root.position.z) * fwdZ;
@@ -1098,7 +1151,6 @@ export class TrafficManager {
       car.root.position.y = THREE.MathUtils.lerp(car.root.position.y, targetY, Math.min(1, safeDt * 18));
       car.root.rotation.y = car.yaw;
 
-      // Sync Cannon-es kinematic body so player supercar physically collides with AI traffic
       if (car.physicsBody) {
         car.physicsBody.position.set(car.root.position.x, car.root.position.y, car.root.position.z);
         car.physicsBody.quaternion.setFromEuler(0, car.yaw, 0);

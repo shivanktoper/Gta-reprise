@@ -169,7 +169,10 @@ export class CinematicCutsceneSystem {
     this._syncGlobalConsequences();
 
     this._audioCtx = null;
+    this._ownsAudioCtx = false;
     this._scoreNodes = [];
+    this._scoreMaster = null;
+    this._scoreStopTimer = null;
     this._buildUI();
 
     this._onKeyDown = (e) => {
@@ -244,8 +247,9 @@ export class CinematicCutsceneSystem {
   }
 
   _buildUI() {
+    // Keep dialogue strictly below Phone (74) and Pause/Modals (85)
     const anchor = document.getElementById('dialogue-hud-anchor');
-    if (anchor) anchor.style.zIndex = '75';
+    if (anchor) anchor.style.zIndex = '68';
 
     this.topBar = document.createElement('div');
     this.bottomBar = document.createElement('div');
@@ -322,7 +326,7 @@ export class CinematicCutsceneSystem {
       background: 'rgba(6, 8, 12, 0.72)',
       backdropFilter: 'blur(10px)',
       WebkitBackdropFilter: 'blur(10px)',
-      zIndex: '76',
+      zIndex: '84',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       pointerEvents: 'auto',
     });
@@ -345,23 +349,37 @@ export class CinematicCutsceneSystem {
   _startDramaticScore() {
     this._stopDramaticScore();
     try {
-      if (!this._audioCtx) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) return;
-        this._audioCtx = new Ctx();
+      const mgr = typeof window !== 'undefined' ? window.__audioManager : null;
+      let ctx = mgr?._ensureContext?.() || mgr?.ctx || null;
+      let dest = mgr?.buses?.ambience || mgr?.buses?.sfx || null;
+
+      if (!ctx) {
+        if (!this._audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          this._audioCtx = new Ctx();
+          this._ownsAudioCtx = !window.__vcAudioShimInstalled;
+        }
+        ctx = this._audioCtx;
+        dest = ctx.destination;
+      } else {
+        this._audioCtx = ctx;
+        this._ownsAudioCtx = false;
       }
-      if (this._audioCtx.state === 'suspended') {
-        this._audioCtx.resume().catch(() => {});
+
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
       }
-      const now = this._audioCtx.currentTime;
-      const master = this._audioCtx.createGain();
-      master.gain.setValueAtTime(0.001, now);
+
+      const now = ctx.currentTime;
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, now);
       master.gain.linearRampToValueAtTime(0.045, now + 1.1);
-      master.connect(this._audioCtx.destination);
+      master.connect(dest || ctx.destination);
 
       const freqs = [110, 164.81, 220, 261.63];
       for (const f of freqs) {
-        const osc = this._audioCtx.createOscillator();
+        const osc = ctx.createOscillator();
         osc.type = f < 140 ? 'triangle' : 'sine';
         osc.frequency.setValueAtTime(f, now);
         osc.connect(master);
@@ -375,19 +393,36 @@ export class CinematicCutsceneSystem {
   }
 
   _stopDramaticScore() {
-    if (this._scoreMaster && this._audioCtx) {
+    clearTimeout(this._scoreStopTimer);
+    const nodes = this._scoreNodes.splice(0);
+    const master = this._scoreMaster;
+    this._scoreMaster = null;
+
+    if (master && this._audioCtx) {
       try {
         const now = this._audioCtx.currentTime;
-        this._scoreMaster.gain.cancelScheduledValues(now);
-        this._scoreMaster.gain.linearRampToValueAtTime(0.0001, now + 0.35);
+        master.gain.cancelScheduledValues(now);
+        master.gain.linearRampToValueAtTime(0.0001, now + 0.35);
       } catch {
         // Ignore
       }
     }
-    const nodes = this._scoreNodes.splice(0);
-    setTimeout(() => {
+
+    this._scoreStopTimer = setTimeout(() => {
       for (const n of nodes) {
-        try { n.stop(); } catch {}
+        try {
+          n.stop();
+          n.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      if (master) {
+        try {
+          master.disconnect();
+        } catch {
+          // Ignore
+        }
       }
     }, 380);
   }
@@ -593,6 +628,7 @@ export class CinematicCutsceneSystem {
 
   dispose() {
     window.removeEventListener('keydown', this._onKeyDown);
+    clearTimeout(this._scoreStopTimer);
     this._stopDramaticScore();
     this.topBar?.remove();
     this.bottomBar?.remove();
@@ -600,6 +636,9 @@ export class CinematicCutsceneSystem {
     this.captionBox?.remove();
     this.skipBtn?.remove();
     this.choiceOverlay?.remove();
-    if (this._audioCtx) this._audioCtx.close().catch(() => {});
+    if (this._ownsAudioCtx && this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+    }
+    this._audioCtx = null;
   }
 }

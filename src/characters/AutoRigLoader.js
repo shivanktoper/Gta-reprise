@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -5,7 +6,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const TARGET_HEIGHT = 1.78;
-const FOOT_GROUND_BIAS = 0.035;
+const FOOT_GROUND_BIAS = 0.0;
 
 export const ROCKETBOX_ROLES = {
   police_male: 'police_officer_male.glb',
@@ -41,7 +42,7 @@ const BONE_ALIASES = {
   rightToe: /(?:^|[:_.\s])(right|r)[_.\s]?(toe_?base|toe0?|ball)$/i,
 };
 
-// Underscore-safe & camelCase-safe animation clip matching (e.g. idle_breathe, turn_left_90)
+// Underscore-safe & camelCase-safe animation clip matching (e.g. idle_breathe, sit_chair, phone_call)
 const CLIP_ALIASES = {
   idle: /(?:^|[^a-z])(idle|stand(?:ing)?|breath(?:e|ing)?|relax|wait)(?:[^a-z]|$)/i,
   walk: /(?:^|[^a-z])(walk(?:ing)?|stroll|strut|pace)(?:[^a-z]|$)/i,
@@ -49,7 +50,14 @@ const CLIP_ALIASES = {
   turn: /(?:^|[^a-z])(turn(?:ing)?|pivot)(?:[^a-z]|$)/i,
   dance: /(?:^|[^a-z])(dance|samba|groove)(?:[^a-z]|$)/i,
   agree: /(?:^|[^a-z])(agree|nod|wave|greet)(?:[^a-z]|$)/i,
+  sit: /(?:^|[^a-z])(sit(?:ting)?(?:_[a-z0-9]+)?|seat(?:ed)?|chair|bench)(?:[^a-z]|$)/i,
+  phone: /(?:^|[^a-z])(phone(?:_[a-z0-9]+)?|cell|call(?:ing)?|text(?:ing)?|mobile|smart)(?:[^a-z]|$)/i,
+  talk: /(?:^|[^a-z])(talk(?:ing)?(?:_[a-z0-9]+)?|chat|converse|speak|discuss)(?:[^a-z]|$)/i,
+  drink: /(?:^|[^a-z])(drink(?:ing)?(?:_[a-z0-9]+)?|sip|beverage|coffee|cup|bar)(?:[^a-z]|$)/i,
+  umbrella: /(?:^|[^a-z])(umbrella|rain(?:_?walk)?|parasol|hold_?umbrella)(?:[^a-z]|$)/i,
 };
+
+const PRESERVED_AMBIENT_CLIP_REGEX = /^(sit|phone|talk|drink|umbrella)(?:[_\-.]|$)/i;
 
 const NPC_WARDROBE_PALETTES = [
   { skin: '#d49572', jacket: '#e05b7b', shirt: '#f6efe8', pants: '#232a3b', shoe: '#e8e2da', hair: '#1d1410', cap: '#1a202c' },
@@ -78,6 +86,7 @@ let cachedCrowdDonorRig = null;
 let cachedFemaleCrowdDonorRig = null;
 let rocketboxCastPromise = null;
 const rocketboxRoleRigs = new Map();
+const loadedRigRegistry = new Set();
 export const roles = {};
 
 // Shared accessory, role/palette material & sheen caches across all character clones
@@ -148,7 +157,7 @@ export function getLoadedRocketboxCast() {
 
 export function isFemaleCharacterRig(rig) {
   const tag = `${rig?.name || ''} ${rig?.url || ''}`.toLowerCase();
-  return /female|woman|girl|lucia|michelle|lady/i.test(tag);
+  return /female|woman|girl|lucia|michelle|lady|formal_female|elena|scarlett/i.test(tag);
 }
 
 export function registerRocketboxRoleRig(rig) {
@@ -171,12 +180,23 @@ export function registerRocketboxRoleRig(rig) {
 
   if (rig.hasSkeleton && !isLuciaCharacterRig(rig)) {
     if (isFemaleCharacterRig(rig)) {
-      if (!cachedFemaleCrowdDonorRig || /npc|ped|crowd|rocketbox/i.test(tag)) {
+      if (!cachedFemaleCrowdDonorRig || /npc|ped|crowd|rocketbox|formal_female|police_officer_female/i.test(tag)) {
         cachedFemaleCrowdDonorRig = rig;
       }
     } else if (!/marcus|protagonist_male|hero/i.test(tag)) {
-      if (!cachedCrowdDonorRig || /npc|ped|crowd|rocketbox|streetwear_companion_male/i.test(tag)) {
+      if (!cachedCrowdDonorRig || /npc|ped|crowd|rocketbox|streetwear_companion_male|construction/i.test(tag)) {
         cachedCrowdDonorRig = rig;
+      }
+    }
+  }
+
+  // Hydrate any previously loaded rigs that lacked idle/walk/run/ambient clips
+  if (rig.clips?.idle && rig.clips?.walk) {
+    for (const prevRig of loadedRigRegistry) {
+      if (prevRig !== rig && prevRig.hasSkeleton && (!prevRig.clips?.idle || !prevRig.clips?.walk)) {
+        retargetMissingClips(prevRig, rig, [
+          'idle', 'walk', 'run', 'agree', 'dance', 'sit', 'phone', 'talk', 'drink', 'umbrella',
+        ]);
       }
     }
   }
@@ -198,25 +218,57 @@ function collectManifestUrls(node, found = []) {
   return found;
 }
 
+function resolveManifestAssetUrl(rawUrl, manifestPath) {
+  if (!rawUrl) return null;
+  if (/^https?:/i.test(rawUrl)) return rawUrl;
+  const cleaned = rawUrl.replace(/^\.\//, '');
+  if (cleaned.startsWith('/')) {
+    if (/^\/models\/(chars|characters|npcs)\//i.test(cleaned)) return cleaned;
+    return cleaned;
+  }
+  if (/^models\//i.test(cleaned)) {
+    return `/${cleaned}`;
+  }
+  if (/^(chars|characters|npcs)\//i.test(cleaned)) {
+    return `/models/${cleaned}`;
+  }
+  const dir = manifestPath.replace(/^\.\//, '/').replace(/\/[^/]*$/, '');
+  if (dir.endsWith('/chars')) {
+    return `${dir}/${cleaned}`;
+  }
+  if (dir.endsWith('/models')) {
+    return `/models/chars/${cleaned}`;
+  }
+  return `/models/chars/${cleaned}`;
+}
+
 export async function preloadRocketboxCast() {
   if (rocketboxCastPromise) return rocketboxCastPromise;
 
   rocketboxCastPromise = (async () => {
     const manifestMap = new Map();
     if (typeof fetch === 'function') {
-      for (const manifestPath of ['/models/asset-manifest.json', '/asset-manifest.json', './asset-manifest.json']) {
+      const manifestPaths = [
+        '/models/chars/asset-manifest.json',
+        '/models/asset-manifest.json',
+        '/asset-manifest.json',
+        './models/chars/asset-manifest.json',
+        './models/asset-manifest.json',
+        './asset-manifest.json',
+      ];
+      for (const manifestPath of manifestPaths) {
         try {
           const res = await fetch(manifestPath);
           if (res.ok) {
             const json = await res.json();
             const urls = collectManifestUrls(json);
             for (const rawUrl of urls) {
-              const url = rawUrl.startsWith('/') || /^https?:/i.test(rawUrl)
-                ? rawUrl
-                : `/${rawUrl.replace(/^\.\//, '')}`;
+              const resolved = resolveManifestAssetUrl(rawUrl, manifestPath);
+              if (!resolved) continue;
               for (const [roleKey, file] of Object.entries(ROCKETBOX_ROLES)) {
-                if (url.toLowerCase().includes(file.toLowerCase())) {
-                  manifestMap.set(roleKey, url);
+                if (resolved.toLowerCase().includes(file.toLowerCase())) {
+                  if (!manifestMap.has(roleKey)) manifestMap.set(roleKey, []);
+                  manifestMap.get(roleKey).push(resolved);
                 }
               }
             }
@@ -233,13 +285,20 @@ export async function preloadRocketboxCast() {
       entries.map(async ([roleKey, file]) => {
         if (rocketboxRoleRigs.has(roleKey)) return;
         const candidates = [];
-        if (manifestMap.has(roleKey)) candidates.push(manifestMap.get(roleKey));
-        candidates.push(
+        if (manifestMap.has(roleKey)) {
+          for (const u of manifestMap.get(roleKey)) {
+            if (!candidates.includes(u)) candidates.push(u);
+          }
+        }
+        const standardCandidates = [
           `/models/chars/${file}`,
           `/models/characters/${file}`,
           `/models/npcs/${file}`,
-          `/models/${file}`
-        );
+          `/models/${file}`,
+        ];
+        for (const u of standardCandidates) {
+          if (!candidates.includes(u)) candidates.push(u);
+        }
 
         for (const url of candidates) {
           try {
@@ -259,7 +318,6 @@ export async function preloadRocketboxCast() {
       })
     );
 
-    // Ensure all loaded Rocketbox rigs share idle/walk/run/agree clips if any lack embedded animations
     const maleDonor =
       getCachedMaleDonorRig()?.clips?.walk
         ? getCachedMaleDonorRig()
@@ -275,10 +333,17 @@ export async function preloadRocketboxCast() {
       (cachedCrowdDonorRig?.clips?.walk ? cachedCrowdDonorRig : null);
 
     if (fallbackDonor) {
+      const targetStates = ['idle', 'walk', 'run', 'agree', 'dance', 'sit', 'phone', 'talk', 'drink', 'umbrella'];
       for (const rig of rocketboxRoleRigs.values()) {
         if (!rig.clips?.idle || !rig.clips?.walk || !rig.clips?.run) {
           const donor = isFemaleCharacterRig(rig) ? (femaleDonor || fallbackDonor) : (maleDonor || fallbackDonor);
-          retargetMissingClips(rig, donor, ['idle', 'walk', 'run', 'agree', 'dance']);
+          retargetMissingClips(rig, donor, targetStates);
+        }
+      }
+      for (const rig of loadedRigRegistry) {
+        if (rig.hasSkeleton && (!rig.clips?.idle || !rig.clips?.walk)) {
+          const donor = isFemaleCharacterRig(rig) ? (femaleDonor || fallbackDonor) : (maleDonor || fallbackDonor);
+          retargetMissingClips(rig, donor, targetStates);
         }
       }
     }
@@ -473,7 +538,7 @@ function applyCharacterShaders(material) {
       shader.uniforms.uViceStubbleAmount = { value: street.stubbleAmount ?? 0.0 };
     } else if (rocketboxEnhance) {
       shader.uniforms.uViceHairColor = { value: rocketboxEnhance.hairColor };
-      shader.uniforms.uViceStubbleAmount = { value: rocketboxEnhance.stubbleAmount ?? 0.65 };
+      shader.uniforms.uViceStubbleAmount = { value: rocketboxEnhance.stubbleAmount ?? 0.0 };
       shader.uniforms.uViceJacketTint = { value: rocketboxEnhance.jacketTint };
       shader.uniforms.uVicePantsTint = { value: rocketboxEnhance.pantsTint };
       shader.uniforms.uViceTintWeight = { value: rocketboxEnhance.tintWeight ?? 0.0 };
@@ -572,12 +637,15 @@ function applyCharacterShaders(material) {
             float templeHair = smoothstep( 1.61, 1.65, vp.y ) * smoothstep( 0.05, 0.075, abs( vp.x ) ) * viceInvSmooth( 0.0, 0.05, vp.z );
             float hairMask = clamp( crownHair + backHair + templeHair, 0.0, 1.0 );
 
-            float jawMask = smoothstep( 1.535, 1.555, vp.y ) * viceInvSmooth( 1.592, 1.622, vp.y );
-            float frontMask = smoothstep( 0.01, 0.055, vp.z );
-            float cheekWidth = viceInvSmooth( 0.045, 0.075, abs( vp.x ) );
-            float eyeClear = 1.0 - smoothstep( 1.595, 1.625, vp.y ) * viceInvSmooth( 0.01, 0.05, abs( vp.x ) );
-            float stubbleTex = 0.55 + 0.45 * sin( vp.x * 780.0 + vp.y * 640.0 ) * cos( vp.z * 710.0 );
-            float stubbleMask = clamp( jawMask * frontMask * cheekWidth * eyeClear * uViceStubbleAmount * stubbleTex, 0.0, 0.78 );
+            float stubbleMask = 0.0;
+            if ( uViceStubbleAmount > 0.001 ) {
+              float jawMask = smoothstep( 1.535, 1.555, vp.y ) * viceInvSmooth( 1.592, 1.622, vp.y );
+              float frontMask = smoothstep( 0.01, 0.055, vp.z );
+              float cheekWidth = viceInvSmooth( 0.045, 0.075, abs( vp.x ) );
+              float eyeClear = 1.0 - smoothstep( 1.595, 1.625, vp.y ) * viceInvSmooth( 0.01, 0.05, abs( vp.x ) );
+              float stubbleTex = 0.55 + 0.45 * sin( vp.x * 780.0 + vp.y * 640.0 ) * cos( vp.z * 710.0 );
+              stubbleMask = clamp( jawMask * frontMask * cheekWidth * eyeClear * uViceStubbleAmount * stubbleTex, 0.0, 0.78 );
+            }
 
             vec3 faceSkin = mix( uViceSkinColor + poreDetail, uViceHairColor * 0.85, stubbleMask );
             zoneCol = mix( faceSkin, uViceHairColor, hairMask );
@@ -637,12 +705,15 @@ function applyCharacterShaders(material) {
             rHairMask = clamp( crownHair + backHair, 0.0, 1.0 );
             rSkinMask = 1.0 - rHairMask;
 
-            float jawMask = smoothstep( 1.53, 1.555, rvp.y ) * viceInvSmooth( 1.59, 1.622, rvp.y );
-            float frontMask = smoothstep( 0.01, 0.055, rvp.z );
-            float cheekWidth = viceInvSmooth( 0.045, 0.078, abs( rvp.x ) );
-            float eyeClear = 1.0 - smoothstep( 1.595, 1.625, rvp.y ) * viceInvSmooth( 0.01, 0.05, abs( rvp.x ) );
-            float stubbleTex = 0.55 + 0.45 * sin( rvp.x * 820.0 + rvp.y * 670.0 ) * cos( rvp.z * 740.0 );
-            float stubble = clamp( jawMask * frontMask * cheekWidth * eyeClear * uViceStubbleAmount * stubbleTex, 0.0, 0.72 );
+            float stubble = 0.0;
+            if ( uViceStubbleAmount > 0.001 ) {
+              float jawMask = smoothstep( 1.53, 1.555, rvp.y ) * viceInvSmooth( 1.59, 1.622, rvp.y );
+              float frontMask = smoothstep( 0.01, 0.055, rvp.z );
+              float cheekWidth = viceInvSmooth( 0.045, 0.078, abs( rvp.x ) );
+              float eyeClear = 1.0 - smoothstep( 1.595, 1.625, rvp.y ) * viceInvSmooth( 0.01, 0.05, abs( rvp.x ) );
+              float stubbleTex = 0.55 + 0.45 * sin( rvp.x * 820.0 + rvp.y * 670.0 ) * cos( rvp.z * 740.0 );
+              stubble = clamp( jawMask * frontMask * cheekWidth * eyeClear * uViceStubbleAmount * stubbleTex, 0.0, 0.72 );
+            }
             diffuseColor.rgb = mix( diffuseColor.rgb + rPore * 0.018 * rSkinMask, uViceHairColor * 0.78, stubble );
           } else if ( rvp.y >= 0.12 && rvp.y <= 1.46 ) {
             rClothMask = 1.0;
@@ -736,7 +807,7 @@ function applyCharacterShaders(material) {
   };
 
   material.customProgramCacheKey = () =>
-    street ? 'vice-streetwear-v6' : rocketboxEnhance ? 'vice-rocketbox-v6' : 'vice-char-pbr-v6';
+    street ? 'vice-streetwear-v7' : rocketboxEnhance ? 'vice-rocketbox-v7' : 'vice-char-pbr-v7';
   material.needsUpdate = true;
   return material;
 }
@@ -990,6 +1061,7 @@ function attachHeadAccessories(headBone, rigScale, {
 }
 
 function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {}) {
+  const isFemale = isFemaleCharacterRig(rig) || isLuciaCharacterRig(rig);
   const presets = {
     marcus_vice: {
       skinColor: new THREE.Color('#d49572'),
@@ -999,7 +1071,7 @@ function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {
       shoeColor: new THREE.Color('#e6e0d6'),
       hairColor: new THREE.Color('#16110f'),
       capColor: '#151a24',
-      stubbleAmount: 0.78,
+      stubbleAmount: isFemale ? 0.0 : 0.78,
     },
     pedestrian_vice: {
       skinColor: new THREE.Color('#d29a72'),
@@ -1009,7 +1081,7 @@ function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {
       shoeColor: new THREE.Color('#ded8d0'),
       hairColor: new THREE.Color('#231814'),
       capColor: '#232938',
-      stubbleAmount: 0.25,
+      stubbleAmount: isFemale ? 0.0 : 0.25,
     },
   };
 
@@ -1045,7 +1117,7 @@ function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {
         mat.userData.rocketboxEnhance = {
           bindToPivot,
           hairColor: palette.hairColor.clone(),
-          stubbleAmount: style === 'marcus_vice' ? 0.78 : 0.18,
+          stubbleAmount: isFemale ? 0.0 : (style === 'marcus_vice' ? 0.78 : 0.18),
           jacketTint: palette.jacketColor.clone(),
           pantsTint: palette.pantsColor.clone(),
           tintWeight: style === 'marcus_vice' ? 0.18 : 0.0,
@@ -1059,18 +1131,18 @@ function configureViceStreetwearInPlace(rig, style, { hasAlbedoMap = false } = {
           pantsColor: palette.pantsColor.clone(),
           shoeColor: palette.shoeColor.clone(),
           hairColor: palette.hairColor.clone(),
-          stubbleAmount: palette.stubbleAmount,
+          stubbleAmount: isFemale ? 0.0 : palette.stubbleAmount,
         };
       }
       applyCharacterShaders(mat);
     }
   });
 
-  if (style === 'marcus_vice' && rig.boneMap.head && !rig.boneMap.head.getObjectByName('HeadAccessories')) {
+  if (style === 'marcus_vice' && !isFemale && rig.boneMap.head && !rig.boneMap.head.getObjectByName('HeadAccessories')) {
     attachHeadAccessories(rig.boneMap.head, rig.scale, {
       sunglasses: true,
       baseballCap: !hasAlbedoMap,
-      beardStubble: true,
+      beardStubble: !isFemale,
       capColor: palette.capColor,
       hairColor: '#16110f',
     });
@@ -1088,6 +1160,10 @@ function classifyClips(clips = []) {
       if (!mapped[state] && (regex.test(raw) || regex.test(normalized))) {
         mapped[state] = clip;
       }
+    }
+    if (PRESERVED_AMBIENT_CLIP_REGEX.test(normalized)) {
+      const exactKey = normalized.toLowerCase();
+      if (!mapped[exactKey]) mapped[exactKey] = clip;
     }
   }
   return mapped;
@@ -1138,16 +1214,30 @@ function lockHorizontalRootMotion(clip, hipBoneName) {
   return clip;
 }
 
-function computeVisibleCharacterBox(root) {
+export function computeVisibleCharacterBox(root) {
   const box = new THREE.Box3();
   const meshBox = new THREE.Box3();
   root.updateMatrixWorld(true);
   root.traverse((obj) => {
     if ((obj.isMesh || obj.isSkinnedMesh) && obj.visible && !isMechanicalOrStrayPropMesh(obj)) {
-      if (obj.geometry) {
+      if (obj.isSkinnedMesh) {
+        obj.skeleton?.update?.();
+        if (typeof obj.computeBoundingBox === 'function') {
+          obj.computeBoundingBox();
+        }
+        const srcBox = obj.boundingBox || obj.geometry?.boundingBox;
+        if (srcBox && !srcBox.isEmpty()) {
+          meshBox.copy(srcBox).applyMatrix4(obj.matrixWorld);
+          if (Number.isFinite(meshBox.min.y) && Number.isFinite(meshBox.max.y)) {
+            box.union(meshBox);
+          }
+        }
+      } else if (obj.geometry) {
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
         meshBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
-        box.union(meshBox);
+        if (Number.isFinite(meshBox.min.y) && Number.isFinite(meshBox.max.y)) {
+          box.union(meshBox);
+        }
       }
     }
   });
@@ -1379,6 +1469,9 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
       const clip = new THREE.AnimationClip(state, duration, tracks);
       retargeted[state] = clip;
       targetRig.clips[state] = clip;
+      if (Array.isArray(targetRig.rawClips) && !targetRig.rawClips.includes(clip)) {
+        targetRig.rawClips.push(clip);
+      }
     } catch {
       try {
         const fbClip = SkeletonUtils.retargetClip(tWorkSkinned, dWorkSkinned, sourceClip, {
@@ -1395,6 +1488,9 @@ export function retargetMissingClips(targetRig, donorRig, statesNeeded = ['idle'
         fbClip.name = state;
         retargeted[state] = fbClip;
         targetRig.clips[state] = fbClip;
+        if (Array.isArray(targetRig.rawClips) && !targetRig.rawClips.includes(fbClip)) {
+          targetRig.rawClips.push(fbClip);
+        }
       } catch {
         // Ignore if donor bone set differs substantially
       }
@@ -1423,7 +1519,6 @@ export async function loadCharacterRig(url, {
   const upgraded = new Map();
   const createdMaterials = [];
 
-  // Single-pass material upgrade (eliminates double-cloning & redundant shader recompiles)
   const upgrade = (mat, meshName) => {
     if (!mat) return mat;
     const key = `${mat.uuid}|${classifySurface(mat.name, meshName)}`;
@@ -1485,14 +1580,19 @@ export async function loadCharacterRig(url, {
     byName,
     byNormalized,
     clips,
-    rawClips: gltf.animations || [],
+    rawClips: (gltf.animations || []).map((c) => c.clone()),
     createdMaterials,
     hasSkeleton: skinnedMeshes.length > 0 && Boolean(primarySkinnedMesh?.skeleton),
     dispose() {
+      loadedRigRegistry.delete(rig);
       for (const m of createdMaterials) m.dispose();
       createdMaterials.length = 0;
     },
   };
+
+  loadedRigRegistry.add(rig);
+
+  const isFemale = isFemaleCharacterRig(rig) || isLuciaCharacterRig(rig);
 
   const hasAlbedoMap = skinnedMeshes.some((sm) => {
     const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
@@ -1505,10 +1605,10 @@ export async function loadCharacterRig(url, {
 
   let resolvedStyle = style;
   if (resolvedStyle === 'default') {
-    if (/marcus|protagonist_male|hero/i.test(`${name} ${url}`)) {
+    if (!isFemale && /marcus|protagonist_male|hero/i.test(`${name} ${url}`)) {
       resolvedStyle = 'marcus_vice';
     } else if (!hasAlbedoMap || isPlaceholderMaterial) {
-      resolvedStyle = /npc|ped|crowd/i.test(`${name} ${url}`) ? 'pedestrian_vice' : 'marcus_vice';
+      resolvedStyle = /npc|ped|crowd/i.test(`${name} ${url}`) || isFemale ? 'pedestrian_vice' : 'marcus_vice';
     }
   }
 
@@ -1528,7 +1628,7 @@ export async function loadCharacterRig(url, {
         mat.userData.rocketboxEnhance = {
           bindToPivot,
           hairColor: new THREE.Color('#1d1512'),
-          stubbleAmount: 0.12,
+          stubbleAmount: isFemale ? 0.0 : 0.12,
           jacketTint: new THREE.Color('#ffffff'),
           pantsTint: new THREE.Color('#ffffff'),
           tintWeight: 0.0,
@@ -1548,6 +1648,18 @@ export async function loadCharacterRig(url, {
   captureRigRestPose(pivot);
   registerRocketboxRoleRig(rig);
 
+  // If this rig has no idle/walk clips yet and a donor is already loaded, retarget immediately
+  if (rig.hasSkeleton && (!rig.clips.idle || !rig.clips.walk)) {
+    const donor = isFemale
+      ? (getCachedFemaleDonorRig() || getCachedCrowdDonorRig() || getCachedMaleDonorRig())
+      : (getCachedMaleDonorRig() || getCachedCrowdDonorRig() || getCachedFemaleDonorRig());
+    if (donor && donor !== rig && donor.clips?.idle) {
+      retargetMissingClips(rig, donor, [
+        'idle', 'walk', 'run', 'agree', 'dance', 'sit', 'phone', 'talk', 'drink', 'umbrella',
+      ]);
+    }
+  }
+
   return rig;
 }
 
@@ -1566,10 +1678,17 @@ export async function loadAnimationSet(url) {
   return gltf.animations;
 }
 
-export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'run', 'turn', 'dance', 'agree']) {
+export function applyAnimationSet(
+  rig,
+  sourceClips,
+  states = ['idle', 'walk', 'run', 'turn', 'dance', 'agree', 'sit', 'phone', 'talk', 'drink', 'umbrella']
+) {
   const donorClips = classifyClips(sourceClips || []);
   const applied = [];
   const hipName = rig?.boneMap?.hips?.name || null;
+
+  if (!rig.rawClips) rig.rawClips = [];
+
   for (const state of states) {
     const clip = donorClips[state];
     if (!clip) continue;
@@ -1577,23 +1696,59 @@ export function applyAnimationSet(rig, sourceClips, states = ['idle', 'walk', 'r
     copy.name = state;
     lockHorizontalRootMotion(copy, hipName);
     rig.clips[state] = copy;
+    if (!rig.rawClips.some((c) => c.name === copy.name)) {
+      rig.rawClips.push(copy);
+    }
     applied.push(state);
   }
+
+  // Preserve named sit_*, phone_*, talk*, drink*, umbrella* clips directly onto rig.clips & rig.rawClips
+  for (const rawClip of sourceClips || []) {
+    if (!rawClip) continue;
+    const rawName = String(rawClip.name || '');
+    const norm = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[|.\-\s]+/g, '_');
+    if (PRESERVED_AMBIENT_CLIP_REGEX.test(norm)) {
+      const preservedKey = norm.toLowerCase();
+      if (!rig.clips[preservedKey]) {
+        const copy = rawClip.clone();
+        copy.name = rawName || preservedKey;
+        lockHorizontalRootMotion(copy, hipName);
+        rig.clips[preservedKey] = copy;
+        if (!rig.rawClips.some((c) => c.name === copy.name)) {
+          rig.rawClips.push(copy);
+        }
+        applied.push(preservedKey);
+      }
+      for (const ambientState of ['sit', 'phone', 'talk', 'drink', 'umbrella']) {
+        if (CLIP_ALIASES[ambientState].test(norm) && !rig.clips[ambientState]) {
+          const copy = rawClip.clone();
+          copy.name = ambientState;
+          lockHorizontalRootMotion(copy, hipName);
+          rig.clips[ambientState] = copy;
+          if (!rig.rawClips.some((c) => c.name === ambientState)) {
+            rig.rawClips.push(copy);
+          }
+        }
+      }
+    }
+  }
+
   return applied;
 }
 
-function getPaletteCacheSignature(palette, colorTint, roleKey, paletteIndex) {
+function getPaletteCacheSignature(palette, colorTint, roleKey, paletteIndex, isFemale) {
   const tintHex = colorTint ? colorTint.getHexString() : 'none';
+  const sexTag = isFemale ? 'F' : 'M';
   if (palette) {
-    return `${roleKey}|custom|${palette.skin}|${palette.jacket}|${palette.pants}|${palette.hair}|${tintHex}`;
+    return `${roleKey}|${sexTag}|custom|${palette.skin}|${palette.jacket}|${palette.pants}|${palette.hair}|${tintHex}`;
   }
-  return `${roleKey}|slot_${paletteIndex % NPC_WARDROBE_PALETTES.length}|${tintHex}`;
+  return `${roleKey}|${sexTag}|slot_${paletteIndex % NPC_WARDROBE_PALETTES.length}|${tintHex}`;
 }
 
 /**
  * Clones a character rig with frustumCulled = true, shared cap/glasses/sheen,
  * ref-counted role/palette-cached MeshPhysicalMaterials (zero redundant shader recompiles),
- * and proper per-instance dispose() cleanup.
+ * strict female stubble exclusion, and proper per-instance dispose() cleanup.
  */
 export function cloneCharacterRig(baseRig, {
   colorTint = null,
@@ -1609,11 +1764,16 @@ export function cloneCharacterRig(baseRig, {
     ? fallbackDonor
     : baseRig;
 
+  const isFemale =
+    isFemaleCharacterRig(sourceRig) ||
+    isLuciaCharacterRig(sourceRig) ||
+    /female|woman|lucia|formal_female|scarlett|elena/i.test(String(roleKey || ''));
+
   const clonedModel = SkeletonUtils.clone(sourceRig.model);
   const retainedCacheKeys = [];
   const paletteIndex = paletteSlot !== null ? paletteSlot : npcCloneCounter++;
   const basePalette = customPalette || NPC_WARDROBE_PALETTES[paletteIndex % NPC_WARDROBE_PALETTES.length];
-  const paletteSig = getPaletteCacheSignature(customPalette, colorTint, roleKey, paletteIndex);
+  const paletteSig = getPaletteCacheSignature(customPalette, colorTint, roleKey, paletteIndex, isFemale);
 
   const hueShift = customPalette ? 0 : (((paletteIndex % NPC_WARDROBE_PALETTES.length) * 0.137) % 1) * 0.08 - 0.04;
   const jacketColor = new THREE.Color(basePalette.jacket).offsetHSL(
@@ -1681,7 +1841,7 @@ export function cloneCharacterRig(baseRig, {
             pantsColor: pantsColor.clone(),
             shoeColor: shoeColor.clone(),
             hairColor: hairColor.clone(),
-            stubbleAmount: customPalette?.stubbleAmount ?? (paletteIndex % 3 === 0 ? 0.55 : 0.0),
+            stubbleAmount: isFemale ? 0.0 : (customPalette?.stubbleAmount ?? (paletteIndex % 3 === 0 ? 0.55 : 0.0)),
           };
         } else if (hasRocketbox) {
           const srcRb = srcMat.userData.rocketboxEnhance;
@@ -1690,7 +1850,7 @@ export function cloneCharacterRig(baseRig, {
           matCopy.userData.rocketboxEnhance = {
             bindToPivot: srcRb.bindToPivot,
             hairColor: hairColor.clone(),
-            stubbleAmount: customPalette?.stubbleAmount ?? (paletteIndex % 4 === 0 ? 0.45 : 0.05),
+            stubbleAmount: isFemale ? 0.0 : (customPalette?.stubbleAmount ?? (paletteIndex % 4 === 0 ? 0.45 : 0.05)),
             jacketTint: nextJacket,
             pantsTint: pantsColor.clone(),
             tintWeight: roleKey === 'pedestrian' ? 0.22 : (customPalette ? 0.14 : 0.0),
@@ -1725,9 +1885,9 @@ export function cloneCharacterRig(baseRig, {
     if (existingAcc) existingAcc.parent.remove(existingAcc);
 
     if (attachAccessories) {
-      const hasCap = paletteIndex % 3 === 1;
+      const hasCap = !isFemale && (paletteIndex % 3 === 1);
       const hasShades = paletteIndex % 2 === 0;
-      const hasStubble = paletteIndex % 4 === 0;
+      const hasStubble = !isFemale && (paletteIndex % 4 === 0);
       if (hasCap || hasShades || hasStubble) {
         attachHeadAccessories(boneMap.head, sourceRig.scale, {
           sunglasses: hasShades,
@@ -1759,7 +1919,9 @@ export function cloneCharacterRig(baseRig, {
     pivot,
     model: clonedModel,
     clips: sourceRig.clips,
+    rawClips: sourceRig.rawClips || [],
     boneMap,
+    isFemale,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -1803,6 +1965,7 @@ export function disposeCharacterRigCache() {
     rig.dispose?.();
   }
   rocketboxRoleRigs.clear();
+  loadedRigRegistry.clear();
   for (const key of Object.keys(roles)) {
     delete roles[key];
   }
@@ -1885,9 +2048,9 @@ export class CharacterAnimator {
     this.actions = {};
     this.activeState = null;
     this.activeAction = null;
-    this.clips = clips;
+    this.clips = clips || {};
 
-    for (const [state, clip] of Object.entries(clips)) {
+    for (const [state, clip] of Object.entries(this.clips)) {
       if (!clip) continue;
       const action = this.mixer.clipAction(clip);
       action.enabled = true;
@@ -1900,6 +2063,8 @@ export class CharacterAnimator {
       : Object.keys(this.actions)[0] || null;
     if (startState) {
       this.play(startState, { fadeDuration: 0, timeScale: 1 });
+      // Evaluate immediately so character never rests in bind/A-pose on frame 0
+      this.mixer.update(0.016);
     }
   }
 
@@ -1936,6 +2101,7 @@ export class CharacterAnimator {
   randomizePhase() {
     if (this.activeAction && this.activeAction.getClip()) {
       this.activeAction.time = Math.random() * this.activeAction.getClip().duration;
+      this.mixer.update(0.001);
     }
   }
 

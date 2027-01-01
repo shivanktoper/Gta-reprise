@@ -141,6 +141,23 @@
         font-family: var(--hud-font);
       }
 
+      /* Safe Viewport Top Bar Container — prevents left/right edge clipping on all resolutions */
+      .hud-safe-top {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        padding: 18px 24px 0 24px;
+        box-sizing: border-box;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        pointer-events: none;
+        z-index: 25;
+      }
+
       /* RDR2 / GTA 6 Intelligent HUD Auto-Fade */
       .hud-fade-group {
         transition: opacity 0.45s ease;
@@ -152,20 +169,21 @@
       }
 
       .hud-topleft {
-        position: fixed;
-        top: 16px;
-        left: 18px;
+        flex: 1 1 240px;
+        min-width: 0;
+        max-width: 100%;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
         gap: 4px;
-        max-width: calc(34vw - 24px);
       }
 
       .location-strip {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 8px;
+        max-width: 100%;
         padding: 6px 11px;
         background: var(--hud-bg);
         border: var(--hud-border);
@@ -178,13 +196,16 @@
         letter-spacing: 0.14em;
         text-transform: uppercase;
         color: var(--hud-text);
-        white-space: nowrap;
+        white-space: normal;
+        word-break: break-word;
       }
 
       .char-line {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 6px;
+        max-width: 100%;
         padding: 4px 10px;
         background: rgba(9, 11, 15, 0.44);
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -194,7 +215,7 @@
         letter-spacing: 0.12em;
         text-transform: uppercase;
         color: rgba(236, 238, 242, 0.82);
-        white-space: nowrap;
+        white-space: normal;
       }
 
       .char-dot {
@@ -212,11 +233,9 @@
       }
 
       .hud-topcenter {
-        position: fixed;
-        top: 16px;
-        left: 50%;
-        transform: translateX(-50%);
-        max-width: min(460px, 36vw);
+        flex: 0 1 460px;
+        min-width: 0;
+        max-width: 100%;
         display: flex;
         justify-content: center;
       }
@@ -253,28 +272,29 @@
       }
 
       .hud-topright {
-        position: fixed;
-        top: 16px;
-        right: 18px;
+        flex: 1 1 260px;
+        min-width: 0;
+        max-width: 100%;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
         gap: 5px;
-        max-width: min(330px, calc(33vw - 18px));
         pointer-events: auto;
       }
 
       .status-row {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         gap: 10px;
+        max-width: 100%;
         padding: 5px 11px;
         background: var(--hud-bg);
         border: var(--hud-border);
         border-radius: 3px;
         backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px);
-        white-space: nowrap;
       }
 
       .credits-pill {
@@ -336,7 +356,10 @@
       .telemetry-row {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         gap: 8px;
+        max-width: 100%;
         padding: 4px 10px;
         background: var(--hud-bg);
         border: var(--hud-border);
@@ -348,7 +371,6 @@
         letter-spacing: 0.11em;
         text-transform: uppercase;
         color: var(--hud-text);
-        white-space: nowrap;
       }
 
       .weapon-icon {
@@ -374,6 +396,9 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        flex-shrink: 0;
+        overflow: visible;
+        white-space: nowrap;
         user-select: none;
         -webkit-user-select: none;
         background: transparent;
@@ -386,7 +411,7 @@
         letter-spacing: 0.12em;
         text-transform: uppercase;
         cursor: pointer;
-        padding: 1px 4px;
+        padding: 1px 6px;
         border-radius: 2px;
         transition: background 0.15s ease;
       }
@@ -419,8 +444,8 @@
 
       .minimap-wrap {
         position: fixed;
-        left: 18px;
-        bottom: 44px;
+        left: 24px;
+        bottom: 48px;
         width: clamp(134px, 15vw, 168px);
         height: clamp(134px, 15vw, 168px);
         background: var(--hud-bg);
@@ -468,8 +493,8 @@
 
       .speedo-card {
         position: fixed;
-        right: 18px;
-        bottom: 44px;
+        right: 24px;
+        bottom: 48px;
         min-width: 176px;
         padding: 10px 14px;
         background: var(--hud-bg);
@@ -534,6 +559,7 @@
         white-space: nowrap;
       }
 
+      /* Dialogue stacked cleanly below Phone (74) and Pause/Modals (85) */
       #dialogue-hud-anchor {
         position: fixed;
         left: 50%;
@@ -541,19 +567,19 @@
         transform: translateX(-50%);
         width: min(620px, calc(100vw - 360px));
         pointer-events: none;
-        z-index: 75;
+        z-index: 68;
       }
 
       .hud-bottomcenter {
         position: fixed;
         left: 50%;
-        bottom: 12px;
+        bottom: 14px;
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 6px;
-        max-width: calc(100vw - 24px);
+        max-width: calc(100vw - 48px);
         z-index: 32;
       }
 
@@ -596,9 +622,9 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        flex-wrap: nowrap;
-        gap: clamp(4px, 0.55vw, 7px);
-        max-width: calc(100vw - 24px);
+        flex-wrap: wrap;
+        gap: clamp(4px, 0.5vw, 7px);
+        max-width: calc(100vw - 48px);
         padding: 5px 12px;
         background: var(--hud-bg);
         border: var(--hud-border);
@@ -623,11 +649,11 @@
         color: rgba(255, 255, 255, 0.16);
       }
 
-      /* === Mature RAGE Esc Pause Menu === */
+      /* === Mature RAGE Esc Pause Menu (z-index 85) === */
       .pause-overlay {
         position: fixed;
         inset: 0;
-        z-index: 82;
+        z-index: 85;
         display: flex;
         flex-direction: column;
         background: rgba(7, 9, 13, 0.84);
@@ -1038,7 +1064,7 @@
         z-index: 95;
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-CBxZZBg1.js"></script>
+    <script type="module" crossorigin src="/assets/index-BAjL7L5w.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-DZC2yCD-.css">
   </head>
   <body>
@@ -1069,71 +1095,73 @@
 
     <!-- Mature Minimalist RAGE / RDR2-GTA6 Auto-Fade HUD -->
     <div id="hud" class="hud hidden">
-      <div class="hud-topleft hud-fade-group">
-        <div class="location-strip">
-          <span id="hud-mode">OCEAN DRIVE · 18:10 · CLEAR</span>
-        </div>
-        <div id="char-badge" class="char-line">
-          <span id="char-dot" class="char-dot"></span>
-          <span id="char-name">MARCUS</span>
-          <span class="hud-key">[TAB]</span>
-          <span class="perf-sep">·</span>
-          <span>COMPANION:</span>
-          <span id="companion-name">LUCIA</span>
-          <span class="hud-key">[C]</span>
-        </div>
-      </div>
-
-      <div class="hud-topcenter">
-        <div id="mission-objective-bar" class="mission-objective-bar hidden">
-          <span id="mission-objective-tag" class="mission-tag">M01</span>
-          <span id="mission-objective-text">GO TO VICE HARBOR PIER 2</span>
-        </div>
-      </div>
-
-      <div class="hud-topright">
-        <div class="status-row hud-fade-group" aria-label="Credits and Vitals">
-          <span id="hud-credits" class="credits-pill">$ 2,500</span>
-          <span class="perf-sep">·</span>
-          <div class="vitals-stack">
-            <div class="vital-item" title="Health">
-              <span class="vital-label">HP</span>
-              <div class="vital-track"><div id="hud-health-fill" class="health-fill"></div></div>
-            </div>
-            <div class="vital-item" title="Body Armor">
-              <span class="vital-label">AP</span>
-              <div class="vital-track"><div id="hud-armor-fill" class="armor-fill"></div></div>
-            </div>
-            <div class="vital-item" title="Stamina">
-              <span class="vital-label">STM</span>
-              <div class="vital-track"><div id="hud-stamina-fill" class="stamina-fill"></div></div>
-            </div>
+      <div class="hud-safe-top">
+        <div class="hud-topleft hud-fade-group">
+          <div class="location-strip">
+            <span id="hud-mode">OCEAN DRIVE · 18:10 · CLEAR</span>
+          </div>
+          <div id="char-badge" class="char-line">
+            <span id="char-dot" class="char-dot"></span>
+            <span id="char-name">MARCUS</span>
+            <span class="hud-key">[TAB]</span>
+            <span class="perf-sep">·</span>
+            <span>COMPANION:</span>
+            <span id="companion-name">LUCIA</span>
+            <span class="hud-key">[G]</span>
           </div>
         </div>
 
-        <div class="telemetry-row hud-fade-group" aria-label="Weapon and Performance">
-          <span class="weapon-icon" aria-hidden="true">⌖</span>
-          <span id="hud-weapon">FISTS</span>
-          <span id="hud-ammo" class="ammo-pill">MELEE</span>
-          <span class="perf-sep">·</span>
-          <span id="fps-counter" class="fps-pill">-- FPS</span>
-          <span class="perf-sep">·</span>
-          <button
-            id="quality-select"
-            type="button"
-            class="quality-pill-btn"
-            tabindex="0"
-            aria-label="Cycle Graphics Quality"
-            data-value="high"
-          >HIGH</button>
+        <div class="hud-topcenter">
+          <div id="mission-objective-bar" class="mission-objective-bar hidden">
+            <span id="mission-objective-tag" class="mission-tag">M01</span>
+            <span id="mission-objective-text">GO TO VICE HARBOR PIER 2</span>
+          </div>
         </div>
 
-        <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">
-          <span class="star">★</span>
-          <span class="star">★</span>
-          <span class="star">★</span>
-          <span class="star">★</span>
-          <span class="star">★</span>
+        <div class="hud-topright">
+          <div class="status-row hud-fade-group" aria-label="Credits and Vitals">
+            <span id="hud-credits" class="credits-pill">$ 2,500</span>
+            <span class="perf-sep">·</span>
+            <div class="vitals-stack">
+              <div class="vital-item" title="Health">
+                <span class="vital-label">HP</span>
+                <div class="vital-track"><div id="hud-health-fill" class="health-fill"></div></div>
+              </div>
+              <div class="vital-item" title="Body Armor">
+                <span class="vital-label">AP</span>
+                <div class="vital-track"><div id="hud-armor-fill" class="armor-fill"></div></div>
+              </div>
+              <div class="vital-item" title="Stamina">
+                <span class="vital-label">STM</span>
+                <div class="vital-track"><div id="hud-stamina-fill" class="stamina-fill"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="telemetry-row hud-fade-group" aria-label="Weapon and Performance">
+            <span class="weapon-icon" aria-hidden="true">⌖</span>
+            <span id="hud-weapon">FISTS</span>
+            <span id="hud-ammo" class="ammo-pill">MELEE</span>
+            <span class="perf-sep">·</span>
+            <span id="fps-counter" class="fps-pill">-- FPS</span>
+            <span class="perf-sep">·</span>
+            <button
+              id="quality-select"
+              type="button"
+              class="quality-pill-btn"
+              tabindex="0"
+              aria-label="Cycle Graphics Quality"
+              data-value="high"
+            >HIGH</button>
+          </div>
+
+          <div id="wanted-stars-row" class="wanted-row hidden" aria-label="Wanted Level">
+            <span class="star">★</span>
+            <span class="star">★</span>
+            <span class="star">★</span>
+            <span class="star">★</span>
+            <span class="star">★</span>
+          </div>
         </div>
       </div>
 
@@ -1170,15 +1198,19 @@
           <span class="controls-sep">·</span>
           <span><kbd>Space</kbd>Jump</span>
           <span class="controls-sep">·</span>
-          <span><kbd>Click</kbd>Fire</span>
+          <span><kbd>Q</kbd>Wheel</span>
           <span class="controls-sep">·</span>
-          <span><kbd>Alt</kbd>HUD</span>
+          <span><kbd>V</kbd>Punch</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>C</kbd>Crouch</span>
+          <span class="controls-sep">·</span>
+          <span><kbd>B</kbd>Cam</span>
           <span class="controls-sep">·</span>
           <span><kbd>F</kbd>Board</span>
           <span class="controls-sep">·</span>
           <span><kbd>E</kbd>Use</span>
           <span class="controls-sep">·</span>
-          <span><kbd>K</kbd>Rob/Range</span>
+          <span><kbd>G</kbd>Crew</span>
           <span class="controls-sep">·</span>
           <span><kbd>P</kbd>Phone</span>
           <span class="controls-sep">·</span>
@@ -1253,12 +1285,12 @@
             <div class="pause-card">
               <div class="pause-card-title">SYSTEM &amp; ENGINE CONTROLS</div>
               <div class="brief-row"><span class="brief-key">Switch Marcus / Lucia</span><span class="brief-val">[TAB]</span></div>
-              <div class="brief-row"><span class="brief-key">Command Companion</span><span class="brief-val">[C]</span></div>
+              <div class="brief-row"><span class="brief-key">Companion Command Menu</span><span class="brief-val">[G]</span></div>
               <div class="brief-row"><span class="brief-key">Board / Hijack Vehicle</span><span class="brief-val">[F]</span></div>
+              <div class="brief-row"><span class="brief-key">Melee Punch / Crouch / Cam</span><span class="brief-val">[V] / [C] / [B]</span></div>
+              <div class="brief-row"><span class="brief-key">Slow-Mo Weapon Wheel</span><span class="brief-val">[Q]</span></div>
               <div class="brief-row"><span class="brief-key">Interact / Rob / Range</span><span class="brief-val">[E] / [K]</span></div>
-              <div class="brief-row"><span class="brief-key">iFruit Phone / Contacts</span><span class="brief-val">[P]</span></div>
-              <div class="brief-row"><span class="brief-key">50-Mission Ops Menu</span><span class="brief-val">[M]</span></div>
-              <div class="brief-row"><span class="brief-key">Cycle Weather / Advance +3h</span><span class="brief-val">[Y] / [U]</span></div>
+              <div class="brief-row"><span class="brief-key">iFruit Phone / 50-Ops</span><span class="brief-val">[P] / [M]</span></div>
               <div class="brief-row"><span class="brief-key">HUD Glance / Self-Right Car</span><span class="brief-val">[ALT] / [X]</span></div>
             </div>
           </div>
@@ -1358,6 +1390,14 @@
 
           qEl.addEventListener('mousedown', function (e) {
             e.preventDefault();
+          });
+
+          qEl.addEventListener('keydown', function (e) {
+            if (e.code === 'Space') {
+              e.preventDefault();
+              e.stopPropagation();
+              qEl.blur();
+            }
           });
 
           qEl.addEventListener('click', cycleQuality);

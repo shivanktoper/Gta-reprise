@@ -36,6 +36,7 @@ export class MissionManager {
 
     this.completed = new Set();
     this.medals = this._loadMedals();
+    this.moralChoices = this.cutscene?.exportChoices?.() || {};
     for (const idStr of Object.keys(this.medals)) {
       const idNum = Number(idStr);
       if (Number.isFinite(idNum) && idNum > 0) this.completed.add(idNum);
@@ -88,6 +89,7 @@ export class MissionManager {
     return {
       completed: Array.from(this.completed),
       medals: { ...this.medals },
+      moralChoices: this.cutscene?.exportChoices?.() || { ...this.moralChoices },
       activeMissionId: this.activeMission?.id || null,
     };
   }
@@ -101,8 +103,12 @@ export class MissionManager {
       this.medals = { ...data.medals };
       this._saveMedals();
     }
+    if (data.moralChoices && typeof data.moralChoices === 'object') {
+      this.moralChoices = { ...data.moralChoices };
+      this.cutscene?.importChoices?.(this.moralChoices);
+    }
     if (data.activeMissionId) {
-      this.startMission(data.activeMissionId, { silentIntro: true });
+      this.startMission(data.activeMissionId, { silentIntro: true, silent: true });
     }
     this._refreshUI();
   }
@@ -228,7 +234,7 @@ export class MissionManager {
       color: '#eef0f4',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
       textAlign: 'center',
-      zIndex: '55',
+      zIndex: '66',
       display: 'none',
       pointerEvents: 'auto',
       backdropFilter: 'blur(14px)',
@@ -249,7 +255,7 @@ export class MissionManager {
       background: 'rgba(8, 10, 14, 0.76)',
       backdropFilter: 'blur(12px)',
       WebkitBackdropFilter: 'blur(12px)',
-      zIndex: '71',
+      zIndex: '80',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
     });
 
@@ -312,6 +318,9 @@ export class MissionManager {
   setMenuOpen(open) {
     this.menuOpen = Boolean(open);
     this.menu.style.display = this.menuOpen ? 'flex' : 'none';
+    if (typeof window !== 'undefined') {
+      window.__viceMenuLocked = this.menuOpen;
+    }
     if (this.menuOpen) {
       if (document.pointerLockElement) document.exitPointerLock?.();
       if (this.activeMission) this.selectedAct = this.activeMission.act;
@@ -509,7 +518,8 @@ export class MissionManager {
     return 1;
   }
 
-  startMission(id, { silentIntro = false } = {}) {
+  startMission(id, { silentIntro = false, silent = false } = {}) {
+    const isSilent = Boolean(silentIntro || silent);
     const def = MISSIONS_50.find((m) => m.id === id) || MISSIONS_50[0];
     this.failedMissionId = null;
     this._pendingTransition = false;
@@ -552,7 +562,7 @@ export class MissionManager {
 
     this._activateCurrentStep();
 
-    if (!silentIntro && def.introDialogue?.length && this.dialogue) {
+    if (!isSilent && def.introDialogue?.length && this.dialogue) {
       this.dialogue.startSequence(def.introDialogue, { autoAdvanceMs: 4200 });
     }
   }
@@ -628,6 +638,7 @@ export class MissionManager {
       this.cutscene.presentChoice({
         ...m.moralChoice,
         onChoose: (pick, opt) => {
+          this.moralChoices[m.moralChoice.id] = pick;
           if (opt?.bonusCredits) {
             this.onCreditsAwarded?.(opt.bonusCredits, id);
           }

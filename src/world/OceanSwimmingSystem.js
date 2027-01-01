@@ -9,11 +9,12 @@ const PIER_Z_LIST = [-168, -195, -222, -249];
  * - 4-wave Gerstner surface displacement & dynamic normals
  * - Beer-Lambert depth absorption (translucent turquoise-to-emerald shallows -> deep indigo)
  * - Safe guarded Fresnel sky/cloud reflection & wind-rippled sun-glint specular paths
+ *   with normalize(V + sunDir + vec3(1e-5)) NaN protection
  * - Animated seabed caustics in shallow/mid water
- * - White shoreline surf foam & wind-driven wave crests
- * - Consistent WORLD.beachShoreline = 85.0 alignment, exposed isSwimming state,
- *   physical Pier 2 climb-out ladders (y = 0.42) + underside ceiling collision,
- *   and optimized wet-cloth sheen (updates only on wetness delta, never glosses skin/hair)
+ * - White shoreline surf foam & smooth uStormFactor wave crest interpolation
+ * - Consistent WORLD.beachShoreline = 85.0 alignment, tightened Canyon River bridge elevation check,
+ *   exposed isSwimming state, physical Pier 2 climb-out ladders + underside ceiling collision,
+ *   and wet-cloth sheen updates gated strictly on wetness delta > 0.02
  */
 export class OceanSwimmingSystem {
   constructor(scene, { weatherTime = null, atmosphere = null, groundSampler = null } = {}) {
@@ -211,7 +212,7 @@ export class OceanSwimmingSystem {
         }
 
         void main() {
-          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 V = normalize(cameraPosition - vWorldPos + vec3(1e-5));
           bool underwaterView = cameraPosition.y < vWorldPos.y;
 
           vec2 uvA = vWorldPos.xz * 0.34 + vec2(uTime * 0.24, -uTime * 0.16);
@@ -221,7 +222,7 @@ export class OceanSwimmingSystem {
           float fineGlint = wNoise(vWorldPos.xz * 2.4 + vec2(uTime * 0.45, -uTime * 0.38));
 
           vec3 rippleN = normalize(vec3((nA - 0.5) * 0.34 + (fineGlint - 0.5) * 0.12, 1.0, (nB - 0.5) * 0.34));
-          vec3 N = normalize(mix(vNormal, rippleN, 0.45));
+          vec3 N = normalize(mix(vNormal, rippleN, 0.45) + vec3(1e-5));
           if (underwaterView) N = -N;
 
           float NoV = clamp(dot(N, V), 0.001, 1.0);
@@ -249,7 +250,7 @@ export class OceanSwimmingSystem {
           skyRefl = mix(skyRefl, vec3(0.24, 0.28, 0.38), uStormFactor * 0.65);
 
           vec3 sunDir = length(uSunDir) > 1e-4 ? normalize(uSunDir) : vec3(0.0, 1.0, 0.0);
-          vec3 H = normalize(V + sunDir);
+          vec3 H = normalize(V + sunDir + vec3(1e-5));
           float NoH = max(dot(N, H), 1e-4);
           float coreSpec = pow(NoH, mix(320.0, 90.0, uStormFactor));
           float glintPath = pow(max(dot(normalize(vec3(N.x * 1.4, N.y, N.z * 1.4)), H), 1e-4), mix(36.0, 18.0, uStormFactor));
@@ -346,7 +347,6 @@ export class OceanSwimmingSystem {
       this._pierLadderPoints.push({ x, z, deckX, deckZ, deckY });
     };
 
-    // Pier 2 (z = -195) side & end ladders + Marina Dock ladders
     buildLadder(104, -198.15, Math.PI, 104, -195.8, 0.44);
     buildLadder(104, -191.85, 0, 104, -194.2, 0.44);
     buildLadder(142.1, -195, Math.PI * 0.5, 139.8, -195, 0.44);
@@ -439,11 +439,11 @@ export class OceanSwimmingSystem {
   }
 
   getWaterInfoAt(x, z, currentY = 0) {
-    // 1. Mount Leonida Canyon River
+    // 1. Mount Leonida Canyon River (tightened bridge deck elevation check at y >= 1.8)
     if (z >= -1150 && z <= -530) {
       const riverCenterX = -725 + Math.sin(z * 0.012) * 26;
       if (Math.abs(x - riverCenterX) < 25) {
-        if (currentY > 5.0) {
+        if (currentY >= 1.8) {
           return { inWater: false, surfaceY: -0.45, bedY: -2.2, depth: 0, zone: 'none' };
         }
         const bedY = this.groundSampler ? this.groundSampler(x, z, currentY) : -2.2;
@@ -511,14 +511,14 @@ export class OceanSwimmingSystem {
   }
 
   /**
-   * Applies damp fabric sheen only when wetness delta exceeds 0.015,
+   * Applies damp fabric sheen only when wetness delta > 0.02,
    * never glossing skin, hair, eyes, or weapons, and tracks cloned materials for disposal.
    */
   applyWetClothesSheen(ch, wetness) {
     if (!ch?.pivot) return;
     const w = THREE.MathUtils.clamp(wetness, 0, 1);
     const prevW = ch.pivot.userData.__lastAppliedWetness;
-    if (typeof prevW === 'number' && Math.abs(prevW - w) < 0.015) {
+    if (typeof prevW === 'number' && Math.abs(prevW - w) <= 0.02) {
       return;
     }
     ch.pivot.userData.__lastAppliedWetness = w;
@@ -774,7 +774,6 @@ export class OceanSwimmingSystem {
     const climbCap = (nearLadder || nearEdge) ? 0.95 : 0.45;
     let maxSurfaceY = surfaceRef + (allowClimb ? climbCap : -0.62);
 
-    // Underside ceiling collision: keep swimmers underneath docks/piers below plank underside (0.16)
     const underPier = this._isUnderPierOrDock(nx, nz);
     if (underPier && pos.y < 0.14) {
       const underCeilingFootY = Math.max(minBedY + 0.15, -1.36);
@@ -786,7 +785,6 @@ export class OceanSwimmingSystem {
 
     ny = THREE.MathUtils.clamp(ny, minBedY, Math.max(minBedY + 0.15, maxSurfaceY));
 
-    // Physical Pier 2 / Dock ladder climb-out onto deck at y = 0.42
     if (swimUp && nearLadder && ny >= 0.08 && !underPier) {
       nx = nearLadder.deckX;
       nz = nearLadder.deckZ;
@@ -857,11 +855,20 @@ export class OceanSwimmingSystem {
   update(dt, elapsed) {
     this.elapsed = elapsed;
     this.waterUniforms.uTime.value = elapsed;
+    const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
 
     const wt = this.weatherTime || (typeof window !== 'undefined' ? window.__weatherTime : null);
     if (wt && this.atmosphere) {
       const st = wt.getState();
-      this.waterUniforms.uStormFactor.value = st.weather === 'storm' ? 1.0 : st.weather === 'overcast' ? 0.45 : 0.0;
+      const targetStorm = st.weather === 'storm'
+        ? 1.0
+        : st.weather === 'rain'
+          ? 0.7
+          : st.weather === 'overcast'
+            ? 0.45
+            : 0.0;
+      const smoothAlpha = 1 - Math.exp(-1.15 * safeDt);
+      this.waterUniforms.uStormFactor.value += (targetStorm - this.waterUniforms.uStormFactor.value) * smoothAlpha;
       this.waterUniforms.uNightFactor.value = st.nightFactor;
       if (this.atmosphere.skyUniforms) {
         this.waterUniforms.uSunDir.value.copy(this.atmosphere.skyUniforms.uSunDir.value);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { WORLD } from './WorldLayout.js';
 import { createNeonSignTexture, createStuccoTextures } from './ProceduralTextures.js';
+import { loadCarAsset, instantiateCarAsset } from '../vehicles/CarAssetLoader.js';
 import {
   cloneCharacterRig,
   CharacterAnimator,
@@ -62,7 +63,9 @@ const GLOBAL_BANK_COOLDOWNS = {
 /**
  * Builds all 6 richly furnished, walk-in ground-floor interiors cleanly once via buildAll():
  * - Zero blocky staff/customer NPCs: all staff, guards, clerks, DJ, bartender & dancers use Rocketbox .glb characters
- * - Proper unlockWeapon(item.slot ?? item.id) & delta onHeal({ hp, armor, stamina }) / gradual onWantedCooldown / onOutfitCleaned
+ * - Real cloned .glb sports car inside the Starlight Safehouse garage (zero 2-box stand-in)
+ * - Single unlockWeapon() call on Ammu-Nation purchases granting exact ammo once
+ * - Shooting-range mousedown guarded strictly by range proximity & non-modal state
  * - Ammu-Nation right lane divider (centerX + 7.8) + live shootable range target scoring
  * - Club Vice populated with DJ, bartender & dancers
  * - Resets GLOBAL_BANK_COOLDOWNS cleanly on reset/dispose
@@ -133,6 +136,7 @@ export class InteriorBuilder {
     this._danceTiles = [];
     this._clubSpots = [];
     this._vaultRing = null;
+    this._garageCarInstance = null;
 
     this._dinerSteamMesh = null;
     this._dinerSteamData = [];
@@ -180,6 +184,21 @@ export class InteriorBuilder {
 
     this._onRangeMouseDown = (e) => {
       if (e.button !== 0 || this._modalOpen || this._isDisposed) return;
+      if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen)) return;
+      if (this._lastContext?.inVehicle) return;
+      if (typeof document !== 'undefined' && !document.pointerLockElement && e.target?.closest?.('button, a, input, select')) return;
+
+      const playerPos = this._lastContext?.playerPos;
+      if (!this._rangeBounds || !playerPos) return;
+      if (
+        playerPos.x < this._rangeBounds.minX ||
+        playerPos.x > this._rangeBounds.maxX ||
+        playerPos.z < this._rangeBounds.minZ ||
+        playerPos.z > this._rangeBounds.maxZ
+      ) {
+        return;
+      }
+
       this._checkShootingRangeHit();
     };
 
@@ -531,10 +550,10 @@ export class InteriorBuilder {
       color: '#a8e8ff',
       roughness: 0.06,
       metalness: 0.1,
-      transmission: 0.55,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.36,
       clearcoat: 1.0,
+      envMapIntensity: 1.5,
     });
 
     const halfOpen = doorWidth * 0.5;
@@ -693,9 +712,6 @@ export class InteriorBuilder {
     return true;
   }
 
-  /**
-   * Spawns a real Rocketbox .glb staff/customer/dancer actor into an anchor group.
-   */
   _createRocketboxStaff({
     role,
     preferredRole = 'companion_male',
@@ -1547,7 +1563,6 @@ export class InteriorBuilder {
       });
     }
 
-    // Complete 3rd shooting lane right-side divider (centerX + 7.8)
     const rightLaneDivider = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 2.6), wallMat);
     rightLaneDivider.position.set(centerX + 7.8, floorY + 1.1, benchZ + 1.0);
     ammuGroup.add(rightLaneDivider);
@@ -1684,16 +1699,25 @@ export class InteriorBuilder {
                 this._emitEvent('vice:armor-changed', { armor: 100 });
               }
             }
-            this._emitEvent('vice:weapon-purchased', { item, ownedWeapons: [...owned], cost });
 
+            // Single unlockWeapon() path so exact ammo is granted once
             const unlockArg = item.slot ?? item.id;
+            const ammoGrant = item.ammo ?? 60;
+            let unlockedOnce = false;
             if (typeof this._lastContext?.onWeaponPurchase === 'function') {
-              this._lastContext.onWeaponPurchase(unlockArg, 0, item);
+              this._lastContext.onWeaponPurchase(unlockArg, ammoGrant, item);
+              unlockedOnce = true;
+            } else if (typeof window !== 'undefined' && window.__combatSystem) {
+              window.__combatSystem.unlockWeapon(unlockArg, ammoGrant);
+              unlockedOnce = true;
             }
-            if (typeof window !== 'undefined' && window.__combatSystem) {
-              const cs = window.__combatSystem;
-              cs.unlockWeapon(unlockArg, item.ammo ?? 60);
-            }
+
+            this._emitEvent('vice:weapon-purchased', {
+              item,
+              ownedWeapons: [...owned],
+              cost,
+              handled: unlockedOnce,
+            });
 
             this._playEffectTone([330, 440, 660], 0.16);
             this._showToast(`EQUIPPED: ${item.name.toUpperCase()} (-$${cost})`, 'rgba(255,207,72,0.9)');
@@ -1946,6 +1970,7 @@ export class InteriorBuilder {
 
   /**
    * 5. Starlight Safehouse Mansion (x=-96.5..-75.5 clear of background skyline, z=-36, full 4.2m open double door)
+   * Includes a real cloned .glb sports car inside the Safehouse garage.
    */
   buildStarlightSafehouse() {
     if (this._built.safehouse || this._isDisposed) return;
@@ -2180,17 +2205,34 @@ export class InteriorBuilder {
     garFloor.position.set(garX, floorY + 0.03, garZ);
     safeGroup.add(garFloor);
 
-    const carBody = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 0.72, 1.95),
-      new THREE.MeshStandardMaterial({ color: '#ff3b84', roughness: 0.2, metalness: 0.65 })
-    );
-    carBody.position.set(garX - 0.6, floorY + 0.62, garZ);
-    const carCabin = new THREE.Mesh(
-      new THREE.BoxGeometry(2.1, 0.56, 1.68),
-      new THREE.MeshStandardMaterial({ color: '#141820', roughness: 0.1, metalness: 0.5 })
-    );
-    carCabin.position.set(garX - 0.8, floorY + 1.24, garZ);
-    safeGroup.add(carBody, carCabin);
+    // Real cloned .glb sports car parked inside Starlight Safehouse Garage
+    const garageCarAnchor = new THREE.Group();
+    garageCarAnchor.name = 'SafehouseGarageSportsCar';
+    garageCarAnchor.position.set(garX - 0.5, floorY + 0.04, garZ);
+    garageCarAnchor.rotation.y = Math.PI * 0.5;
+    safeGroup.add(garageCarAnchor);
+
+    const loadGarageSportsCar = async () => {
+      const urls = ['/models/cars/ferrari.glb', '/models/cars/sports_car.glb', '/models/cars/sedan.glb'];
+      for (const carUrl of urls) {
+        try {
+          const asset = await loadCarAsset(carUrl);
+          if (this._isDisposed || !asset) return;
+          const isFerrari = /ferrari/i.test(carUrl);
+          const carInst = instantiateCarAsset(asset, 4.35, { paintColor: '#ff3b84' });
+          if (isFerrari) {
+            carInst.root.rotation.y = Math.PI;
+          }
+          carInst.setLights?.({ headlightsOn: false, braking: false });
+          garageCarAnchor.add(carInst.root);
+          this._garageCarInstance = carInst;
+          return;
+        } catch {
+          // try next available sports car GLB
+        }
+      }
+    };
+    loadGarageSportsCar();
 
     const warmLightA = new THREE.PointLight('#ffd6a6', 22, 24, 1.35);
     warmLightA.position.set(centerX + 4.2, floorY + 3.5, cz + 2.0);
@@ -2356,7 +2398,6 @@ export class InteriorBuilder {
     const barZ = cz - 3.6;
     this._registerWallBox(barX, floorY + 0.55, barZ, 1.35, 1.1, 8.2, barMat, shellGroup, { castShadow: false });
 
-    // DJ Booth & Turntables on the south-east stage
     const djX = centerX + 5.2;
     const djZ = cz + 5.2;
     this._registerWallBox(djX, floorY + 0.55, djZ, 1.4, 1.1, 3.8, barMat, shellGroup, { castShadow: false });
@@ -2371,7 +2412,6 @@ export class InteriorBuilder {
       shellGroup.add(platter);
     }
 
-    // Club Vice DJ, Bartender & Dance-Floor Dancers (all Rocketbox GLB rigs)
     this._createRocketboxStaff({
       role: 'dj',
       preferredRole: 'companion_male',
@@ -2778,6 +2818,11 @@ export class InteriorBuilder {
 
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
+    }
+
+    if (this._garageCarInstance) {
+      this._garageCarInstance.dispose?.();
+      this._garageCarInstance = null;
     }
 
     for (const s of this._staffNpcs) {

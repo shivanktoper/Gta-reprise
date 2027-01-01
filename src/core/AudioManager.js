@@ -12,13 +12,21 @@ function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
 
+function normalizeVolume(value) {
+  let num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  if (num > 1) num = num / 100;
+  return clamp(num, 0, 1);
+}
+
 let sharedInstance = null;
 
 /**
  * Unified Master Web Audio Engine for Ocean Drive:
  * - Single shared AudioContext across all 12+ game subsystems (with safe legacy proxy)
  * - 5 dedicated gain buses: master, sfx, ambience, radio, voice
- * - HRTF PannerNode 3D spatial positioning & listener sync
+ * - Accepts both 0..100 UI slider values and 0.0..1.0 normalized floats
+ * - Pooled & auto-disconnected HRTF PannerNodes (zero leaked audio nodes on footsteps/SFX)
  * - Underwater muffled low-pass filter when diving
  * - Surface-aware procedural footsteps (sand, wood, wet_asphalt, marble, gravel, grass)
  *   firing on both walking and sprinting, plus landing thuds, prop clatter, splashes & thunder
@@ -50,10 +58,12 @@ export class AudioManager {
     this._underwaterFilter = null;
     this._pauseDuckGain = null;
 
-    this.volumes = {
-      ...DEFAULT_BUS_VOLUMES,
-      ...initialVolumes,
-    };
+    this.volumes = { ...DEFAULT_BUS_VOLUMES };
+    for (const [k, v] of Object.entries(initialVolumes)) {
+      if (k in this.volumes) {
+        this.volumes[k] = normalizeVolume(v);
+      }
+    }
 
     this._underwater = false;
     this._underwaterDepth = 0;
@@ -65,12 +75,16 @@ export class AudioManager {
     this._brownNoiseBuffer = null;
 
     this._ambienceRunning = false;
+    this._ambienceNodes = [];
     this._oceanAmbGain = null;
     this._windAmbGain = null;
     this._rainAmbGain = null;
     this._oceanAmbFilter = null;
     this._windAmbFilter = null;
     this._rainAmbFilter = null;
+
+    this._pannerPool = [];
+    this._maxPannerPool = 16;
 
     this._listenerPos = new THREE.Vector3();
     this._listenerFwd = new THREE.Vector3(0, 0, -1);
@@ -296,6 +310,7 @@ export class AudioManager {
       filter.connect(gain);
       gain.connect(this.buses.ambience);
       src.start();
+      this._ambienceNodes.push({ src, filter, gain });
       return { src, filter, gain };
     };
 
@@ -313,7 +328,7 @@ export class AudioManager {
 
   setBusVolume(busName, value) {
     if (!(busName in this.volumes)) return;
-    const v = clamp(Number(value) || 0, 0, 1);
+    const v = normalizeVolume(value);
     this.volumes[busName] = v;
     const node = this.buses[busName];
     if (node && this.ctx) {
@@ -325,9 +340,39 @@ export class AudioManager {
     return { ...this.volumes };
   }
 
-  applySettings(volumes = {}) {
-    for (const [k, v] of Object.entries(volumes)) {
-      this.setBusVolume(k, v);
+  applySettings(settingsOrVolumes = {}) {
+    const source =
+      settingsOrVolumes && typeof settingsOrVolumes.volumes === 'object'
+        ? settingsOrVolumes.volumes
+        : settingsOrVolumes;
+    if (source && typeof source === 'object') {
+      for (const [k, v] of Object.entries(source)) {
+        this.setBusVolume(k, v);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.__viceAudioVolumes = { ...this.volumes };
+    }
+    return this.getBusVolumes();
+  }
+
+  apply({ volumes = null, phone = null, city = null, player = null, cameraSensitivity = null } = {}) {
+    if (volumes) {
+      this.applySettings(volumes);
+    }
+    const masterNorm = this.volumes.master;
+    const radioNorm = this.volumes.radio * masterNorm;
+    const ambNorm = this.volumes.ambience * masterNorm;
+    const sfxNorm = this.volumes.sfx * masterNorm;
+
+    phone?.setRadioVolume?.(radioNorm);
+    city?.foley?.setMasterVolume?.(sfxNorm);
+    city?.foley?.setAmbienceVolume?.(ambNorm);
+    if (player && typeof cameraSensitivity === 'number' && Number.isFinite(cameraSensitivity)) {
+      player.mouseSensitivity = 0.0022 * clamp(cameraSensitivity, 0.3, 2.5);
+    }
+    if (typeof window !== 'undefined') {
+      window.__viceAudioVolumes = { ...this.volumes };
     }
   }
 
@@ -421,24 +466,60 @@ export class AudioManager {
   createSpatialPanner(position, { refDistance = 3.5, maxDistance = 95, rolloffFactor = 1.2 } = {}) {
     const ctx = this._ensureContext();
     if (!ctx || !position) return null;
-    const panner = ctx.createPanner();
+    const panner = this._pannerPool.length > 0 ? this._pannerPool.pop() : ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
     panner.refDistance = refDistance;
     panner.maxDistance = maxDistance;
     panner.rolloffFactor = rolloffFactor;
     if (panner.positionX) {
-      panner.positionX.value = position.x;
-      panner.positionY.value = position.y;
-      panner.positionZ.value = position.z;
+      const t = ctx.currentTime;
+      panner.positionX.setValueAtTime(position.x, t);
+      panner.positionY.setValueAtTime(position.y, t);
+      panner.positionZ.setValueAtTime(position.z, t);
     } else {
       panner.setPosition(position.x, position.y, position.z);
     }
     return panner;
   }
 
+  _releasePanner(panner) {
+    if (!panner) return;
+    try {
+      panner.disconnect();
+    } catch {
+      // Ignore already disconnected node
+    }
+    if (!this._disposed && this._pannerPool.length < this._maxPannerPool) {
+      this._pannerPool.push(panner);
+    }
+  }
+
+  _bindAutoDisconnect(triggerNode, extraNodes = [], panner = null) {
+    if (!triggerNode) return;
+    triggerNode.onended = () => {
+      triggerNode.onended = null;
+      try {
+        triggerNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      for (const n of extraNodes) {
+        if (!n) continue;
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      if (panner) {
+        this._releasePanner(panner);
+      }
+    };
+  }
+
   _connectToBus(node, busName = 'sfx', position = null, spatialOpts = {}) {
-    if (!this.ctx) return;
+    if (!this.ctx) return null;
     const targetBus = this.buses[busName] || this.buses.sfx;
     if (position) {
       const panner = this.createSpatialPanner(position, spatialOpts);
@@ -487,10 +568,9 @@ export class AudioManager {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       src.connect(filter);
-      this._connectToBus(filter, 'sfx', position, { refDistance: 2.5, maxDistance: 28 });
-      filter.disconnect();
       filter.connect(gain);
-      this._connectToBus(gain, 'sfx', position, { refDistance: 2.5, maxDistance: 28 });
+      const panner = this._connectToBus(gain, 'sfx', position, { refDistance: 2.5, maxDistance: 28 });
+      this._bindAutoDisconnect(src, [filter, gain], panner);
 
       const offset = Math.random() * 2.5;
       src.start(now + delay, offset, dur + 0.04);
@@ -509,7 +589,8 @@ export class AudioManager {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       osc.connect(gain);
-      this._connectToBus(gain, 'sfx', position, { refDistance: 2.5, maxDistance: 26 });
+      const panner = this._connectToBus(gain, 'sfx', position, { refDistance: 2.5, maxDistance: 26 });
+      this._bindAutoDisconnect(osc, [gain], panner);
       osc.start(now + delay);
       osc.stop(now + delay + dur + 0.02);
     };
@@ -572,7 +653,8 @@ export class AudioManager {
     thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
 
     osc.connect(thudGain);
-    this._connectToBus(thudGain, 'sfx', position, { refDistance: 4, maxDistance: 42 });
+    const panner = this._connectToBus(thudGain, 'sfx', position, { refDistance: 4, maxDistance: 42 });
+    this._bindAutoDisconnect(osc, [thudGain], panner);
     osc.start(now);
     osc.stop(now + 0.24);
 
@@ -621,7 +703,8 @@ export class AudioManager {
 
     osc.connect(filter);
     filter.connect(gain);
-    this._connectToBus(gain, 'sfx', position, { refDistance: 4, maxDistance: 45 });
+    const panner = this._connectToBus(gain, 'sfx', position, { refDistance: 4, maxDistance: 45 });
+    this._bindAutoDisconnect(osc, [filter, gain], panner);
     osc.start(now);
     osc.stop(now + 0.2);
   }
@@ -649,7 +732,8 @@ export class AudioManager {
 
     noise.connect(bandpass);
     bandpass.connect(sprayGain);
-    this._connectToBus(sprayGain, 'sfx', position, { refDistance: 5, maxDistance: 55 });
+    const noisePanner = this._connectToBus(sprayGain, 'sfx', position, { refDistance: 5, maxDistance: 55 });
+    this._bindAutoDisconnect(noise, [bandpass, sprayGain], noisePanner);
     noise.start(now, Math.random() * 2.0, 0.52);
     noise.stop(now + 0.52);
 
@@ -663,7 +747,8 @@ export class AudioManager {
     thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
 
     osc.connect(thumpGain);
-    this._connectToBus(thumpGain, 'sfx', position, { refDistance: 5, maxDistance: 55 });
+    const oscPanner = this._connectToBus(thumpGain, 'sfx', position, { refDistance: 5, maxDistance: 55 });
+    this._bindAutoDisconnect(osc, [thumpGain], oscPanner);
     osc.start(now);
     osc.stop(now + 0.22);
   }
@@ -707,10 +792,20 @@ export class AudioManager {
 
     src.connect(filter);
     filter.connect(env);
-    this._connectToBus(env, 'sfx', position, { refDistance: 80, maxDistance: 650, rolloffFactor: 0.4 });
+    const srcPanner = this._connectToBus(env, 'sfx', position, {
+      refDistance: 80,
+      maxDistance: 650,
+      rolloffFactor: 0.4,
+    });
+    this._bindAutoDisconnect(src, [filter, env], srcPanner);
 
     subOsc.connect(subGain);
-    this._connectToBus(subGain, 'sfx', position, { refDistance: 80, maxDistance: 650, rolloffFactor: 0.4 });
+    const subPanner = this._connectToBus(subGain, 'sfx', position, {
+      refDistance: 80,
+      maxDistance: 650,
+      rolloffFactor: 0.4,
+    });
+    this._bindAutoDisconnect(subOsc, [subGain], subPanner);
 
     src.start(start, 0, duration + 0.1);
     src.stop(start + duration + 0.1);
@@ -731,6 +826,7 @@ export class AudioManager {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(gain);
     gain.connect(this.buses.master);
+    this._bindAutoDisconnect(osc, [gain], null);
     osc.start(now);
     osc.stop(now + dur + 0.01);
   }
@@ -741,6 +837,28 @@ export class AudioManager {
       window.removeEventListener('pointerdown', this._onUnlock);
       window.removeEventListener('keydown', this._onUnlock);
     }
+    for (const layer of this._ambienceNodes) {
+      try {
+        layer.src.stop();
+        layer.src.disconnect();
+        layer.filter.disconnect();
+        layer.gain.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    this._ambienceNodes.length = 0;
+    this._ambienceRunning = false;
+
+    for (const panner of this._pannerPool) {
+      try {
+        panner.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    this._pannerPool.length = 0;
+
     if (this.ctx && this.ctx.state !== 'closed') {
       this.ctx.close().catch(() => {});
     }

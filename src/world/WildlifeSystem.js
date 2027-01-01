@@ -14,12 +14,12 @@ function mulberry32(seed) {
 
 /**
  * Populates ambient wildlife & underwater marine ecosystems across all 5 Leonida open-world regions:
- * - Scurrying Alley & Dock Rats (Ocean Drive alleys, Vice Harbor piers, Route 66 diner)
- * - Soaring & Foraging Beach Seagulls + Coastal Pelicans (Lummus Beach & Vice Harbor)
+ * - Scurrying Alley & Dock Rats (grounded to groundSampler across alleys, piers, Route 66)
+ * - Soaring & Foraging Beach Seagulls + Coastal Pelicans (flying forward along orbit tangent)
  * - Scuttling Beach Sand Crabs (waterline foam)
  * - Sprint-darting Desert Roadrunners & Coyotes (Redrock Mojave Desert & Route 66)
  * - High-altitude Mountain Eagles & Grazing Mountain Deer (Mount Leonida & Starlight Hills)
- * - Leaping Atlantic & Harbor Dolphins
+ * - Leaping Atlantic & Harbor Dolphins (swimming forward along arc tangent)
  * - Underwater Reef Ecosystem grounded on seabed: Coral Reefs, Swaying Kelp Forests,
  *   Sunken Shipwreck, Schools of Tropical Fish, and Rising Bubbles
  * - Gunfire-flee AI reacting to 'vice:gunshot' / 'vice:explosion' events and player proximity
@@ -56,6 +56,8 @@ export class WildlifeSystem {
         this._gunfireThreat.x = pos.x;
         this._gunfireThreat.z = pos.z;
         this._gunfireThreat.timer = 6.0;
+      } else {
+        this._gunfireThreat.timer = 4.5;
       }
     };
     if (typeof window !== 'undefined') {
@@ -143,7 +145,7 @@ export class WildlifeSystem {
 
       const rx = a.x + (rand() - 0.5) * 4;
       const rz = a.z + (rand() - 0.5) * 4;
-      rat.position.set(rx, a.y, rz);
+      rat.position.set(rx, this._sampleY(rx, rz, a.y), rz);
       this.group.add(rat);
 
       this.rats.push({
@@ -220,12 +222,13 @@ export class WildlifeSystem {
     const wingGeo = new THREE.BoxGeometry(0.95, 0.04, 0.26);
     const pouchGeo = new THREE.ConeGeometry(0.08, 0.34, 6);
     pouchGeo.rotateX(Math.PI / 2);
-    this._disposables.push(bodyMat, wingMat, pouchMat, bodyGeo, wingGeo, pouchGeo);
+    const neckGeo = new THREE.CylinderGeometry(0.06, 0.08, 0.28, 6);
+    this._disposables.push(bodyMat, wingMat, pouchMat, bodyGeo, wingGeo, pouchGeo, neckGeo);
 
     for (let i = 0; i < 8; i++) {
       const pel = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, bodyMat);
-      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.28, 6), bodyMat);
+      const neck = new THREE.Mesh(neckGeo, bodyMat);
       neck.position.set(0, 0.14, 0.26);
       neck.rotation.x = 0.4;
       const beak = new THREE.Mesh(pouchGeo, pouchMat);
@@ -254,6 +257,8 @@ export class WildlifeSystem {
         altitude: 4.5 + rand() * 5.5,
         angularSpeed: (0.2 + rand() * 0.14) * (rand() > 0.5 ? 1 : -1),
         phase: rand() * Math.PI * 2,
+        fleeTimer: 0,
+        fleeYaw: 0,
       });
     }
   }
@@ -298,15 +303,16 @@ export class WildlifeSystem {
     const crestMat = new THREE.MeshStandardMaterial({ color: '#3b4a5e', roughness: 0.8 });
     const bodyGeo = new THREE.CapsuleGeometry(0.11, 0.25, 4, 6);
     bodyGeo.rotateX(Math.PI / 2);
+    const crestGeo = new THREE.ConeGeometry(0.06, 0.16, 5);
     const tailGeo = new THREE.BoxGeometry(0.08, 0.04, 0.42);
     const legGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.28, 5);
-    this._disposables.push(birdMat, crestMat, bodyGeo, tailGeo, legGeo);
+    this._disposables.push(birdMat, crestMat, bodyGeo, crestGeo, tailGeo, legGeo);
 
     for (let i = 0; i < 12; i++) {
       const rr = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, birdMat);
       body.position.y = 0.34;
-      const crest = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 5), crestMat);
+      const crest = new THREE.Mesh(crestGeo, crestMat);
       crest.position.set(0, 0.52, 0.16);
       crest.rotation.x = -0.35;
       const tail = new THREE.Mesh(tailGeo, birdMat);
@@ -341,7 +347,8 @@ export class WildlifeSystem {
     const cHeadGeo = new THREE.ConeGeometry(0.16, 0.36, 6);
     cHeadGeo.rotateX(Math.PI / 2);
     const cLegGeo = new THREE.CylinderGeometry(0.045, 0.035, 0.48, 5);
-    this._disposables.push(coyoteMat, cBodyGeo, cHeadGeo, cLegGeo);
+    const cTailGeo = new THREE.CylinderGeometry(0.04, 0.07, 0.45, 5);
+    this._disposables.push(coyoteMat, cBodyGeo, cHeadGeo, cLegGeo, cTailGeo);
 
     for (let i = 0; i < 8; i++) {
       const coy = new THREE.Group();
@@ -349,7 +356,7 @@ export class WildlifeSystem {
       body.position.y = 0.56;
       const head = new THREE.Mesh(cHeadGeo, coyoteMat);
       head.position.set(0, 0.72, 0.52);
-      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 0.45, 5), coyoteMat);
+      const tail = new THREE.Mesh(cTailGeo, coyoteMat);
       tail.position.set(0, 0.5, -0.5);
       tail.rotation.x = -0.65;
 
@@ -391,15 +398,16 @@ export class WildlifeSystem {
     bodyGeo.rotateX(Math.PI / 2);
     const wingGeo = new THREE.BoxGeometry(1.45, 0.05, 0.42);
     const headGeo = new THREE.SphereGeometry(0.16, 7, 7);
-    this._disposables.push(bodyMat, headMat, beakMat, bodyGeo, wingGeo, headGeo);
+    const beakGeo = new THREE.ConeGeometry(0.06, 0.16, 5);
+    beakGeo.rotateX(Math.PI / 2);
+    this._disposables.push(bodyMat, headMat, beakMat, bodyGeo, wingGeo, headGeo, beakGeo);
 
     for (let i = 0; i < 10; i++) {
       const eagle = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, bodyMat);
       const head = new THREE.Mesh(headGeo, headMat);
       head.position.set(0, 0.08, 0.36);
-      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 5), beakMat);
-      beak.rotation.x = Math.PI / 2;
+      const beak = new THREE.Mesh(beakGeo, beakMat);
       beak.position.set(0, 0.06, 0.52);
 
       const leftWing = new THREE.Group();
@@ -425,6 +433,8 @@ export class WildlifeSystem {
         altitude: 58 + rand() * 42,
         angularSpeed: (0.16 + rand() * 0.12) * (rand() > 0.5 ? 1 : -1),
         phase: rand() * Math.PI * 2,
+        fleeTimer: 0,
+        fleeYaw: 0,
       });
     }
   }
@@ -437,12 +447,13 @@ export class WildlifeSystem {
 
     const bodyGeo = new THREE.CapsuleGeometry(0.28, 0.82, 5, 8);
     bodyGeo.rotateX(Math.PI / 2);
+    const tailGeo = new THREE.SphereGeometry(0.09, 6, 6);
     const neckGeo = new THREE.CylinderGeometry(0.11, 0.15, 0.52, 7);
     const headGeo = new THREE.CapsuleGeometry(0.11, 0.22, 4, 6);
     headGeo.rotateX(Math.PI / 2);
     const legGeo = new THREE.CylinderGeometry(0.055, 0.04, 0.72, 6);
     const antlerGeo = new THREE.CylinderGeometry(0.018, 0.028, 0.42, 5);
-    this._disposables.push(hideMat, bellyMat, antlerMat, bodyGeo, neckGeo, headGeo, legGeo, antlerGeo);
+    this._disposables.push(hideMat, bellyMat, antlerMat, bodyGeo, tailGeo, neckGeo, headGeo, legGeo, antlerGeo);
 
     const deerZones = [
       { x: -580, z: -610 },
@@ -461,7 +472,7 @@ export class WildlifeSystem {
       body.position.y = 0.88;
       body.castShadow = true;
 
-      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.09, 6, 6), bellyMat);
+      const tail = new THREE.Mesh(tailGeo, bellyMat);
       tail.position.set(0, 0.94, -0.58);
 
       const neckGroup = new THREE.Group();
@@ -562,7 +573,6 @@ export class WildlifeSystem {
   _buildUnderwaterCoralKelpAndShipwreck() {
     const rand = mulberry32(81818);
 
-    // 1. Coral Reef Clusters (Brain Coral Domes, Staghorn Corals, Sea Fans)
     const coralPalette = ['#ff6b8b', '#ff9f43', '#f5d742', '#b967ff', '#3cf2ff', '#ff5e57'];
     const brainGeo = new THREE.DodecahedronGeometry(0.55, 1);
     const stagGeo = new THREE.CylinderGeometry(0.06, 0.12, 0.95, 6);
@@ -625,7 +635,6 @@ export class WildlifeSystem {
       }
     }
 
-    // 2. Swaying Kelp Forests
     const kelpMat = new THREE.MeshStandardMaterial({
       color: '#256b3c',
       emissive: '#0e361c',
@@ -656,7 +665,6 @@ export class WildlifeSystem {
       this._seabedAnchors.push({ obj: blade, x: kx, z: kz, offsetY: -0.08 });
     }
 
-    // 3. Sunken Shipwreck on the Ocean Shelf (x = 104, z = 48)
     const sx = 104;
     const sz = 48;
     const sy = this._sampleY(sx, sz, this._defaultSeabedY(sx, sz));
@@ -715,7 +723,6 @@ export class WildlifeSystem {
     this.group.add(wreck);
     this._seabedAnchors.push({ obj: wreck, x: sx, z: sz, offsetY: 0.35 });
 
-    // 4. Schools of Tropical Fish (Blue Tang, Yellowtail, Coral Clownfish)
     const fishColors = ['#29b6f6', '#ffee58', '#ff7043', '#ab47bc'];
     const fishGeo = new THREE.ConeGeometry(0.09, 0.34, 5);
     fishGeo.rotateX(Math.PI / 2);
@@ -759,7 +766,6 @@ export class WildlifeSystem {
       }
     }
 
-    // 5. Rising Underwater Bubbles from Reef Vents & Shipwreck
     const bubbleGeo = new THREE.SphereGeometry(0.07, 6, 6);
     const bubbleMat = new THREE.MeshBasicMaterial({
       color: '#d8f8ff',
@@ -842,7 +848,7 @@ export class WildlifeSystem {
 
     const getY = (x, z, fallback = 0) => this._sampleY(x, z, fallback, sampler);
 
-    // 1. Alley & Dock Rats
+    // 1. Alley & Dock Rats (grounded to groundSampler)
     for (const r of this.rats) {
       let spd = r.speed;
       const threat = this._getThreatAt(r.mesh.position.x, r.mesh.position.z, playerPos, 49);
@@ -856,16 +862,16 @@ export class WildlifeSystem {
       }
       r.mesh.position.x += Math.sin(r.yaw) * spd * safeDt;
       r.mesh.position.z += Math.cos(r.yaw) * spd * safeDt;
-      r.mesh.position.y = r.baseY;
+      r.mesh.position.y = getY(r.mesh.position.x, r.mesh.position.z, r.baseY);
       r.mesh.rotation.y = r.yaw;
       r.tail.rotation.y = Math.sin(elapsed * 14 + r.phase) * 0.35;
     }
 
-    // 2. Beach Seagulls (with gunfire-flee scatter)
+    // 2. Beach Seagulls (forward tangent heading + gunfire scatter)
     for (const g of this.gulls) {
-      const threat = this._getThreatAt(g.mesh.position.x, g.mesh.position.z, playerPos, 64);
-      if (threat && this._gunfireThreat.timer > 0) {
-        g.fleeTimer = 3.5;
+      const threat = this._getThreatAt(g.mesh.position.x, g.mesh.position.z, playerPos, 100);
+      if (threat && this._gunfireThreat.timer > 0 && g.fleeTimer <= 0) {
+        g.fleeTimer = 3.8;
         g.fleeYaw = Math.atan2(threat.dx, threat.dz);
       }
       if (g.fleeTimer > 0) {
@@ -874,6 +880,7 @@ export class WildlifeSystem {
         g.mesh.position.z += Math.cos(g.fleeYaw) * 14 * safeDt;
         g.mesh.position.y = Math.min(28, g.mesh.position.y + 6 * safeDt);
         g.mesh.rotation.y = g.fleeYaw;
+        g.mesh.rotation.z = 0;
         const flap = Math.sin(elapsed * 14 + g.phase) * 0.55;
         g.leftWing.rotation.z = flap;
         g.rightWing.rotation.z = -flap;
@@ -883,7 +890,7 @@ export class WildlifeSystem {
         const gz = g.centerZ + Math.sin(ang) * g.radius;
         const gy = g.altitude + Math.sin(elapsed * 0.9 + g.phase) * 1.8;
         g.mesh.position.set(gx, gy, gz);
-        g.mesh.rotation.y = -ang + (g.angularSpeed > 0 ? Math.PI : 0);
+        g.mesh.rotation.y = -ang + (g.angularSpeed < 0 ? Math.PI : 0);
         g.mesh.rotation.z = g.angularSpeed > 0 ? 0.22 : -0.22;
         const flap = Math.sin(elapsed * 7.5 + g.phase) * 0.42;
         g.leftWing.rotation.z = flap;
@@ -894,29 +901,49 @@ export class WildlifeSystem {
         const z = g.centerZ + Math.cos(elapsed * 0.45 + g.phase) * 3.5;
         g.mesh.position.set(x, getY(x, z, 0.1) + 0.14 + hop, z);
         g.mesh.rotation.y = elapsed * 0.45 + g.phase;
+        g.mesh.rotation.z = 0;
         g.leftWing.rotation.z = -0.35;
         g.rightWing.rotation.z = 0.35;
       }
     }
 
-    // 3. Coastal Pelicans
+    // 3. Coastal Pelicans (forward tangent heading + gunfire scatter)
     for (const p of this.pelicans) {
-      const ang = elapsed * p.angularSpeed + p.phase;
-      const px = p.centerX + Math.cos(ang) * p.radius;
-      const pz = p.centerZ + Math.sin(ang) * p.radius;
-      const py = p.altitude + Math.sin(elapsed * 0.85 + p.phase) * 0.9;
-      p.mesh.position.set(px, py, pz);
-      p.mesh.rotation.y = -ang + (p.angularSpeed > 0 ? Math.PI : 0);
-      p.mesh.rotation.z = p.angularSpeed > 0 ? 0.16 : -0.16;
-      const flap = Math.sin(elapsed * 4.2 + p.phase) * 0.32;
-      p.leftWing.rotation.z = flap;
-      p.rightWing.rotation.z = -flap;
+      const threat = this._getThreatAt(p.mesh.position.x, p.mesh.position.z, playerPos, 144);
+      if (threat && this._gunfireThreat.timer > 0 && p.fleeTimer <= 0) {
+        p.fleeTimer = 3.5;
+        p.fleeYaw = Math.atan2(threat.dx, threat.dz);
+      }
+      if (p.fleeTimer > 0) {
+        p.fleeTimer -= safeDt;
+        p.mesh.position.x += Math.sin(p.fleeYaw) * 13 * safeDt;
+        p.mesh.position.z += Math.cos(p.fleeYaw) * 13 * safeDt;
+        p.mesh.position.y = Math.min(22, p.mesh.position.y + 4.5 * safeDt);
+        p.mesh.rotation.y = p.fleeYaw;
+        p.mesh.rotation.z = 0;
+        const flap = Math.sin(elapsed * 9.5 + p.phase) * 0.45;
+        p.leftWing.rotation.z = flap;
+        p.rightWing.rotation.z = -flap;
+      } else {
+        const ang = elapsed * p.angularSpeed + p.phase;
+        const px = p.centerX + Math.cos(ang) * p.radius;
+        const pz = p.centerZ + Math.sin(ang) * p.radius;
+        const py = p.altitude + Math.sin(elapsed * 0.85 + p.phase) * 0.9;
+        p.mesh.position.set(px, py, pz);
+        p.mesh.rotation.y = -ang + (p.angularSpeed < 0 ? Math.PI : 0);
+        p.mesh.rotation.z = p.angularSpeed > 0 ? 0.16 : -0.16;
+        const flap = Math.sin(elapsed * 4.2 + p.phase) * 0.32;
+        p.leftWing.rotation.z = flap;
+        p.rightWing.rotation.z = -flap;
+      }
     }
 
-    // 4. Sand Crabs
+    // 4. Sand Crabs (scatter faster toward surf on gunfire/proximity)
     for (const c of this.crabs) {
-      const scuttle = Math.sin(elapsed * c.speed + c.phase) * 1.8;
-      c.mesh.position.x = c.baseX + Math.cos(elapsed * 0.6 + c.phase) * 0.65;
+      const threat = this._getThreatAt(c.mesh.position.x, c.mesh.position.z, playerPos, 25);
+      const speedMult = threat ? 2.2 : 1.0;
+      const scuttle = Math.sin(elapsed * c.speed * speedMult + c.phase) * 1.8;
+      c.mesh.position.x = c.baseX + (threat ? 1.5 : 0) + Math.cos(elapsed * 0.6 + c.phase) * 0.65;
       c.mesh.position.z = c.baseZ + scuttle;
       c.mesh.position.y = getY(c.mesh.position.x, c.mesh.position.z, 0.0);
     }
@@ -997,21 +1024,38 @@ export class WildlifeSystem {
       d.legs[3].rotation.x = gait;
     }
 
-    // 8. Mountain Eagles
+    // 8. Mountain Eagles (forward tangent heading + gunfire scatter)
     for (const e of this.eagles) {
-      const ang = elapsed * e.angularSpeed + e.phase;
-      const ex = e.centerX + Math.cos(ang) * e.radius;
-      const ez = e.centerZ + Math.sin(ang) * e.radius;
-      const ey = e.altitude + Math.sin(elapsed * 0.45 + e.phase) * 4.5;
-      e.mesh.position.set(ex, ey, ez);
-      e.mesh.rotation.y = -ang + (e.angularSpeed > 0 ? Math.PI : 0);
-      e.mesh.rotation.z = e.angularSpeed > 0 ? 0.28 : -0.28;
-      const wingBeat = Math.sin(elapsed * 2.4 + e.phase) * 0.22;
-      e.leftWing.rotation.z = wingBeat;
-      e.rightWing.rotation.z = -wingBeat;
+      const threat = this._getThreatAt(e.mesh.position.x, e.mesh.position.z, playerPos, 256);
+      if (threat && this._gunfireThreat.timer > 0 && e.fleeTimer <= 0) {
+        e.fleeTimer = 4.0;
+        e.fleeYaw = Math.atan2(threat.dx, threat.dz);
+      }
+      if (e.fleeTimer > 0) {
+        e.fleeTimer -= safeDt;
+        e.mesh.position.x += Math.sin(e.fleeYaw) * 18 * safeDt;
+        e.mesh.position.z += Math.cos(e.fleeYaw) * 18 * safeDt;
+        e.mesh.position.y = Math.min(120, e.mesh.position.y + 5 * safeDt);
+        e.mesh.rotation.y = e.fleeYaw;
+        e.mesh.rotation.z = 0;
+        const wingBeat = Math.sin(elapsed * 6.5 + e.phase) * 0.35;
+        e.leftWing.rotation.z = wingBeat;
+        e.rightWing.rotation.z = -wingBeat;
+      } else {
+        const ang = elapsed * e.angularSpeed + e.phase;
+        const ex = e.centerX + Math.cos(ang) * e.radius;
+        const ez = e.centerZ + Math.sin(ang) * e.radius;
+        const ey = e.altitude + Math.sin(elapsed * 0.45 + e.phase) * 4.5;
+        e.mesh.position.set(ex, ey, ez);
+        e.mesh.rotation.y = -ang + (e.angularSpeed < 0 ? Math.PI : 0);
+        e.mesh.rotation.z = e.angularSpeed > 0 ? 0.28 : -0.28;
+        const wingBeat = Math.sin(elapsed * 2.4 + e.phase) * 0.22;
+        e.leftWing.rotation.z = wingBeat;
+        e.rightWing.rotation.z = -wingBeat;
+      }
     }
 
-    // 9. Leaping Dolphins
+    // 9. Leaping Dolphins (forward tangent heading)
     for (const dol of this.dolphins) {
       const ang = elapsed * dol.speed + dol.phase;
       const dx = dol.centerX + Math.cos(ang) * dol.radius;
@@ -1019,11 +1063,11 @@ export class WildlifeSystem {
       const arc = Math.sin(elapsed * 1.45 + dol.phase);
       const dy = arc > 0 ? -0.45 + Math.pow(arc, 0.75) * 2.6 : -0.75 + arc * 0.55;
       dol.mesh.position.set(dx, dy, dz);
-      dol.mesh.rotation.y = -ang + Math.PI;
+      dol.mesh.rotation.y = -ang + (dol.speed < 0 ? Math.PI : 0);
       dol.mesh.rotation.x = -Math.cos(elapsed * 1.45 + dol.phase) * 0.55;
     }
 
-    // 10. Swaying Kelp, Tropical Fish Schools & Rising Bubbles
+    // 10. Swaying Kelp, Tropical Fish Schools (forward tangent heading) & Rising Bubbles
     for (const k of this.kelpStalks) {
       k.mesh.rotation.z = Math.sin(elapsed * 1.35 + k.phase) * 0.16;
       k.mesh.rotation.x = Math.cos(elapsed * 1.05 + k.phase) * 0.12;
@@ -1036,7 +1080,7 @@ export class WildlifeSystem {
       const bedY = getY(fx, fz, -2.5);
       const fy = Math.min(-0.55, bedY + f.depthOffset + Math.sin(elapsed * 1.8 + f.phase) * 0.24);
       f.mesh.position.set(fx, fy, fz);
-      f.mesh.rotation.y = -ang + Math.PI;
+      f.mesh.rotation.y = -ang + (f.speed < 0 ? Math.PI : 0);
       f.tailFin.rotation.y = Math.sin(elapsed * 14 + f.phase) * 0.45;
     }
 
@@ -1058,8 +1102,13 @@ export class WildlifeSystem {
       window.removeEventListener('vice:explosion', this._onGunshot);
     }
     for (const d of this._disposables) d.dispose?.();
+    this._disposables.length = 0;
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose?.();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m?.dispose?.());
+      }
     });
     this.scene.remove(this.group);
   }

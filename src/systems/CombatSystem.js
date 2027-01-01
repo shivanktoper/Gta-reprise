@@ -143,6 +143,7 @@ const MAX_TRACERS = 24;
 const MAX_SHELLS = 24;
 const MAX_PARTICLES = 64;
 const MAX_DECALS = 48;
+const MAX_BLOOD_DECALS = 24;
 const HOSPITAL_SPAWN = { x: -115, z: 38 };
 
 export class CombatSystem {
@@ -159,6 +160,7 @@ export class CombatSystem {
     this.occluders = opts.occluders || [];
     this.boxObstacles = opts.boxObstacles || [];
     this.obstacles = opts.obstacles || [];
+    this.groundSampler = opts.groundSampler || null;
     this.onSurvivalChange = opts.onSurvivalChange || null;
     this.onHealthChange = opts.onHealthChange || null;
     this.onWeaponChange = opts.onWeaponChange || null;
@@ -193,6 +195,7 @@ export class CombatSystem {
     this.recoilAmount = 0;
     this.recoilPitchOffset = 0;
     this.hitMarkerTimer = 0;
+    this.hitMarkerLethal = false;
     this.wastedTimer = 0;
     this.baseFov = camera?.fov || 58;
     this._lastUpdateStamp = -1;
@@ -205,6 +208,9 @@ export class CombatSystem {
     this._raycaster = new THREE.Raycaster();
     this._tmpA = new THREE.Vector3();
     this._tmpDir = new THREE.Vector3();
+    this._zAxis = new THREE.Vector3(0, 0, 1);
+    this._upAxis = new THREE.Vector3(0, 1, 0);
+    this._tmpQuatSpin = new THREE.Quaternion();
 
     this._tracerPool = [];
     this._activeTracers = [];
@@ -214,6 +220,8 @@ export class CombatSystem {
     this._activeParticles = [];
     this._decalPool = [];
     this._decalCursor = 0;
+    this._bloodDecalPool = [];
+    this._bloodDecalCursor = 0;
     this._hostiles = [];
     this._weaponResources = [];
 
@@ -230,6 +238,7 @@ export class CombatSystem {
     this._fireballGeo = new THREE.SphereGeometry(0.45, 10, 8);
     this._fireballMat = new THREE.MeshBasicMaterial({ color: '#ff7a22', transparent: true, opacity: 0.88, depthWrite: false });
     this._decalGeo = new THREE.CircleGeometry(0.065, 8);
+    this._bloodDecalGeo = new THREE.CircleGeometry(0.32, 12);
     this._decalMatConcrete = new THREE.MeshBasicMaterial({
       color: '#141518',
       transparent: true,
@@ -242,6 +251,14 @@ export class CombatSystem {
       color: '#262b33',
       transparent: true,
       opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    this._decalMatBlood = new THREE.MeshBasicMaterial({
+      color: '#6b0c14',
+      transparent: true,
+      opacity: 0.76,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -281,7 +298,7 @@ export class CombatSystem {
     }
   }
 
-  setWorldRefs({ player, crowd, wanted, traffic, physicsWorld, missions, districts, occluders, boxObstacles, obstacles } = {}) {
+  setWorldRefs({ player, crowd, wanted, traffic, physicsWorld, missions, districts, occluders, boxObstacles, obstacles, groundSampler } = {}) {
     if (player !== undefined) this._playerRef = player;
     if (crowd !== undefined) this._crowdRef = crowd;
     if (wanted !== undefined) this._wantedRef = wanted;
@@ -292,6 +309,18 @@ export class CombatSystem {
     if (occluders !== undefined) this.occluders = occluders;
     if (boxObstacles !== undefined) this.boxObstacles = boxObstacles;
     if (obstacles !== undefined) this.obstacles = obstacles;
+    if (groundSampler !== undefined) this.groundSampler = groundSampler;
+  }
+
+  _sampleGround(x, z) {
+    if (this.groundSampler) {
+      const y = this.groundSampler(x, z);
+      if (Number.isFinite(y)) return y;
+    }
+    const distY = this._districtsRef?.sampleGroundHeight?.(x, z);
+    if (Number.isFinite(distY)) return distY;
+    const fallbackY = sampleGroundHeight(x, z);
+    return Number.isFinite(fallbackY) ? fallbackY : 0;
   }
 
   _initObjectPools() {
@@ -341,6 +370,13 @@ export class CombatSystem {
       mesh.visible = false;
       this.scene.add(mesh);
       this._decalPool.push(mesh);
+    }
+
+    for (let i = 0; i < MAX_BLOOD_DECALS; i++) {
+      const mesh = new THREE.Mesh(this._bloodDecalGeo, this._decalMatBlood);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._bloodDecalPool.push(mesh);
     }
   }
 
@@ -520,6 +556,27 @@ export class CombatSystem {
     this._refreshHUD();
   }
 
+  _isWeaponWheelOpen() {
+    if (typeof document === 'undefined') return false;
+    const wheelEl = document.getElementById('weapon-radial-overlay');
+    if (!wheelEl) return false;
+    const st = window.getComputedStyle(wheelEl);
+    return (
+      st.display !== 'none' &&
+      st.visibility !== 'hidden' &&
+      parseFloat(st.opacity || '1') > 0.05
+    );
+  }
+
+  _isDrivingOrPiloting() {
+    if (typeof window === 'undefined') return false;
+    const vp = window.__vehiclePhysics;
+    const ac = window.__aircraftSystem;
+    const inCar = Boolean(vp && (vp.state === 'driving' || vp.state === 'entering'));
+    const inCraft = Boolean(ac && (ac.isPiloting || ac.activeCraft));
+    return inCar || inCraft;
+  }
+
   _isUiBlockingCombat() {
     if (typeof document === 'undefined') return false;
     if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen)) return true;
@@ -538,7 +595,8 @@ export class CombatSystem {
       isVis('#vice-phone-shell') ||
       isVis('#mission-menu-overlay') ||
       isVis('#ownership-modal-overlay') ||
-      isVis('#cinematic-choice-overlay')
+      isVis('#cinematic-choice-overlay') ||
+      this._isWeaponWheelOpen()
     );
   }
 
@@ -553,7 +611,7 @@ export class CombatSystem {
 
     this._onKeyDown = (e) => {
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (this._isUiBlockingCombat()) return;
+      if (this._isUiBlockingCombat() || this._isDrivingOrPiloting() || this.wastedTimer > 0 || this.health <= 0) return;
 
       if (e.code === 'Digit1') this.equipSlot(1);
       else if (e.code === 'Digit2') this.equipSlot(2);
@@ -564,8 +622,8 @@ export class CombatSystem {
     };
 
     this._onMouseDown = (e) => {
-      if (this._isUiBlockingCombat()) return;
-      if (!document.pointerLockElement && e.target?.closest?.('button, a, input, select, #emote-wheel-overlay, #vice-phone-shell, #ownership-modal-overlay, [data-mission-modal]')) return;
+      if (this._isUiBlockingCombat() || this._isDrivingOrPiloting() || this.wastedTimer > 0 || this.health <= 0) return;
+      if (!document.pointerLockElement && e.target?.closest?.('button, a, input, select, #emote-wheel-overlay, #vice-phone-shell, #ownership-modal-overlay, #weapon-radial-overlay, [data-mission-modal]')) return;
       if (e.button === 0) {
         this._mouseLeftDown = true;
         this._justPressedLeft = true;
@@ -620,11 +678,30 @@ export class CombatSystem {
   }
 
   _resolveSlot(slotOrName) {
-    if (typeof slotOrName === 'number' && WEAPON_DEFS[slotOrName]) return slotOrName;
-    const num = Number(slotOrName);
-    if (Number.isInteger(num) && WEAPON_DEFS[num]) return num;
-    const key = String(slotOrName || '').trim().toLowerCase();
-    return WEAPON_NAME_TO_SLOT[key] ?? 1;
+    if (
+      slotOrName === null ||
+      slotOrName === undefined ||
+      typeof slotOrName === 'object' ||
+      typeof slotOrName === 'boolean' ||
+      typeof slotOrName === 'symbol' ||
+      typeof slotOrName === 'function'
+    ) {
+      return null;
+    }
+    if (typeof slotOrName === 'number') {
+      return Number.isInteger(slotOrName) && WEAPON_DEFS[slotOrName] ? slotOrName : null;
+    }
+    const trimmed = String(slotOrName).trim();
+    if (!trimmed) return null;
+    const key = trimmed.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(WEAPON_NAME_TO_SLOT, key)) {
+      return WEAPON_NAME_TO_SLOT[key];
+    }
+    if (/^[1-5]$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return WEAPON_DEFS[num] ? num : null;
+    }
+    return null;
   }
 
   equipSlot(slot) {
@@ -660,6 +737,7 @@ export class CombatSystem {
   unlockWeapon(slotOrName, bonusAmmo = 30) {
     const rawKey = String(slotOrName || '').trim().toLowerCase();
     const resolved = this._resolveSlot(slotOrName);
+    if (resolved === null) return false;
 
     if (resolved === 'armor') {
       this.armor = this.maxArmor;
@@ -680,7 +758,7 @@ export class CombatSystem {
       return true;
     }
 
-    if (!WEAPON_DEFS[resolved]) return false;
+    if (typeof resolved !== 'number' || !WEAPON_DEFS[resolved]) return false;
     this.unlocked[resolved] = true;
     const def = WEAPON_DEFS[resolved];
     if (resolved === 1 && /knuckle/.test(rawKey)) {
@@ -715,10 +793,21 @@ export class CombatSystem {
     }
   }
 
+  _escalateWantedForCivilianAttack(wanted, isLethal) {
+    if (!wanted) return;
+    if (isLethal) {
+      const nextStars = Math.min(5, Math.max(1, (wanted.stars || 0) + 1));
+      wanted.setWantedLevel?.(nextStars);
+    } else if ((wanted.stars || 0) < 1) {
+      wanted.setWantedLevel?.(1);
+    }
+  }
+
   _performMeleeStrike(pos, yaw, def) {
     const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)).normalize();
     const strikeCenter = pos.clone().addScaledVector(fwd, 1.15);
     const meleeDmg = this.knucklesOwned ? 35 : def.damage;
+    const wanted = this._wantedRef || (typeof window !== 'undefined' ? window.__policeSystem : null);
 
     const crowdNpcs = this._crowdRef?.npcs || [];
     for (const npc of crowdNpcs) {
@@ -732,6 +821,10 @@ export class CombatSystem {
           npc.dead = true;
           npc.pausedTimer = 18.0;
           npc.pivot.rotation.x = -Math.PI * 0.48;
+          this.hitMarkerLethal = true;
+          this._escalateWantedForCivilianAttack(wanted, true);
+        } else {
+          this._escalateWantedForCivilianAttack(wanted, false);
         }
       }
     }
@@ -744,6 +837,7 @@ export class CombatSystem {
         if (h.hp <= 0) {
           h.dead = true;
           h.pivot.rotation.x = -Math.PI * 0.48;
+          this.hitMarkerLethal = true;
         }
       }
     }
@@ -801,13 +895,14 @@ export class CombatSystem {
     }
     this.onCreditsChange?.(-100);
     this._wantedRef?.setWantedLevel?.(0);
-    this.onPlayerDeath?.();
-    this._missionsRef?.onPlayerWasted?.();
+    if (this.onPlayerDeath) {
+      this.onPlayerDeath();
+    } else {
+      this._missionsRef?.onPlayerWasted?.();
+    }
     this._missionsRef?.failActiveMission?.('WASTED');
     for (const h of this._hostiles) {
-      h.animator?.dispose?.();
-      h.clone?.dispose?.();
-      this.scene.remove(h.pivot);
+      this._disposeHostile(h);
     }
     this._hostiles.length = 0;
   }
@@ -828,8 +923,7 @@ export class CombatSystem {
       ch.vy = 0;
       ch.grounded = true;
       if (ch.pivot && !ch.inVehicle) {
-        const sampled = this._districtsRef?.sampleGroundHeight?.(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z);
-        const groundY = Number.isFinite(sampled) ? sampled : sampleGroundHeight(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z);
+        const groundY = this._sampleGround(HOSPITAL_SPAWN.x, HOSPITAL_SPAWN.z);
         ch.pivot.position.set(HOSPITAL_SPAWN.x, groundY + 0.15, HOSPITAL_SPAWN.z);
       }
       ch.vel?.set?.(0, 0, 0);
@@ -996,22 +1090,62 @@ export class CombatSystem {
     return slot;
   }
 
+  _orientDecalToNormal(decal, normal) {
+    const n = normal ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    decal.quaternion.setFromUnitVectors(this._zAxis, n);
+    this._tmpQuatSpin.setFromAxisAngle(this._zAxis, Math.random() * Math.PI * 2);
+    decal.quaternion.multiply(this._tmpQuatSpin);
+  }
+
   _spawnImpactDecal(hitPos, hitNormal, surfaceType) {
     if (surfaceType !== 'concrete' && surfaceType !== 'metal') return;
+    const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    const placedPos = hitPos.clone().addScaledVector(n, 0.018);
+
+    // Deduplicate overlapping bullet-hole decals (e.g. shotgun pellets hitting same spot)
+    for (let i = 0; i < this._decalPool.length; i++) {
+      const existing = this._decalPool[i];
+      if (existing.visible && existing.position.distanceToSquared(placedPos) < 0.0036) {
+        return;
+      }
+    }
+
     const decal = this._decalPool[this._decalCursor];
     this._decalCursor = (this._decalCursor + 1) % this._decalPool.length;
     if (!decal) return;
-    const n = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
     decal.material = surfaceType === 'metal' ? this._decalMatMetal : this._decalMatConcrete;
-    decal.position.copy(hitPos).addScaledVector(n, 0.018);
-    decal.lookAt(decal.position.clone().add(n));
+    decal.position.copy(placedPos);
+    this._orientDecalToNormal(decal, n);
     decal.scale.setScalar(0.75 + Math.random() * 0.55);
+    decal.visible = true;
+  }
+
+  _spawnFloorBloodDecal(hitPos) {
+    const floorY = this._sampleGround(hitPos.x, hitPos.z);
+    const placedPos = new THREE.Vector3(hitPos.x, floorY + 0.022, hitPos.z);
+
+    for (let i = 0; i < this._bloodDecalPool.length; i++) {
+      const existing = this._bloodDecalPool[i];
+      if (existing.visible && existing.position.distanceToSquared(placedPos) < 0.04) {
+        return;
+      }
+    }
+
+    const decal = this._bloodDecalPool[this._bloodDecalCursor];
+    this._bloodDecalCursor = (this._bloodDecalCursor + 1) % this._bloodDecalPool.length;
+    if (!decal) return;
+    decal.position.copy(placedPos);
+    this._orientDecalToNormal(decal, this._upAxis);
+    decal.scale.setScalar(0.7 + Math.random() * 0.65);
     decal.visible = true;
   }
 
   emitSurfaceImpact(hitPos, hitNormal, surfaceType = 'concrete') {
     const normal = hitNormal ? hitNormal.clone().normalize() : new THREE.Vector3(0, 1, 0);
     this._spawnImpactDecal(hitPos, normal, surfaceType);
+    if (surfaceType === 'flesh') {
+      this._spawnFloorBloodDecal(hitPos);
+    }
 
     if (surfaceType === 'water') {
       for (let i = 0; i < 8; i++) {
@@ -1115,19 +1249,19 @@ export class CombatSystem {
     this._explosionLight.intensity = 120;
     this._explosionLightTimer = 0.45;
 
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 20; i++) {
       const p = this._acquireParticle();
       if (!p) break;
-      const isFire = i < 10;
+      const isFire = i < 12;
       p.mesh.geometry = isFire ? this._fireballGeo : this._dustGeo;
       p.mat.color.set(isFire ? (i % 2 === 0 ? '#ff6a18' : '#ffd248') : '#383838');
-      p.mat.opacity = isFire ? 0.9 : 0.65;
+      p.mat.opacity = isFire ? 0.92 : 0.68;
       p.mesh.position.copy(pos).add(
-        new THREE.Vector3((Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 1.4, (Math.random() - 0.5) * 2.4)
+        new THREE.Vector3((Math.random() - 0.5) * 2.6, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 2.6)
       );
       p.baseScale = isFire ? 1.8 : 2.6;
       p.growScale = isFire ? 3.5 : 4.5;
-      p.fadeAlpha = isFire ? 0.9 : 0.65;
+      p.fadeAlpha = isFire ? 0.92 : 0.68;
       p.mesh.scale.setScalar(p.baseScale);
       p.mesh.visible = true;
       p.vx = (Math.random() - 0.5) * 14;
@@ -1139,8 +1273,9 @@ export class CombatSystem {
       p.isDust = true;
     }
 
-    if (this._wantedRef?.onHelicopterShotDown) {
-      this._wantedRef.onHelicopterShotDown(35.0);
+    const wanted = this._wantedRef || (typeof window !== 'undefined' ? window.__policeSystem : null);
+    if (wanted?.onHelicopterShotDown) {
+      wanted.onHelicopterShotDown(35.0, wHeli);
     } else {
       wHeli.hp = 240;
       wHeli.spawnedForStars = false;
@@ -1148,7 +1283,11 @@ export class CombatSystem {
     }
     this.onCreditsChange?.(500);
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: 'VCPD CHOPPER SHOT DOWN! +$500 · 35s AIRSPACE CLEAR' } }));
+      const remainingHelis = (wanted?.helis || []).filter((h) => h && h !== wHeli && h.root?.visible).length;
+      const msg = remainingHelis > 0
+        ? 'VCPD CHOPPER SHOT DOWN! +$500 · SECOND UNIT STILL IN PURSUIT'
+        : 'VCPD CHOPPER SHOT DOWN! +$500 · 35s AIRSPACE CLEAR';
+      window.dispatchEvent(new CustomEvent('vice:hud-toast', { detail: { message: msg } }));
     }
   }
 
@@ -1280,28 +1419,43 @@ export class CombatSystem {
     const camToPlayer = camOrigin.distanceTo(fireOrigin);
     let aimPoint = fireOrigin.clone().addScaledVector(camDir, def.range);
 
+    let aimBestDist = def.range + camToPlayer;
     if (this.occluders.length > 0) {
       this._raycaster.set(camOrigin, camDir);
       this._raycaster.near = camToPlayer + 0.85;
-      this._raycaster.far = def.range + camToPlayer;
+      this._raycaster.far = aimBestDist;
       const camHits = this._raycaster.intersectObjects(this.occluders, true);
       if (camHits.length > 0) {
         const candidate = camHits[0].point;
-        if (candidate.clone().sub(fireOrigin).dot(camDir) > 0.5) {
+        if (this._tmpA.subVectors(candidate, fireOrigin).dot(camDir) > 0.5) {
+          aimBestDist = camHits[0].distance;
           aimPoint.copy(candidate);
         }
       }
     }
+    if (this.boxObstacles.length > 0) {
+      const bAim = this._raycastBoxObstacles(camOrigin, camDir, aimBestDist, camToPlayer + 0.85);
+      if (bAim && bAim.distance < aimBestDist && this._tmpA.subVectors(bAim.point, fireOrigin).dot(camDir) > 0.5) {
+        aimPoint.copy(bAim.point);
+      }
+    }
 
     const baseShotDir = aimPoint.sub(fireOrigin).normalize();
+    const wanted = this._wantedRef || (typeof window !== 'undefined' ? window.__policeSystem : null);
 
-    if (this._wantedRef && this._wantedRef.stars === 0) {
-      this._wantedRef.registerGunfire?.(ch.pivot.position);
+    if (wanted && wanted.stars === 0) {
+      wanted.registerGunfire?.(ch.pivot.position);
+    }
+    if (typeof window !== 'undefined') {
+      const shotPos = ch.pivot.position.clone();
+      window.dispatchEvent(new CustomEvent('vice:gunshot', { detail: { position: shotPos, slot: this.currentSlot, weapon: def.id } }));
+      window.dispatchEvent(new CustomEvent('vice:gunfire', { detail: { position: shotPos } }));
     }
 
     const crowdNpcs = this._crowdRef?.npcs || [];
     const trafficCars = this._trafficRef?.vehicles || [];
-    const policeCruisers = this._wantedRef?.cruisers || [];
+    const policeCruisers = wanted?.cruisers || [];
+    const heliList = wanted?.helis || (wanted?.heli ? [wanted.heli] : []);
     const shorelineX = Number.isFinite(WORLD.beachShoreline) ? WORLD.beachShoreline : 85.0;
 
     for (let p = 0; p < def.pellets; p++) {
@@ -1379,14 +1533,16 @@ export class CombatSystem {
       checkCars(trafficCars, false);
       checkCars(policeCruisers, true);
 
-      const wHeli = this._wantedRef?.heli;
-      if (wHeli?.root?.visible) {
+      // Independently raycast against ALL active VCPD helicopters (helis[0] and helis[1])
+      for (let hi = 0; hi < heliList.length; hi++) {
+        const wHeli = heliList[hi];
+        if (!wHeli?.root?.visible || (wHeli.hp ?? 240) <= 0) continue;
         const hp = wHeli.root.position;
         const toHeli = this._tmpA.set(hp.x - fireOrigin.x, hp.y - fireOrigin.y, hp.z - fireOrigin.z);
         const proj = toHeli.dot(shotDir);
         if (proj >= 1.0 && proj <= bestDist) {
           const closest = fireOrigin.clone().addScaledVector(shotDir, proj);
-          if (closest.distanceToSquared(hp) < 4.2 * 4.2) {
+          if (closest.distanceToSquared(hp) < 4.4 * 4.4) {
             bestDist = proj;
             hitPoint.copy(closest);
             hitNormal.subVectors(closest, hp).normalize();
@@ -1447,25 +1603,28 @@ export class CombatSystem {
             npc.pausedTimer = 18.0;
             npc.pivot.rotation.x = -Math.PI * 0.48;
             npc.pivot.position.y += 0.14;
-          } else if (hitTarget.kind === 'npc') {
-            if (this._wantedRef && this._wantedRef.stars < 1) {
-              this._wantedRef.setWantedLevel(1);
+            this.hitMarkerLethal = true;
+            if (hitTarget.kind === 'npc') {
+              this._escalateWantedForCivilianAttack(wanted, true);
             }
+          } else if (hitTarget.kind === 'npc') {
+            this._escalateWantedForCivilianAttack(wanted, false);
           }
         } else if (hitTarget.kind === 'police_car' || hitTarget.kind === 'police_heli') {
-          if (this._wantedRef && this._wantedRef.stars < 2) {
-            this._wantedRef.setWantedLevel(2);
+          if (wanted && wanted.stars < 2) {
+            wanted.setWantedLevel(2);
           }
           if (hitTarget.kind === 'police_heli') {
             hitTarget.obj.hp = (hitTarget.obj.hp ?? 240) - def.damage;
             if (hitTarget.obj.hp <= 0) {
+              this.hitMarkerLethal = true;
               this.triggerHeliShotDown(hitTarget.obj);
             }
           }
         } else if (hitTarget.kind === 'traffic_car') {
           hitTarget.obj.speed = Math.min(26, hitTarget.obj.speed + 8);
-          if (this._wantedRef && this._wantedRef.stars < 1) {
-            this._wantedRef.setWantedLevel(1);
+          if (wanted && wanted.stars < 1) {
+            wanted.setWantedLevel(1);
           }
         }
       }
@@ -1577,7 +1736,7 @@ export class CombatSystem {
       const spawnDist = 26 + Math.random() * 12;
       const sx = THREE.MathUtils.clamp(playerPos.x + Math.cos(angle) * spawnDist, WORLD.bounds.minX + 4, Math.min(WORLD.bounds.maxX - 8, 56));
       const sz = THREE.MathUtils.clamp(playerPos.z + Math.sin(angle) * spawnDist, WORLD.bounds.minZ + 4, WORLD.bounds.maxZ - 4);
-      const sy = this._districtsRef?.sampleGroundHeight?.(sx, sz) ?? sampleGroundHeight(sx, sz);
+      const sy = this._sampleGround(sx, sz);
       this.spawnHostileGunman(new THREE.Vector3(sx, sy, sz), { kind: 'swat', hp: 110 });
     }
 
@@ -1622,7 +1781,7 @@ export class CombatSystem {
         moving = true;
       }
 
-      const gy = this._districtsRef?.sampleGroundHeight?.(h.pivot.position.x, h.pivot.position.z) ?? sampleGroundHeight(h.pivot.position.x, h.pivot.position.z);
+      const gy = this._sampleGround(h.pivot.position.x, h.pivot.position.z);
       if (Number.isFinite(gy)) {
         h.pivot.position.y = THREE.MathUtils.lerp(h.pivot.position.y, gy, Math.min(1, dt * 12));
       }
@@ -1647,7 +1806,6 @@ export class CombatSystem {
           const hitChance = inVehicle ? 0.16 : 0.34;
           if (Math.random() < hitChance) {
             this.applyDamage(inVehicle ? 5 : 9, h.pivot.position);
-            // Immediate guard: applyDamage -> _triggerWastedFlow clears this._hostiles
             if (this.wastedTimer > 0 || this.health <= 0) return;
           }
         }
@@ -1696,8 +1854,9 @@ export class CombatSystem {
       s.mesh.position.z += s.vz * dt;
       s.mesh.rotation.x += s.rx * dt;
       s.mesh.rotation.y += s.ry * dt;
-      if (s.mesh.position.y < 0.02) {
-        s.mesh.position.y = 0.02;
+      const floorY = this._sampleGround(s.mesh.position.x, s.mesh.position.z) + 0.015;
+      if (s.mesh.position.y < floorY) {
+        s.mesh.position.y = floorY;
         s.vy = Math.abs(s.vy) * 0.35;
         s.vx *= 0.65;
         s.vz *= 0.65;
@@ -1721,11 +1880,14 @@ export class CombatSystem {
         const t = p.age / p.life;
         p.mesh.scale.setScalar(p.baseScale + t * p.growScale);
         p.mat.opacity = p.fadeAlpha * (1 - t);
-      } else if (p.mesh.position.y < 0.02) {
-        p.mesh.position.y = 0.02;
-        p.vy = Math.abs(p.vy) * 0.3;
-        p.vx *= 0.65;
-        p.vz *= 0.65;
+      } else {
+        const floorY = this._sampleGround(p.mesh.position.x, p.mesh.position.z) + 0.02;
+        if (p.mesh.position.y < floorY) {
+          p.mesh.position.y = floorY;
+          p.vy = Math.abs(p.vy) * 0.3;
+          p.vx *= 0.65;
+          p.vz *= 0.65;
+        }
       }
     }
   }
@@ -1800,11 +1962,12 @@ export class CombatSystem {
 
     const opts = (typeof elapsedOrOpts === 'object' && elapsedOrOpts !== null) ? elapsedOrOpts : maybeOpts;
     const character = opts.character || this._playerRef?.getActive?.() || null;
-    const driving = Boolean(opts.driving ?? character?.inVehicle);
+    const driving = Boolean(opts.driving ?? character?.inVehicle) || this._isDrivingOrPiloting();
     const sprinting = Boolean(opts.sprinting ?? character?.isSprinting);
     const menuLocked = Boolean(opts.menuLocked) || this._isUiBlockingCombat();
 
     this._updateEffects(dt);
+    if (this.hitMarkerTimer <= 0) this.hitMarkerLethal = false;
 
     if (this.wastedTimer > 0) {
       this.wastedTimer -= dt;
@@ -1927,16 +2090,27 @@ export class CombatSystem {
       tr.geo.dispose();
       tr.mat.dispose();
     }
+    this._tracerPool.length = 0;
+    this._activeTracers.length = 0;
     for (const s of this._shellPool) {
       this.scene.remove(s.mesh);
     }
+    this._shellPool.length = 0;
+    this._activeShells.length = 0;
     for (const p of this._particlePool) {
       this.scene.remove(p.mesh);
       p.mat.dispose();
     }
+    this._particlePool.length = 0;
+    this._activeParticles.length = 0;
     for (const d of this._decalPool) {
       this.scene.remove(d);
     }
+    this._decalPool.length = 0;
+    for (const bd of this._bloodDecalPool) {
+      this.scene.remove(bd);
+    }
+    this._bloodDecalPool.length = 0;
     for (const h of this._hostiles) {
       this._disposeHostile(h);
     }
@@ -1960,7 +2134,9 @@ export class CombatSystem {
     this._fireballGeo.dispose();
     this._fireballMat.dispose();
     this._decalGeo.dispose();
+    this._bloodDecalGeo.dispose();
     this._decalMatConcrete.dispose();
     this._decalMatMetal.dispose();
+    this._decalMatBlood.dispose();
   }
 }

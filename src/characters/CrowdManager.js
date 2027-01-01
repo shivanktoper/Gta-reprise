@@ -1,14 +1,18 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
 import {
   cloneCharacterRig,
   CharacterAnimator,
   buildSemanticBoneMap,
-  restoreRigPose,
   isMannequinRig,
+  isFemaleCharacterRig,
   preloadRocketboxCast,
   getRocketboxRoleRig,
   registerRocketboxRoleRig,
+  retargetMissingClips,
+  getCachedMaleDonorRig,
+  getCachedFemaleDonorRig,
 } from './AutoRigLoader.js';
 import { sampleGroundHeight } from './PlayerController.js';
 import { NpcInteractionSystem } from '../systems/NpcInteractionSystem.js';
@@ -39,12 +43,21 @@ const NPC_TINTS = [
   '#e6a8d7',
 ];
 
+const UMBRELLA_CANOPY_COLORS = [
+  '#1c2c48',
+  '#9e2234',
+  '#1e5b4e',
+  '#b86e1c',
+  '#2c2e38',
+  '#2a4d7a',
+];
+
 const AMBIENT_CLIP_ALIASES = {
-  sit: /(?:^|[^a-z])(sit(?:ting)?|seat(?:ed)?|chair|bench)(?:[^a-z]|$)/i,
-  phone: /(?:^|[^a-z])(phone|cell|call|text(?:ing)?|mobile|smart)(?:[^a-z]|$)/i,
-  talk: /(?:^|[^a-z])(talk(?:ing)?|chat|converse|speak|discuss)(?:[^a-z]|$)/i,
-  drink: /(?:^|[^a-z])(drink(?:ing)?|sip|beverage|coffee|cup|bar)(?:[^a-z]|$)/i,
-  umbrella: /(?:^|[^a-z])(umbrella|rain|parasol|hold_?umbrella)(?:[^a-z]|$)/i,
+  sit: /(?:^|[^a-z])(sit(?:ting)?(?:_[a-z0-9]+)?|seat(?:ed)?|chair|bench)(?:[^a-z]|$)/i,
+  phone: /(?:^|[^a-z])(phone(?:_[a-z0-9]+)?|cell|call(?:ing)?|text(?:ing)?|mobile|smart)(?:[^a-z]|$)/i,
+  talk: /(?:^|[^a-z])(talk(?:ing)?(?:_[a-z0-9]+)?|chat|converse|speak|discuss)(?:[^a-z]|$)/i,
+  drink: /(?:^|[^a-z])(drink(?:ing)?(?:_[a-z0-9]+)?|sip|beverage|coffee|cup|bar)(?:[^a-z]|$)/i,
+  umbrella: /(?:^|[^a-z])(umbrella|rain(?:_?walk)?|parasol|hold_?umbrella)(?:[^a-z]|$)/i,
 };
 
 const STORY_NPCS = [
@@ -206,11 +219,10 @@ const AMBIENT_SPOTS = [
 
 /**
  * Living Rocketbox Pedestrian Crowd Manager:
- * - Activates all unused Rocketbox ambient clips (`sit`, `phone`, `talk`, `drink`, `umbrella` in rain)
- *   plus procedural bone/prop routines across sidewalks, diners, and Club Vice
- * - Yields to approaching traffic cars & active VCPD sirens
- * - Flees gunfire panicking away from active shooters
- * - Keeps Story NPCs persistent & protected (250 HP)
+ * - Zero frozen A-posed NPCs (every spawned NPC guarantees hydrated idle/walk/ambient clips and frame-0 mixer update)
+ * - Activates sit_*, phone_*, talk, drink, and detailed 8-ribbed handheld umbrellas during rain
+ * - Zero female facial stubble shaders or meshes
+ * - Yields to traffic cars & active VCPD sirens, flees gunfire, and protects Story NPCs
  */
 export class CrowdManager {
   constructor(
@@ -248,23 +260,36 @@ export class CrowdManager {
     this._elapsed = 0;
     this._lastGunshotPos = null;
     this._gunfirePanicTimer = 0;
-    this._isRaining = false;
+    this._isRaining = typeof window !== 'undefined' ? Boolean(window.__isRaining) : false;
 
     this._sharedPropMats = {
       phoneBody: new THREE.MeshStandardMaterial({ color: '#141820', roughness: 0.4, metalness: 0.5 }),
       phoneScreen: new THREE.MeshBasicMaterial({ color: '#58b4ff' }),
       cup: new THREE.MeshStandardMaterial({ color: '#f2ece1', roughness: 0.55 }),
       drinkFill: new THREE.MeshStandardMaterial({ color: '#6b3b1e', roughness: 0.2 }),
-      umbrellaPole: new THREE.MeshStandardMaterial({ color: '#22262e', roughness: 0.4, metalness: 0.7 }),
-      umbrellaCanopy: new THREE.MeshStandardMaterial({ color: '#1c2c48', roughness: 0.75, side: THREE.DoubleSide }),
+      umbrellaPole: new THREE.MeshStandardMaterial({ color: '#b4bcc8', roughness: 0.28, metalness: 0.85 }),
+      umbrellaHandle: new THREE.MeshStandardMaterial({ color: '#3b2416', roughness: 0.5, metalness: 0.1 }),
+      umbrellaRib: new THREE.MeshStandardMaterial({ color: '#1f242c', roughness: 0.4, metalness: 0.78 }),
+      umbrellaLining: new THREE.MeshStandardMaterial({ color: '#12161e', roughness: 0.85, side: THREE.BackSide }),
+      umbrellaCanopies: UMBRELLA_CANOPY_COLORS.map(
+        (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.62, metalness: 0.04, side: THREE.FrontSide })
+      ),
     };
     this._sharedPropGeos = {
       phoneBody: new THREE.BoxGeometry(0.075, 0.145, 0.012),
       phoneScreen: new THREE.PlaneGeometry(0.064, 0.125),
       cup: new THREE.CylinderGeometry(0.038, 0.03, 0.105, 8),
       drinkFill: new THREE.CylinderGeometry(0.034, 0.034, 0.015, 8),
-      umbrellaPole: new THREE.CylinderGeometry(0.012, 0.012, 0.78, 6),
-      umbrellaCanopy: new THREE.ConeGeometry(0.56, 0.2, 10, 1, true),
+      umbrellaPole: new THREE.CylinderGeometry(0.01, 0.01, 0.88, 8),
+      umbrellaHandleGrip: new THREE.CylinderGeometry(0.015, 0.015, 0.11, 8),
+      umbrellaHook: new THREE.TorusGeometry(0.026, 0.012, 6, 10, Math.PI),
+      umbrellaTip: new THREE.ConeGeometry(0.012, 0.065, 8),
+      umbrellaRunner: new THREE.CylinderGeometry(0.018, 0.018, 0.035, 8),
+      umbrellaCanopy: new THREE.ConeGeometry(0.6, 0.21, 8, 1, true),
+      umbrellaInnerLining: new THREE.ConeGeometry(0.592, 0.205, 8, 1, true),
+      umbrellaRib: new THREE.BoxGeometry(0.01, 0.01, 0.635),
+      umbrellaRibTip: new THREE.SphereGeometry(0.013, 6, 5),
+      umbrellaStrut: new THREE.BoxGeometry(0.007, 0.007, 0.28),
     };
 
     this._onGunfire = (e) => {
@@ -275,8 +300,14 @@ export class CrowdManager {
       }
     };
     this._onWeatherChange = (e) => {
-      if (e?.detail && typeof e.detail.raining === 'boolean') {
-        this._isRaining = e.detail.raining;
+      const d = e?.detail;
+      if (!d) return;
+      if (typeof d.raining === 'boolean') {
+        this._isRaining = d.raining;
+      } else if (typeof d.isRaining === 'boolean') {
+        this._isRaining = d.isRaining;
+      } else if (typeof d.weather === 'string') {
+        this._isRaining = /rain|storm|drizzle|shower/i.test(d.weather);
       }
     };
     if (typeof window !== 'undefined') {
@@ -296,10 +327,32 @@ export class CrowdManager {
     this._gunfirePanicTimer = 7.5;
   }
 
+  _ensureTemplateHasClips(template) {
+    if (!template || !template.hasSkeleton) return;
+    if (template.clips?.idle && template.clips?.walk) return;
+
+    const isFemale = isFemaleCharacterRig(template);
+    const donorPool = this.baseRigs || [];
+    const donor =
+      (isFemale ? getCachedFemaleDonorRig() : getCachedMaleDonorRig()) ||
+      donorPool.find((r) => r !== template && r.clips?.idle && r.clips?.walk && isFemaleCharacterRig(r) === isFemale) ||
+      donorPool.find((r) => r !== template && r.clips?.idle && r.clips?.walk) ||
+      getCachedMaleDonorRig() ||
+      getCachedFemaleDonorRig();
+
+    if (donor && donor !== template && donor.clips?.idle) {
+      retargetMissingClips(template, donor, [
+        'idle', 'walk', 'run', 'agree', 'dance', 'sit', 'phone', 'talk', 'drink', 'umbrella',
+      ]);
+    }
+  }
+
   _registerAmbientClips(animator, template) {
-    if (!animator || !template?.rawClips) return;
-    const hipName = template.boneMap?.hips?.name || null;
-    for (const clip of template.rawClips) {
+    if (!animator) return;
+    const rawList = template?.rawClips || [];
+    const hipName = template?.boneMap?.hips?.name || null;
+
+    for (const clip of rawList) {
       if (!clip) continue;
       const raw = String(clip.name || '');
       const norm = raw.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[|.\-\s]+/g, '_');
@@ -326,6 +379,70 @@ export class CrowdManager {
         }
       }
     }
+  }
+
+  _buildDetailedRibbedUmbrella(npcIndex, scaleInv) {
+    const umbrella = new THREE.Group();
+    umbrella.name = 'HandheldRibbedUmbrella';
+
+    // Handle grip + J-hook
+    const grip = new THREE.Mesh(this._sharedPropGeos.umbrellaHandleGrip, this._sharedPropMats.umbrellaHandle);
+    grip.position.y = -0.02;
+    const hook = new THREE.Mesh(this._sharedPropGeos.umbrellaHook, this._sharedPropMats.umbrellaHandle);
+    hook.rotation.z = Math.PI;
+    hook.position.set(0.026, -0.075, 0);
+
+    // Metallic shaft + runner collar + top ferrule tip
+    const pole = new THREE.Mesh(this._sharedPropGeos.umbrellaPole, this._sharedPropMats.umbrellaPole);
+    pole.position.y = 0.43;
+    const runner = new THREE.Mesh(this._sharedPropGeos.umbrellaRunner, this._sharedPropMats.umbrellaRib);
+    runner.position.y = 0.62;
+    const tip = new THREE.Mesh(this._sharedPropGeos.umbrellaTip, this._sharedPropMats.umbrellaPole);
+    tip.position.y = 0.90;
+
+    // Multi-panel canopy + inner darker lining
+    const canopyMat = this._sharedPropMats.umbrellaCanopies[npcIndex % this._sharedPropMats.umbrellaCanopies.length];
+    const canopy = new THREE.Mesh(this._sharedPropGeos.umbrellaCanopy, canopyMat);
+    canopy.position.y = 0.785;
+    canopy.castShadow = true;
+
+    const lining = new THREE.Mesh(this._sharedPropGeos.umbrellaInnerLining, this._sharedPropMats.umbrellaLining);
+    lining.position.y = 0.783;
+
+    // 8 structural ribs & diagonal stretchers matching the 8-sided canopy
+    const ribsGroup = new THREE.Group();
+    const ribCount = 8;
+    const apexY = 0.885;
+    const rimY = 0.68;
+    const rimR = 0.595;
+    const slopePitch = Math.atan2(apexY - rimY, rimR);
+
+    for (let r = 0; r < ribCount; r++) {
+      const ang = (r / ribCount) * Math.PI * 2 + Math.PI / 8;
+      const ribArm = new THREE.Group();
+      ribArm.rotation.y = ang;
+
+      const rib = new THREE.Mesh(this._sharedPropGeos.umbrellaRib, this._sharedPropMats.umbrellaRib);
+      rib.position.set(0, (apexY + rimY) * 0.5 - 0.004, rimR * 0.5);
+      rib.rotation.x = slopePitch;
+
+      const ribTip = new THREE.Mesh(this._sharedPropGeos.umbrellaRibTip, this._sharedPropMats.umbrellaPole);
+      ribTip.position.set(0, rimY - 0.006, rimR);
+
+      const strut = new THREE.Mesh(this._sharedPropGeos.umbrellaStrut, this._sharedPropMats.umbrellaRib);
+      strut.position.set(0, 0.70, 0.14);
+      strut.rotation.x = -0.58;
+
+      ribArm.add(rib, ribTip, strut);
+      ribsGroup.add(ribArm);
+    }
+
+    umbrella.add(grip, hook, pole, runner, tip, canopy, lining, ribsGroup);
+    umbrella.scale.setScalar(scaleInv);
+    umbrella.position.set(0, 0.05 * scaleInv, 0.035 * scaleInv);
+    umbrella.rotation.x = -0.32;
+    umbrella.visible = false;
+    return umbrella;
   }
 
   _attachNpcAmbientProps(npc) {
@@ -355,21 +472,11 @@ export class CrowdManager {
     drink.position.set(0, 0.055 * scaleInv, 0.03 * scaleInv);
     drink.visible = false;
 
-    const umbrella = new THREE.Group();
-    const pole = new THREE.Mesh(this._sharedPropGeos.umbrellaPole, this._sharedPropMats.umbrellaPole);
-    pole.position.y = 0.39;
-    const canopy = new THREE.Mesh(this._sharedPropGeos.umbrellaCanopy, this._sharedPropMats.umbrellaCanopy);
-    canopy.position.y = 0.78;
-    umbrella.add(pole, canopy);
-    umbrella.scale.setScalar(scaleInv);
-    umbrella.position.set(0, 0.06 * scaleInv, 0.04 * scaleInv);
-    umbrella.rotation.x = -0.35;
-    umbrella.visible = false;
+    const umbrella = this._buildDetailedRibbedUmbrella(npc.id || 0, scaleInv);
 
     rHand.add(phone, drink, umbrella);
     npc.ambientProps = { phone, drink, umbrella };
 
-    // Attach post-animation bone overlay on primarySkinnedMesh so procedural routines layer cleanly over walk/idle
     const sm = npc.clone?.model ? this._findPrimarySkinnedMesh(npc.clone.model) : null;
     if (sm) {
       const prev = sm.onBeforeRender;
@@ -446,7 +553,7 @@ export class CrowdManager {
     const props = npc.ambientProps;
     const activeRoutine = npc.fleeTimer > 0
       ? 'flee'
-      : this._isRaining && !npc.isStoryNpc && npc.ambientRoutine !== 'sit'
+      : this._isRaining && !npc.isStoryNpc
         ? 'umbrella'
         : npc.activeRoutineState;
 
@@ -460,7 +567,6 @@ export class CrowdManager {
       return;
     }
 
-    // If native Rocketbox clip is actively playing for this state, let the clip drive the pose
     if (npc.animator?.activeState === activeRoutine && npc.animator.actions[activeRoutine]) {
       return;
     }
@@ -470,8 +576,8 @@ export class CrowdManager {
     const t = this._elapsed + npc.id * 1.13;
 
     if (activeRoutine === 'umbrella') {
-      this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.55, 0.25, -0.78), 0.85);
-      this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.58, -0.1, 0.78), 0.9);
+      this._aimBoneToward(bm.rightUpperArm, bm.rightLowerArm, this._composeDir(0.55, 0.25, -0.78), 0.88);
+      this._aimBoneToward(bm.rightLowerArm, bm.rightHand, this._composeDir(0.58, -0.1, 0.78), 0.92);
       return;
     }
 
@@ -621,6 +727,8 @@ export class CrowdManager {
 
   _upgradePedestrianWithCast(npc, newRig, roleKey) {
     if (!npc || !newRig || !newRig.hasSkeleton) return;
+    this._ensureTemplateHasClips(newRig);
+
     const oldPos = npc.pivot.position.clone();
     const oldYaw = npc.yaw;
     const oldScale = npc.pivot.scale.y || 1;
@@ -646,8 +754,9 @@ export class CrowdManager {
 
     const animator = new CharacterAnimator(clone.pivot, clone.clips);
     this._registerAmbientClips(animator, newRig);
-    animator.play(npc.speed > 0.45 ? 'walk' : 'idle', { fadeDuration: 0, timeScale: npc.baseSpeed / 1.65 });
+    animator.play(npc.speed > 0.45 ? 'walk' : 'idle', { fadeDuration: 0, timeScale: Math.max(0.7, npc.baseSpeed / 1.65) });
     animator.randomizePhase();
+    animator.update(0.016);
 
     npc.clone = clone;
     npc.pivot = clone.pivot;
@@ -668,6 +777,10 @@ export class CrowdManager {
       return;
     }
 
+    for (const r of validRigs) {
+      this._ensureTemplateHasClips(r);
+    }
+
     const nonProtagonist = validRigs.filter((r) => !/protagonist_male|marcus/i.test(r.name || ''));
     const crowdTemplates = nonProtagonist.length > 0 ? nonProtagonist : validRigs;
     const femaleTemplates = validRigs.filter((r) => /female|woman|girl|lucia|michelle|formal_female/i.test(`${r.name} ${r.url}`));
@@ -682,6 +795,7 @@ export class CrowdManager {
         ? (femaleTemplates.length > 0 ? femaleTemplates : crowdTemplates)
         : (maleTemplates.length > 0 ? maleTemplates : crowdTemplates);
       const template = roleRig || tplList[s % tplList.length];
+      this._ensureTemplateHasClips(template);
 
       const clone = cloneCharacterRig(template, {
         allowProtagonistClone: spec.id === 'lucia' || spec.id.startsWith('celeb_'),
@@ -699,9 +813,14 @@ export class CrowdManager {
 
       const animator = new CharacterAnimator(clone.pivot, clone.clips);
       this._registerAmbientClips(animator, template);
-      const startAnim = spec.id.startsWith('celeb_') && animator.actions.agree ? 'agree' : 'idle';
-      animator.play(startAnim, { fadeDuration: 0, timeScale: 1 });
-      animator.randomizePhase();
+      const startAnim = spec.id.startsWith('celeb_') && animator.actions.agree
+        ? 'agree'
+        : (animator.actions.idle ? 'idle' : Object.keys(animator.actions)[0]);
+      if (startAnim) {
+        animator.play(startAnim, { fadeDuration: 0, timeScale: 1 });
+        animator.randomizePhase();
+        animator.update(0.016);
+      }
 
       const storyEntry = {
         id: 1000 + s,
@@ -743,6 +862,8 @@ export class CrowdManager {
 
     for (let i = 0; i < this.targetCount; i++) {
       const { template, roleKey } = this._pickRoleForPedestrian(i, crowdTemplates);
+      this._ensureTemplateHasClips(template);
+
       const tintHex = NPC_TINTS[i % NPC_TINTS.length];
       const isUniformed = /police|construction/i.test(roleKey);
 
@@ -782,11 +903,15 @@ export class CrowdManager {
       this._registerAmbientClips(animator, template);
       const baseSpeed = spot ? 0 : (1.25 + rand() * 0.95);
       const initialRoutine = spot ? spot.routine : ambientModes[i % ambientModes.length];
-      animator.play(baseSpeed > 0 ? 'walk' : (animator.actions[initialRoutine] ? initialRoutine : 'idle'), {
+      const startClip = baseSpeed > 0
+        ? 'walk'
+        : (animator.actions[initialRoutine] ? initialRoutine : 'idle');
+      animator.play(startClip, {
         fadeDuration: 0,
         timeScale: baseSpeed > 0 ? baseSpeed / 1.65 : 1,
       });
       animator.randomizePhase();
+      animator.update(0.016);
 
       const npcEntry = {
         id: i,
@@ -837,6 +962,11 @@ export class CrowdManager {
         const rig = castMap.get(desiredRole);
         if (rig && npc.roleKey !== desiredRole) {
           this._upgradePedestrianWithCast(npc, rig, desiredRole);
+        } else if (npc.animator && Object.keys(npc.animator.actions).length === 0) {
+          const donor = getCachedMaleDonorRig() || getCachedFemaleDonorRig();
+          if (donor) {
+            this._upgradePedestrianWithCast(npc, donor, npc.roleKey || desiredRole);
+          }
         }
       }
     }).catch(() => {});
@@ -938,7 +1068,6 @@ export class CrowdManager {
         npc.knockbackVel.multiplyScalar(Math.max(0, 1 - safeDt * 7));
       }
 
-      // Trigger flee panic from nearby gunfire
       if (!npc.isStoryNpc && this._gunfirePanicTimer > 0 && this._lastGunshotPos) {
         const gd2 = (pos.x - this._lastGunshotPos.x) ** 2 + (pos.z - this._lastGunshotPos.z) ** 2;
         if (gd2 < 36 * 36) {
@@ -974,13 +1103,12 @@ export class CrowdManager {
         continue;
       }
 
-      // Stationary diner / Club Vice / boardwalk bench routines (unless fleeing gunfire!)
       if (npc.isStationaryAmbient && npc.fleeTimer <= 0) {
         pos.y = sampleGroundHeight(pos.x, pos.z);
         npc.pivot.rotation.y = npc.yaw;
-        npc.activeRoutineState = npc.ambientRoutine;
-        const clipKey = npc.animator.actions[npc.ambientRoutine]
-          ? npc.ambientRoutine
+        npc.activeRoutineState = this._isRaining ? 'umbrella' : npc.ambientRoutine;
+        const clipKey = npc.animator.actions[npc.activeRoutineState]
+          ? npc.activeRoutineState
           : (npc.ambientRoutine === 'dance' && npc.animator.actions.dance ? 'dance' : 'idle');
         npc.animator.play(clipKey, { fadeDuration: 0.28, timeScale: 1 });
         npc.animator.update(safeDt);
@@ -992,14 +1120,13 @@ export class CrowdManager {
       if (npc.pausedTimer > 0 && npc.fleeTimer <= 0) {
         npc.pausedTimer -= safeDt;
         npc.speed = THREE.MathUtils.lerp(npc.speed, 0, Math.min(1, safeDt * 8));
-        npc.activeRoutineState = npc.ambientRoutine || 'talk';
+        npc.activeRoutineState = this._isRaining ? 'umbrella' : (npc.ambientRoutine || 'talk');
         const clipKey = npc.animator.actions[npc.activeRoutineState] ? npc.activeRoutineState : 'idle';
         npc.animator.play(clipKey, { fadeDuration: 0.25, timeScale: 1 });
         npc.animator.update(safeDt);
         continue;
       }
 
-      // Cycle ambient sidewalk phone/talk/walk states periodically
       npc.routineTimer -= safeDt;
       if (npc.routineTimer <= 0 && npc.fleeTimer <= 0) {
         npc.routineTimer = 4.5 + (npc.id % 5) * 1.4;
@@ -1035,7 +1162,6 @@ export class CrowdManager {
           npc.waiting = true;
         }
 
-        // Yield to traffic cars & active VCPD sirens
         for (let c = 0; c < cars.length; c++) {
           const car = cars[c];
           if (!car?.root) continue;
@@ -1045,7 +1171,6 @@ export class CrowdManager {
             if (!onRoad && Math.abs(pos.x) < WORLD.roadHalfWidth + 3.0) {
               npc.waiting = true;
             } else if (onRoad) {
-              // Step quickly off the road onto nearest sidewalk
               dirX += pos.x >= 0 ? 1.8 : -1.8;
             }
           }
@@ -1203,7 +1328,6 @@ export class CrowdManager {
 
   dispose() {
     if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', this._onGunfire);
       window.removeEventListener('vice:gunfire', this._onGunfire);
       window.removeEventListener('vice:weather-change', this._onWeatherChange);
       if (window.__crowdManager === this) window.__crowdManager = null;
@@ -1214,7 +1338,15 @@ export class CrowdManager {
       npc.clone.dispose();
     }
     for (const g of Object.values(this._sharedPropGeos)) g.dispose();
-    for (const m of Object.values(this._sharedPropMats)) m.dispose();
+    this._sharedPropMats.phoneBody.dispose();
+    this._sharedPropMats.phoneScreen.dispose();
+    this._sharedPropMats.cup.dispose();
+    this._sharedPropMats.drinkFill.dispose();
+    this._sharedPropMats.umbrellaPole.dispose();
+    this._sharedPropMats.umbrellaHandle.dispose();
+    this._sharedPropMats.umbrellaRib.dispose();
+    this._sharedPropMats.umbrellaLining.dispose();
+    for (const m of this._sharedPropMats.umbrellaCanopies) m.dispose();
     this.npcs = [];
     this.storyNpcs = [];
     this.scene.remove(this.group);

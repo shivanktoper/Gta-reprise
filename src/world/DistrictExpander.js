@@ -9,6 +9,8 @@ import {
   createPlazaTileTextures,
 } from './ProceduralTextures.js';
 
+const CURB_HEIGHT = 0.15;
+
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -52,16 +54,60 @@ function parseManifestEntries(manifest) {
   return rawList
     .map((entry) => {
       const file = entry.file || entry.url || entry.path || '';
-      const role = String(
-        entry.role || entry.category || entry.key || entry.name || ''
-      ).toLowerCase();
+      const role = String(entry.role || entry.category || entry.key || entry.name || '').toLowerCase();
+      const key = String(entry.key || entry.name || '').toLowerCase();
+      const url = normalizeAssetUrl(file);
       return {
         ...entry,
         role,
-        url: normalizeAssetUrl(file),
+        key,
+        url,
+        searchText: `${role} ${key} ${file} ${url}`.toLowerCase(),
       };
     })
     .filter((entry) => Boolean(entry.url));
+}
+
+function getSharedGlbCache() {
+  if (typeof window === 'undefined') {
+    return { loader: new GLTFLoader(), manifestPromise: null, gltfPromises: new Map() };
+  }
+  if (!window.__glbAssetCache) {
+    window.__glbAssetCache = {
+      loader: new GLTFLoader(),
+      manifestPromise: null,
+      gltfPromises: new Map(),
+    };
+  }
+  if (!window.__glbAssetCache.loader) {
+    window.__glbAssetCache.loader = new GLTFLoader();
+  }
+  if (!window.__glbAssetCache.gltfPromises) {
+    window.__glbAssetCache.gltfPromises = new Map();
+  }
+  return window.__glbAssetCache;
+}
+
+function fetchSharedManifestEntries() {
+  if (typeof fetch !== 'function') return Promise.resolve([]);
+  const cache = getSharedGlbCache();
+  if (!cache.manifestPromise) {
+    cache.manifestPromise = fetch('/models/asset-manifest.json')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((manifest) => (manifest ? parseManifestEntries(manifest) : []))
+      .catch(() => []);
+  }
+  return cache.manifestPromise;
+}
+
+function loadSharedGlb(url) {
+  if (!url) return Promise.resolve(null);
+  const cache = getSharedGlbCache();
+  if (!cache.gltfPromises.has(url)) {
+    const p = cache.loader.loadAsync(url).catch(() => null);
+    cache.gltfPromises.set(url, p);
+  }
+  return cache.gltfPromises.get(url);
 }
 
 function extractGltfParts(rootScene, targetSize, alignBottom = true) {
@@ -128,12 +174,16 @@ function createDowntownGrimeTexture() {
 
 /**
  * Expands the Ocean Drive beachfront slice into the connected 2,400m x 2,400m Urban Core:
- * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage w/ street entry ramps,
- *   cleared drive aisles & Cannon-es ramp alignment, travertine/granite podiums w/ recessed 3D parallax storefronts)
- * - Vice Harbor & Yacht Marina (Promenade, 4 weathered Piers & Pilings w/ Cannon-es colliders,
- *   sculpted yachts + /models/asset-manifest.json GLB hydration for luxury-yacht, benches, hydrants, HVAC, dumpsters, trees)
+ * - Downtown Vice Financial & Neon Core (Plaza, Multi-Level Ramped Parking Garage w/ properly
+ *   pitched South & East street entry ramps, cleared drive aisles & Cannon-es ramp alignment,
+ *   travertine/granite podiums w/ recessed 3D parallax storefronts)
+ * - Vice Harbor & Yacht Marina (Promenade, 4 weathered Piers & Pilings w/ smooth 0.28->0.42m
+ *   promenade-to-pier transition ramps, sculpted luxury yachts + dedicated speedboat slips)
+ * - Global shared window.__glbAssetCache hydration with zero regex shadowing for
+ *   luxury-yacht.glb, speedboat.glb, benches, hydrants, dumpsters, barricade-fence.glb,
+ *   hvac + rooftop-condenser-pair.glb, apple-tree.glb, plane-tree.glb, and bald-cypress.glb
  * - Sealed Biscayne Bay horizon & East Ocean seabed physics slabs
- * - Single-instance OceanSwimmingSystem update (no duplicate oceanSystem.update() call)
+ * - Single-instance OceanSwimmingSystem ground sampler registration (no duplicate oceanSystem.update())
  */
 export class DistrictExpander {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null, regionManager = null } = {}) {
@@ -157,16 +207,20 @@ export class DistrictExpander {
     this.obstacles = [];
     this.boxObstacles = [];
     this.yachts = [];
+    this.speedboats = [];
     this._yachtSlots = [];
+    this._speedboatSlots = [];
     this._benchTransforms = [];
     this._hydrantTransforms = [];
     this._dumpsterTransforms = [];
     this._hvacTransforms = [];
+    this._barricadeTransforms = [];
     this._broadleafTransforms = [];
     this._proceduralBenchGroups = [];
     this._proceduralHydrantMesh = null;
     this._proceduralDumpsterMesh = null;
     this._proceduralHvacMesh = null;
+    this._proceduralBarricadeGroups = [];
 
     this.fountainRing = null;
     this.fountainWater = null;
@@ -180,6 +234,7 @@ export class DistrictExpander {
       uTime: { value: 0.0 },
     };
 
+    this.pierZs = [-168, -195, -222, -249];
     this.dockZones = [
       { minX: 12, maxX: 56, minZ: -264, maxZ: -132, y: 0.28 },
       { minX: 54, maxX: 142, minZ: -171, maxZ: -165, y: 0.42 },
@@ -633,7 +688,6 @@ export class DistrictExpander {
     });
     this.group.add(posts, globes);
 
-    // Downtown street hydrants, benches, alley dumpsters & plaza shade trees (ready for GLB hydration)
     const hydrantCoords = [
       { x: -135.4, z: -48 },
       { x: -135.4, z: 0 },
@@ -689,6 +743,42 @@ export class DistrictExpander {
     this._proceduralDumpsterMesh = buildInstanced(dumpsterGeo, dumpsterMat, dumpMatrices, { castShadow: true, receiveShadow: true });
     if (this._proceduralDumpsterMesh) this.group.add(this._proceduralDumpsterMesh);
 
+    // Construction / maintenance barricade fences along Downtown Garage perimeter & utility lots
+    const barricadeWoodMat = new THREE.MeshStandardMaterial({ color: '#e67e22', roughness: 0.7 });
+    const barricadeLegMat = new THREE.MeshStandardMaterial({ color: '#2c333d', roughness: 0.45, metalness: 0.7 });
+    const barricadeSpots = [
+      { x: -125.5, z: -116.5, yaw: 0 },
+      { x: -125.5, z: -91.5, yaw: 0 },
+      { x: -102, z: -124, yaw: Math.PI / 2 },
+      { x: -122, z: -124, yaw: Math.PI / 2 },
+      { x: -206, z: -44, yaw: 0 },
+      { x: -206, z: 44, yaw: 0 },
+    ];
+    for (const bs of barricadeSpots) {
+      const barGrp = new THREE.Group();
+      barGrp.position.set(bs.x, 0, bs.z);
+      barGrp.rotation.y = bs.yaw;
+
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 2.5), barricadeWoodMat);
+      railTop.position.set(0, 0.88, 0);
+      railTop.castShadow = true;
+      barGrp.add(railTop);
+      for (const lz of [-0.95, 0.95]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.95, 0.08), barricadeLegMat);
+        leg.position.set(0, 0.475, lz);
+        barGrp.add(leg);
+      }
+      this.group.add(barGrp);
+      this._proceduralBarricadeGroups.push(barGrp);
+
+      dummy.position.set(bs.x, 0, bs.z);
+      dummy.rotation.set(0, bs.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._barricadeTransforms.push(dummy.matrix.clone());
+      this.obstacles.push({ x: bs.x, z: bs.z, radius: 1.0 });
+    }
+
     const treeCoords = [
       { x: -166, z: -18 },
       { x: -166, z: 18 },
@@ -696,9 +786,12 @@ export class DistrictExpander {
       { x: -198, z: 18 },
       { x: -132, z: -12 },
       { x: -132, z: 62 },
+      { x: 18, z: -146 },
+      { x: 18, z: -206 },
+      { x: 18, z: -242 },
     ];
     for (const tc of treeCoords) {
-      dummy.position.set(tc.x, 0.16, tc.z);
+      dummy.position.set(tc.x, tc.x > 0 ? 0.28 : 0.16, tc.z);
       dummy.rotation.set(0, (tc.x + tc.z) * 0.2, 0);
       dummy.scale.setScalar(0.95);
       dummy.updateMatrix();
@@ -720,7 +813,6 @@ export class DistrictExpander {
     plaza.receiveShadow = true;
     this.group.add(plaza);
 
-    // Plaza benches surrounding the fountain
     const benchWood = new THREE.MeshStandardMaterial({
       map: this.boardwalkTex.map,
       normalMap: this.boardwalkTex.normalMap,
@@ -955,7 +1047,6 @@ export class DistrictExpander {
       plinth.receiveShadow = true;
       grp.add(plinth);
 
-      // Recessed parallax interior lobby wall behind storefront glazing
       const lobbyCore = new THREE.Mesh(
         new THREE.BoxGeometry(tw.d - 3.6, 7.9, tw.w - 3.6),
         lobbyDepthMat
@@ -1055,7 +1146,6 @@ export class DistrictExpander {
       neonBand.position.y = tw.h - 0.5;
       grp.add(neonBand);
 
-      // Rooftop HVAC unit transforms (instanced fallback + GLB hydration)
       for (const hx of [-tw.d * 0.28, tw.d * 0.28]) {
         dummy.position.set(tw.x + hx, tw.h + 0.6, tw.z - tw.w * 0.25);
         dummy.rotation.set(0, 0, 0);
@@ -1085,7 +1175,7 @@ export class DistrictExpander {
 
   /**
    * Builds the Downtown Multi-Level Parking Garage with:
-   * - Street entry ramps on BOTH South (lz: 12..16.5) and East (lx: 13..17.5) driveways
+   * - Properly pitched street entry ramps on BOTH South (lz: 12..16.5) and East (lx: 13..17.5) driveways
    * - Cleared drive aisles & pillars shifted outside the 12m South & 10m East openings
    * - Exact Cannon-es ramp & slab alignment
    */
@@ -1125,7 +1215,7 @@ export class DistrictExpander {
     groundBody.position.set(gx, 0.22, gz);
     this._addPhysicsBody(groundBody);
 
-    // Street Entry Ramp #1 (South Driveway: lz 16.5 -> 12.0, width 11.6m centered at lx = 0)
+    // Street Entry Ramp #1 (South Driveway: lz 12.0 at y=0.44 -> lz 16.5 at y=0.0)
     const southRun = 4.5;
     const entryRise = 0.44;
     const southPitch = Math.atan2(entryRise, southRun);
@@ -1149,13 +1239,13 @@ export class DistrictExpander {
     southRampBody.quaternion.setFromEuler(southPitch, 0, 0);
     this._addPhysicsBody(southRampBody);
 
-    // Street Entry Ramp #2 (East Driveway: lx 17.5 -> 13.0, width 9.6m centered at lz = 0)
+    // Street Entry Ramp #2 (East Driveway: lx 13.0 at y=0.44 -> lx 17.5 at y=0.0 -> negative Z rotation!)
     const eastRun = 4.5;
     const eastPitch = Math.atan2(entryRise, eastRun);
     const eastHyp = Math.hypot(eastRun, entryRise);
     const eastRampGrp = new THREE.Group();
     eastRampGrp.position.set(15.25, entryRise * 0.5, 0);
-    eastRampGrp.rotation.z = eastPitch;
+    eastRampGrp.rotation.z = -eastPitch;
     const eastRampMesh = new THREE.Mesh(new THREE.BoxGeometry(eastHyp, 0.36, 9.6), deckAsphaltMat);
     eastRampMesh.position.y = -0.18;
     eastRampMesh.receiveShadow = true;
@@ -1165,11 +1255,11 @@ export class DistrictExpander {
     const eastRampBody = new CANNON.Body({ mass: 0 });
     eastRampBody.addShape(new CANNON.Box(new CANNON.Vec3(eastHyp * 0.5, 0.18, 4.8)));
     eastRampBody.position.set(
-      gx + 15.25 + 0.18 * Math.sin(eastPitch),
+      gx + 15.25 - 0.18 * Math.sin(eastPitch),
       entryRise * 0.5 - 0.18 * Math.cos(eastPitch),
       gz
     );
-    eastRampBody.quaternion.setFromEuler(0, 0, eastPitch);
+    eastRampBody.quaternion.setFromEuler(0, 0, -eastPitch);
     this._addPhysicsBody(eastRampBody);
 
     for (let lvl = 1; lvl < 4; lvl++) {
@@ -1299,7 +1389,6 @@ export class DistrictExpander {
       this._registerBoxCollider(gx + lx, gz + lz, w * 0.5, d * 0.5);
     };
 
-    // Perimeter walls leave full 12m South entry ([-6..6]) and 10m East entry ([-5..5]) unblocked
     addPerimeterWall(0, -11.75, 26, 0.5, 3.6);
     addPerimeterWall(-12.75, 0, 0.5, 24, 3.6);
     addPerimeterWall(-9.5, 11.75, 7, 0.5, 3.6);
@@ -1307,7 +1396,6 @@ export class DistrictExpander {
     addPerimeterWall(12.75, -8.5, 0.5, 7, 3.6);
     addPerimeterWall(12.75, 8.5, 0.5, 7, 3.6);
 
-    // Structural pillars placed strictly outside driveway openings (px = ±12.2, ±6.4 instead of -4.5 / 4.1)
     const pillarGeo = new THREE.BoxGeometry(0.72, 11.8, 0.72);
     for (const px of [-12.2, -6.4, 6.4, 12.2]) {
       for (const pz of [-11.5, 11.5]) {
@@ -1319,7 +1407,7 @@ export class DistrictExpander {
         const pBody = new CANNON.Body({ mass: 0 });
         pBody.addShape(new CANNON.Box(new CANNON.Vec3(0.38, 5.9, 0.38)));
         pBody.position.set(gx + px, 5.9, gz + pz);
-        this._addBodyOrLocal(pBody);
+        this._addPhysicsBody(pBody);
 
         this.obstacles.push({ x: gx + px, z: gz + pz, radius: 0.62 });
       }
@@ -1350,10 +1438,6 @@ export class DistrictExpander {
 
     this.group.add(garage);
     this.cameraOccluders.push(garage);
-  }
-
-  _addBodyOrLocal(body) {
-    return this._addPhysicsBody(body);
   }
 
   _createWaterlineYachtGeometry() {
@@ -1443,7 +1527,6 @@ export class DistrictExpander {
     promBody.position.set(34, 0.14, -198);
     this._addPhysicsBody(promBody);
 
-    const pierZs = [-168, -195, -222, -249];
     const pilingGeo = new THREE.CylinderGeometry(0.18, 0.2, 3.2, 8);
     const pilingMat = new THREE.MeshStandardMaterial({
       map: this.boardwalkTex.map,
@@ -1465,7 +1548,13 @@ export class DistrictExpander {
     const stanchionGeo = new THREE.CylinderGeometry(0.045, 0.055, 1.02, 8);
     const dummy = new THREE.Object3D();
 
-    for (const pz of pierZs) {
+    // Ramp dimensions bridging 0.28m promenade to 0.42m pier deck (x = 52.0..54.5)
+    const pierRampRun = 2.5;
+    const pierRampRise = 0.14;
+    const pierRampPitch = Math.atan2(pierRampRise, pierRampRun);
+    const pierRampHyp = Math.hypot(pierRampRun, pierRampRise);
+
+    for (const pz of this.pierZs) {
       const pier = new THREE.Mesh(new THREE.BoxGeometry(88, 0.42, 6.0), deckMat);
       pier.position.set(98, 0.21, pz);
       pier.receiveShadow = true;
@@ -1477,7 +1566,23 @@ export class DistrictExpander {
       pierBody.position.set(98, 0.21, pz);
       this._addPhysicsBody(pierBody);
 
-      // Weathered wooden pilings with Cannon-es cylinder colliders
+      // Smooth Promenade-to-Pier wooden transition ramp (eliminates 0.14m vertical step lip)
+      const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(pierRampHyp, 0.16, 5.9), deckMat);
+      rampMesh.position.set(53.25, 0.35 - 0.08 * Math.cos(pierRampPitch), pz);
+      rampMesh.rotation.z = pierRampPitch;
+      rampMesh.receiveShadow = true;
+      this.group.add(rampMesh);
+
+      const rampBody = new CANNON.Body({ mass: 0 });
+      rampBody.addShape(new CANNON.Box(new CANNON.Vec3(pierRampHyp * 0.5, 0.08, 2.95)));
+      rampBody.position.set(
+        53.25 + 0.08 * Math.sin(pierRampPitch),
+        0.35 - 0.08 * Math.cos(pierRampPitch),
+        pz
+      );
+      rampBody.quaternion.setFromEuler(0, 0, pierRampPitch);
+      this._addPhysicsBody(rampBody);
+
       for (let px = 58; px <= 140; px += 10) {
         for (const side of [-2.85, 2.85]) {
           dummy.position.set(px, 0.25, pz + side);
@@ -1555,7 +1660,7 @@ export class DistrictExpander {
       this._registerBoxCollider(141.75, pz, 0.22, 2.86);
     }
 
-    const sortedPiers = [...pierZs].sort((a, b) => a - b);
+    const sortedPiers = [...this.pierZs].sort((a, b) => a - b);
     let promCursor = -263;
     const promSegments = [];
     for (const pz of sortedPiers) {
@@ -1605,6 +1710,42 @@ export class DistrictExpander {
     for (let i = 0; i < stanchionMatrices.length; i++) stanchions.setMatrixAt(i, stanchionMatrices[i]);
     stanchions.instanceMatrix.needsUpdate = true;
     this.group.add(stanchions);
+
+    // Harbor Promenade Benches
+    const benchWood = new THREE.MeshStandardMaterial({
+      map: this.boardwalkTex.map,
+      normalMap: this.boardwalkTex.normalMap,
+      color: '#9c6e46',
+      roughness: 0.72,
+    });
+    const benchMetal = new THREE.MeshStandardMaterial({ color: '#2b333d', roughness: 0.35, metalness: 0.8 });
+    for (const bz of [-152, -182, -210, -238]) {
+      const bx = 46;
+      const bench = new THREE.Group();
+      bench.position.set(bx, 0.28, bz);
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.08, 2.2), benchWood);
+      seat.position.set(0, 0.45, 0);
+      seat.castShadow = true;
+      bench.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 2.2), benchWood);
+      back.position.set(-0.26, 0.76, 0);
+      back.rotation.z = 0.18;
+      bench.add(back);
+      for (const lz of [-0.85, 0.85]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 0.08), benchMetal);
+        leg.position.set(0, 0.225, lz);
+        bench.add(leg);
+      }
+      this.group.add(bench);
+      this._proceduralBenchGroups.push(bench);
+
+      dummy.position.set(bx, 0.28, bz);
+      dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._benchTransforms.push(dummy.matrix.clone());
+      this.obstacles.push({ x: bx, z: bz, radius: 1.05 });
+    }
 
     const club = new THREE.Group();
     club.position.set(24, 0.0, -176);
@@ -1722,6 +1863,7 @@ export class DistrictExpander {
     cBody.position.set(24, 4.8, -176);
     this._addPhysicsBody(cBody);
 
+    // 4 Luxury Yacht Slips
     const { hullGeo, keelGeo, cabinGeo, archGeo } = this._createWaterlineYachtGeometry();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color: '#f5f4f8',
@@ -1832,6 +1974,46 @@ export class DistrictExpander {
       this._addPhysicsBody(yBody);
 
       this._registerBoxCollider(ys.x + (ys.yaw === 0 ? 1.5 : -1.5), ys.z, 13.5, 3.2);
+    }
+
+    // 4 Sleek Vice Harbor Speedboat Slips & Offshore Coastal Moorings (hydrated with speedboat.glb)
+    const sbHullMat = new THREE.MeshPhysicalMaterial({ color: '#ff3875', roughness: 0.16, clearcoat: 0.92 });
+    const sbDeckMat = new THREE.MeshPhysicalMaterial({ color: '#f7f7fa', roughness: 0.18, clearcoat: 0.9 });
+    const sbSpecs = [
+      { x: 72, z: -158, yaw: 0.12, phase: 0.5 },
+      { x: 76, z: -183, yaw: -0.08, phase: 1.9 },
+      { x: 70, z: -210, yaw: 0.06, phase: 3.1 },
+      { x: 156, z: -180, yaw: Math.PI * 0.4, phase: 4.5 },
+    ];
+    for (const sb of sbSpecs) {
+      const boat = new THREE.Group();
+      boat.position.set(sb.x, -0.2, sb.z);
+      boat.rotation.y = sb.yaw;
+
+      const proceduralVisual = new THREE.Group();
+      const sbHull = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.1, 2.6), sbHullMat);
+      sbHull.position.y = 0.25;
+      sbHull.castShadow = true;
+      const sbBow = new THREE.Mesh(new THREE.ConeGeometry(1.3, 3.0, 4), sbDeckMat);
+      sbBow.rotation.z = -Math.PI / 2;
+      sbBow.rotation.x = Math.PI / 4;
+      sbBow.position.set(5.6, 0.35, 0);
+      const sbScreen = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.55, 2.1), cabinGlassMat);
+      sbScreen.position.set(1.2, 1.0, 0);
+      sbScreen.rotation.z = -0.35;
+      proceduralVisual.add(sbHull, sbBow, sbScreen);
+
+      boat.add(proceduralVisual);
+      this.group.add(boat);
+      this.speedboats.push({ mesh: boat, baseY: -0.2, phase: sb.phase });
+      this._speedboatSlots.push({ group: boat, proceduralVisual, targetLength: 10.5 });
+
+      const sbBody = new CANNON.Body({ mass: 0 });
+      sbBody.addShape(new CANNON.Box(new CANNON.Vec3(5.2, 1.0, 1.4)));
+      sbBody.position.set(sb.x, 0.4, sb.z);
+      sbBody.quaternion.setFromEuler(0, sb.yaw, 0);
+      this._addPhysicsBody(sbBody);
+      this._registerBoxCollider(sb.x, sb.z, 5.2, 1.6);
     }
   }
 
@@ -1954,76 +2136,112 @@ export class DistrictExpander {
     }
   }
 
+  _mountVesselSlots(gltfScene, slots, yOffset = -0.55) {
+    if (!gltfScene || !slots.length) return;
+    const box = new THREE.Box3().setFromObject(gltfScene);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxHoriz = Math.max(size.x, size.z, 0.01);
+
+    for (const slot of slots) {
+      const clone = gltfScene.clone(true);
+      const scale = slot.targetLength / maxHoriz;
+      clone.scale.setScalar(scale);
+      if (size.z > size.x) {
+        clone.rotation.y = Math.PI / 2;
+      }
+      clone.position.set(-center.x * scale, -box.min.y * scale + yOffset, -center.z * scale);
+      clone.traverse((c) => {
+        if (c.isMesh) {
+          c.castShadow = true;
+          c.receiveShadow = true;
+          if (c.geometry) {
+            c.geometry = c.geometry.clone();
+            this._hydratedDisposables.push(c.geometry);
+          }
+          const mats = Array.isArray(c.material) ? c.material : [c.material];
+          const clonedMats = mats.map((m) => {
+            if (!m) return m;
+            const cm = m.clone();
+            this._hydratedDisposables.push(cm);
+            return cm;
+          });
+          c.material = Array.isArray(c.material) ? clonedMats : clonedMats[0];
+        }
+      });
+      slot.proceduralVisual.visible = false;
+      slot.group.add(clone);
+    }
+  }
+
   /**
-   * Hydrates Vice Harbor luxury yachts and Downtown props/trees from /models/asset-manifest.json
-   * reading `file` and `role` with leading `/` and shared instanced geometry/material disposal.
+   * Hydrates Vice Harbor yachts/speedboats and Downtown props/trees from /models/asset-manifest.json
+   * via the global shared window.__glbAssetCache with zero regex shadowing.
    */
   async _hydrateMarinaFromManifest() {
     if (typeof fetch !== 'function') return;
     try {
-      const res = await fetch('/models/asset-manifest.json');
-      if (!res.ok) return;
-      const manifest = await res.json();
-      const entries = parseManifestEntries(manifest);
+      const entries = await fetchSharedManifestEntries();
       if (!entries.length || this._disposed) return;
 
-      const loader = new GLTFLoader();
-      const findEntry = (regex) => entries.find((e) => regex.test(e.role) || regex.test(e.url.toLowerCase()));
-      const loadOnce = async (entry) => {
-        if (!entry) return null;
-        try {
-          const gltf = await loader.loadAsync(entry.url);
-          if (this._disposed || !gltf?.scene) return null;
-          return gltf.scene;
-        } catch {
-          return null;
-        }
-      };
+      const pickFirst = (regex, excludeRegex = null) =>
+        entries.find((e) => regex.test(e.searchText) && (!excludeRegex || !excludeRegex.test(e.searchText)));
+      const pickAll = (regex, excludeRegex = null) =>
+        entries.filter((e) => regex.test(e.searchText) && (!excludeRegex || !excludeRegex.test(e.searchText)));
+
+      const yachtEntry = pickFirst(/luxury[-_ ]?yacht|superyacht|yacht/, /speedboat/);
+      const speedboatEntry = pickFirst(/speed[-_ ]?boat|cigarette[-_ ]?boat|motorboat|patrol[-_ ]?boat/);
+      const benchEntry = pickFirst(/bench/);
+      const hydrantEntry = pickFirst(/hydrant/);
+      const dumpsterEntry = pickFirst(/dumpster|trash[-_ ]?bin|skip/);
+      const barricadeEntry = pickFirst(/barricade|fence|barrier/);
+      const condenserPairEntry = pickFirst(/condenser|rooftop[-_ ]?condenser/);
+      const hvacEntry = pickFirst(/hvac|ac[-_ ]?unit|rooftop[-_ ]?ac/, /condenser/);
+
+      // Specific tree matchers (no shadowing between apple-tree, plane-tree, bald-cypress)
+      const appleTreeEntry = pickFirst(/apple[-_ ]?tree/);
+      const planeTreeEntry = pickFirst(/plane[-_ ]?tree|sycamore/);
+      const cypressEntry = pickFirst(/bald[-_ ]?cypress|cypress/);
+      const treeFallbacks = pickAll(/broadleaf|oak|tree/, /palm|pine|fern|apple[-_ ]?tree|plane[-_ ]?tree|cypress/);
+
+      const loadEntry = async (entry) => (entry ? (await loadSharedGlb(entry.url))?.scene || null : null);
 
       const [
         yachtScene,
+        speedboatScene,
         benchScene,
         hydrantScene,
         dumpsterScene,
+        barricadeScene,
         hvacScene,
-        broadleafScene,
+        condenserPairScene,
+        appleScene,
+        planeScene,
+        cypressScene,
+        ...fallbackTreeScenes
       ] = await Promise.all([
-        loadOnce(findEntry(/luxury-yacht|yacht|boat|vessel|cruiser/)),
-        loadOnce(findEntry(/bench/)),
-        loadOnce(findEntry(/hydrant/)),
-        loadOnce(findEntry(/dumpster|trash|skip/)),
-        loadOnce(findEntry(/hvac|ac-unit|rooftop-ac/)),
-        loadOnce(findEntry(/broadleaf|oak/)),
+        loadEntry(yachtEntry),
+        loadEntry(speedboatEntry),
+        loadEntry(benchEntry),
+        loadEntry(hydrantEntry),
+        loadEntry(dumpsterEntry),
+        loadEntry(barricadeEntry),
+        loadEntry(hvacEntry),
+        loadEntry(condenserPairEntry),
+        loadEntry(appleTreeEntry),
+        loadEntry(planeTreeEntry),
+        loadEntry(cypressEntry),
+        ...treeFallbacks.map(loadEntry),
       ]);
 
       if (this._disposed) return;
 
       if (yachtScene && this._yachtSlots.length) {
-        const box = new THREE.Box3().setFromObject(yachtScene);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const maxHoriz = Math.max(size.x, size.z, 0.01);
+        this._mountVesselSlots(yachtScene, this._yachtSlots, -0.55);
+      }
 
-        for (const slot of this._yachtSlots) {
-          const clone = yachtScene.clone(true);
-          const scale = slot.targetLength / maxHoriz;
-          clone.scale.setScalar(scale);
-          if (size.z > size.x) {
-            clone.rotation.y = Math.PI / 2;
-          }
-          clone.position.set(-center.x * scale, -box.min.y * scale - 0.55, -center.z * scale);
-          clone.traverse((c) => {
-            if (c.isMesh) {
-              c.castShadow = true;
-              c.receiveShadow = true;
-              if (c.geometry) this._hydratedDisposables.push(c.geometry);
-              const mats = Array.isArray(c.material) ? c.material : [c.material];
-              mats.forEach((m) => m && this._hydratedDisposables.push(m));
-            }
-          });
-          slot.proceduralVisual.visible = false;
-          slot.group.add(clone);
-        }
+      if (speedboatScene && this._speedboatSlots.length) {
+        this._mountVesselSlots(speedboatScene, this._speedboatSlots, -0.35);
       }
 
       if (benchScene && this._benchTransforms.length) {
@@ -2044,15 +2262,49 @@ export class DistrictExpander {
         this._spawnInstancedGltf(parts, this._dumpsterTransforms, { castShadow: true, receiveShadow: true });
       }
 
-      if (hvacScene && this._hvacTransforms.length) {
-        const parts = extractGltfParts(hvacScene, new THREE.Vector3(2.6, 1.2, 2.2), true);
-        if (this._proceduralHvacMesh) this._proceduralHvacMesh.visible = false;
-        this._spawnInstancedGltf(parts, this._hvacTransforms, { castShadow: true, receiveShadow: true });
+      if (barricadeScene && this._barricadeTransforms.length) {
+        const parts = extractGltfParts(barricadeScene, new THREE.Vector3(0.8, 1.15, 2.6), true);
+        for (const g of this._proceduralBarricadeGroups) g.visible = false;
+        this._spawnInstancedGltf(parts, this._barricadeTransforms, { castShadow: true, receiveShadow: true });
       }
 
-      if (broadleafScene && this._broadleafTransforms.length) {
-        const parts = extractGltfParts(broadleafScene, new THREE.Vector3(6.8, 8.6, 6.8), true);
-        this._spawnInstancedGltf(parts, this._broadleafTransforms, { castShadow: true, receiveShadow: true });
+      if ((hvacScene || condenserPairScene) && this._hvacTransforms.length) {
+        if (this._proceduralHvacMesh) this._proceduralHvacMesh.visible = false;
+        if (hvacScene && condenserPairScene) {
+          const singleTransforms = this._hvacTransforms.filter((_, idx) => idx % 2 === 0);
+          const pairTransforms = this._hvacTransforms.filter((_, idx) => idx % 2 === 1);
+          if (singleTransforms.length) {
+            const parts = extractGltfParts(hvacScene, new THREE.Vector3(2.4, 1.2, 2.0), true);
+            this._spawnInstancedGltf(parts, singleTransforms, { castShadow: true, receiveShadow: true });
+          }
+          if (pairTransforms.length) {
+            const parts = extractGltfParts(condenserPairScene, new THREE.Vector3(3.2, 1.35, 2.2), true);
+            this._spawnInstancedGltf(parts, pairTransforms, { castShadow: true, receiveShadow: true });
+          }
+        } else {
+          const activeScene = condenserPairScene || hvacScene;
+          const parts = extractGltfParts(activeScene, new THREE.Vector3(2.8, 1.25, 2.2), true);
+          this._spawnInstancedGltf(parts, this._hvacTransforms, { castShadow: true, receiveShadow: true });
+        }
+      }
+
+      const loadedTreeScenes = [
+        appleScene ? { scene: appleScene, size: new THREE.Vector3(6.8, 8.6, 6.8) } : null,
+        planeScene ? { scene: planeScene, size: new THREE.Vector3(7.4, 9.4, 7.4) } : null,
+        cypressScene ? { scene: cypressScene, size: new THREE.Vector3(6.6, 10.2, 6.6) } : null,
+        ...fallbackTreeScenes.filter(Boolean).map((s) => ({ scene: s, size: new THREE.Vector3(6.8, 8.6, 6.8) })),
+      ].filter(Boolean);
+
+      if (loadedTreeScenes.length && this._broadleafTransforms.length) {
+        const buckets = loadedTreeScenes.map(() => []);
+        this._broadleafTransforms.forEach((mat, idx) => {
+          buckets[idx % loadedTreeScenes.length].push(mat);
+        });
+        loadedTreeScenes.forEach((treeDef, bIdx) => {
+          if (!buckets[bIdx].length) return;
+          const parts = extractGltfParts(treeDef.scene, treeDef.size, true);
+          this._spawnInstancedGltf(parts, buckets[bIdx], { castShadow: true, receiveShadow: true });
+        });
       }
     } catch {
       // Optional runtime manifest absent or empty; sculpted PBR assets remain active
@@ -2061,6 +2313,14 @@ export class DistrictExpander {
 
   sampleGroundHeight(x, z, currentY = 0.5) {
     if (currentY >= 0.14) {
+      // Smooth Marina promenade-to-pier ramps bridging 0.28m -> 0.42m
+      if (x >= 52.0 && x <= 54.5) {
+        for (const pz of this.pierZs) {
+          if (Math.abs(z - pz) <= 3.0) {
+            return THREE.MathUtils.lerp(0.28, 0.42, (x - 52.0) / 2.5);
+          }
+        }
+      }
       for (const d of this.dockZones) {
         if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ) {
           return d.y;
@@ -2144,7 +2404,7 @@ export class DistrictExpander {
       (x >= 22 && x <= 43 && z >= 24 && z <= 48) ||
       (x >= 22 && x <= 43 && z >= -52 && z <= -28)
     ) {
-      return WORLD.curbHeight;
+      return CURB_HEIGHT;
     }
 
     if (z < -125 && x > 54) {
@@ -2152,6 +2412,15 @@ export class DistrictExpander {
     }
 
     if (z >= -125 && z <= 280 && x >= -40) {
+      // Side street intersections (±56) on West Ocean Drive stay flush at 0.0m asphalt
+      if (x < -WORLD.roadHalfWidth) {
+        const sideHalfW = WORLD.sideStreetHalfWidth || 5.75;
+        for (const sz of WORLD.sideStreetsZ) {
+          if (Math.abs(z - sz) <= sideHalfW) {
+            return 0.0;
+          }
+        }
+      }
       if (x >= WORLD.boardwalkInnerX && x <= WORLD.boardwalkOuterX) return WORLD.boardwalkY;
       if (x > WORLD.boardwalkOuterX) {
         const shorelineX = WORLD.waterlineX - 3.0;
@@ -2159,7 +2428,7 @@ export class DistrictExpander {
         const t = Math.max(0, (x - WORLD.boardwalkOuterX) / slopeSpan);
         return Math.max(-4.2, 0.22 - t * 0.44 - Math.max(0, x - shorelineX) * 0.18);
       }
-      if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return WORLD.curbHeight;
+      if (Math.abs(x) >= WORLD.roadHalfWidth && Math.abs(x) < 40) return CURB_HEIGHT;
       return 0.0;
     }
 
@@ -2222,6 +2491,11 @@ export class DistrictExpander {
       y.mesh.position.y = y.baseY + Math.sin(elapsed * 1.15 + y.phase) * 0.11;
       y.mesh.rotation.z = Math.sin(elapsed * 0.9 + y.phase) * 0.014;
       y.mesh.rotation.x = Math.cos(elapsed * 0.75 + y.phase) * 0.008;
+    }
+    for (const sb of this.speedboats) {
+      sb.mesh.position.y = sb.baseY + Math.sin(elapsed * 1.65 + sb.phase) * 0.09;
+      sb.mesh.rotation.z = Math.sin(elapsed * 1.3 + sb.phase) * 0.024;
+      sb.mesh.rotation.x = Math.cos(elapsed * 1.1 + sb.phase) * 0.015;
     }
     if (this.fountainRing) {
       this.fountainRing.rotation.z = elapsed * 0.8;

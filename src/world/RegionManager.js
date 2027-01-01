@@ -7,6 +7,7 @@ import {
   createFacadeWindowTextures,
   createNeonSignTexture,
   createWaterNormalMap,
+  createGrassTextures,
 } from './ProceduralTextures.js';
 
 function mulberry32(seed) {
@@ -105,16 +106,60 @@ function parseManifestEntries(manifest) {
   return rawList
     .map((entry) => {
       const file = entry.file || entry.url || entry.path || '';
-      const role = String(
-        entry.role || entry.category || entry.key || entry.name || ''
-      ).toLowerCase();
+      const role = String(entry.role || entry.category || entry.key || entry.name || '').toLowerCase();
+      const key = String(entry.key || entry.name || '').toLowerCase();
+      const url = normalizeAssetUrl(file);
       return {
         ...entry,
         role,
-        url: normalizeAssetUrl(file),
+        key,
+        url,
+        searchText: `${role} ${key} ${file} ${url}`.toLowerCase(),
       };
     })
     .filter((entry) => Boolean(entry.url));
+}
+
+function getSharedGlbCache() {
+  if (typeof window === 'undefined') {
+    return { loader: new GLTFLoader(), manifestPromise: null, gltfPromises: new Map() };
+  }
+  if (!window.__glbAssetCache) {
+    window.__glbAssetCache = {
+      loader: new GLTFLoader(),
+      manifestPromise: null,
+      gltfPromises: new Map(),
+    };
+  }
+  if (!window.__glbAssetCache.loader) {
+    window.__glbAssetCache.loader = new GLTFLoader();
+  }
+  if (!window.__glbAssetCache.gltfPromises) {
+    window.__glbAssetCache.gltfPromises = new Map();
+  }
+  return window.__glbAssetCache;
+}
+
+function fetchSharedManifestEntries() {
+  if (typeof fetch !== 'function') return Promise.resolve([]);
+  const cache = getSharedGlbCache();
+  if (!cache.manifestPromise) {
+    cache.manifestPromise = fetch('/models/asset-manifest.json')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((manifest) => (manifest ? parseManifestEntries(manifest) : []))
+      .catch(() => []);
+  }
+  return cache.manifestPromise;
+}
+
+function loadSharedGlb(url) {
+  if (!url) return Promise.resolve(null);
+  const cache = getSharedGlbCache();
+  if (!cache.gltfPromises.has(url)) {
+    const p = cache.loader.loadAsync(url).catch(() => null);
+    cache.gltfPromises.set(url, p);
+  }
+  return cache.gltfPromises.get(url);
 }
 
 function extractGltfParts(rootScene, targetSize, alignBottom = true) {
@@ -231,10 +276,12 @@ function createWaterfallMistTexture() {
  * 4. Mount Leonida Pine & Canyon Range (heightfield peaks, switchbacks to both peaks, multi-tier waterfall w/ mist,
  *    enterable summit Fire Lookout tower, canyon river, grounded suspension bridge piers)
  * 5. Redrock Mojave Desert & Route 66 Outpost (exact nz=57 heightfield at z=280 eliminating 4.2m cliff seam,
- *    sandstone arches & hoodoos, roadside motel, stunt ramps, dust devils, tumbleweeds, parked hangar aircraft)
+ *    sandstone arches & hoodoos, roadside motel, stunt ramps w/ properly matched slope sampling,
+ *    dust devils, tumbleweeds, parked hangar aircraft, and airstrip windsock parented inside cull group)
+ * + Trimmed northApron & 4000m horizon skirts (no green mountain wall over Biscayne Bay)
  * + Cleanly cut guardrails at all 8 highway intersections & trail entries
- * + Bounding-box distance culling for MacArthurCausewayGroup, riverMesh, and spatial chunks
- * + Runtime /models/asset-manifest.json GLB hydration reading `file` and `role` with leading `/`
+ * + Shared window.__glbAssetCache hydration with zero regex shadowing for cranes, apple-tree.glb,
+ *   plane-tree.glb, bald-cypress.glb, male-fern.glb, tree-fern.glb, benches, and barricade-fence.glb
  */
 export class RegionManager {
   constructor(scene, physicsWorld, { maxAnisotropy = 8, oceanSystem = null } = {}) {
@@ -266,8 +313,12 @@ export class RegionManager {
     this.cranes = [];
     this._craneHydrationSlots = [];
     this._broadleafTransforms = [];
+    this._cypressTransforms = [];
     this._fernTransforms = [];
     this._benchTransforms = [];
+    this._barricadeTransforms = [];
+    this._proceduralBenchGroups = [];
+    this._proceduralBarricadeGroups = [];
     this._hydratedDisposables = [];
 
     this.canyonWaterNormal = null;
@@ -303,7 +354,6 @@ export class RegionManager {
       { ax: -600, az: 110, bx: -580, bz: 265, w: 10, ya: 16.5, yb: 13.5 },
     ];
 
-    // Switchback trails climbing both Mount Leonida peaks (West Lookout Peak + East Summit Peak)
     this._mountainTrailSegments = [
       { ax: -520, az: -480, bx: -500, bz: -620, w: 8.5, ya: 0, yb: 9.5 },
       { ax: -500, az: -620, bx: -635, bz: -665, w: 8.5, ya: 9.5, yb: 16.5 },
@@ -312,7 +362,6 @@ export class RegionManager {
       { ax: -875, az: -765, bx: -775, bz: -875, w: 8.5, ya: 30.0, yb: 44.0 },
       { ax: -775, az: -875, bx: -885, bz: -945, w: 9.5, ya: 44.0, yb: 54.0 },
       { ax: -885, az: -945, bx: -960, bz: -960, w: 8.5, ya: 54.0, yb: 72.0 },
-      // East Peak switchback spur from (-635, -665) up to (-560, -920)
       { ax: -635, az: -665, bx: -495, bz: -760, w: 8.0, ya: 16.5, yb: 30.0 },
       { ax: -495, az: -760, bx: -610, bz: -835, w: 8.0, ya: 30.0, yb: 46.0 },
       { ax: -610, az: -835, bx: -560, bz: -920, w: 8.5, ya: 46.0, yb: 64.0 },
@@ -487,7 +536,7 @@ export class RegionManager {
     this.stuccoTex = loadPbrTextureSet('ultra/art_deco_stucco', this.maxAnisotropy, 4, 4);
     this.marbleTex = loadPbrTextureSet('ultra/coral_limestone', this.maxAnisotropy, 8, 8);
     this.woodTex = loadPbrTextureSet('stage11/wood_planks', this.maxAnisotropy, 6, 36);
-    this.grassTex = loadPbrTextureSet('stage11/concrete_floor_02', this.maxAnisotropy, 44, 44);
+    this.grassTex = createGrassTextures(this.maxAnisotropy, 44, 44);
     this.sandTex = loadPbrTextureSet('stage11/beach_sand', this.maxAnisotropy, 56, 34);
     this.canyonRockTex = loadPbrTextureSet('ultra/canyon_rock', this.maxAnisotropy, 36, 36);
     this.meadowBladeTex = createMeadowBladeTextures();
@@ -532,7 +581,6 @@ export class RegionManager {
       rawH += mtn * mWeight;
     }
 
-    // Starlight Hills starts smoothly west of x = -335 and blends cleanly across z = 280..440 (zero 4.2m cliff seam!)
     if (x < -335 && z >= -320 && z <= 440) {
       const hWeight =
         smoothstep(-335, -445, x) *
@@ -544,7 +592,6 @@ export class RegionManager {
       rawH += roll * hWeight;
     }
 
-    // Redrock Desert starts smoothly south of z = 280 (and z = 335 in the urban east corridor)
     if (z > 280) {
       const urbanMask = x >= -335 && x <= 190 ? smoothstep(335, 440, z) : smoothstep(280, 430, z);
       const dunes =
@@ -640,7 +687,7 @@ export class RegionManager {
       },
     });
 
-    // Exact nz = 57 at physStep = 16 -> maxZ = 280 + 57 * 16 = 1192 so iz = 57 hits z = 280 EXACTLY!
+    // Exact nz = 57 at physStep = 16 -> maxZ = 280 + 57 * 16 = 1192 so iz = 57 hits z = 280 EXACTLY
     this._createTerrainTile({
       name: 'RedrockDesertTerrain',
       minX: -1200,
@@ -663,7 +710,6 @@ export class RegionManager {
       },
     });
 
-    // 8m southern perimeter border strip (z: 1192..1200)
     const desertEdgeStrip = new THREE.Mesh(
       new THREE.PlaneGeometry(2400, 12),
       new THREE.MeshStandardMaterial({
@@ -678,8 +724,10 @@ export class RegionManager {
     desertEdgeStrip.receiveShadow = true;
     this.group.add(desertEdgeStrip);
 
+    // Trimmed northApron strictly between x = -300..+54 (width 354, centerX -123)
+    // so it never overlaps BiscayneNorthernBay (x >= 54) or DistrictExpander ocean floor
     const northApron = new THREE.Mesh(
-      new THREE.PlaneGeometry(358, 920),
+      new THREE.PlaneGeometry(354, 920),
       new THREE.MeshStandardMaterial({
         map: this.grassTex.map,
         normalMap: this.grassTex.normalMap,
@@ -691,19 +739,23 @@ export class RegionManager {
       })
     );
     northApron.rotation.x = -Math.PI / 2;
-    northApron.position.set(-121, -0.02, -740);
+    northApron.position.set(-123, -0.02, -740);
     northApron.receiveShadow = true;
     this.group.add(northApron);
 
     const northFlatBody = new CANNON.Body({ mass: 0 });
-    northFlatBody.addShape(new CANNON.Box(new CANNON.Vec3(179, 1, 460)));
-    northFlatBody.position.set(-121, -1.02, -740);
+    northFlatBody.addShape(new CANNON.Box(new CANNON.Vec3(177, 1, 460)));
+    northFlatBody.position.set(-123, -1.02, -740);
     this._addBody(northFlatBody);
   }
 
   /**
-   * Seamless 4,000m Horizon Transitional Skirt (-2000..2000) surrounding the 2,400m playable terrain
-   * so mountains, rolling hills, redrock dunes, and horizon sea blend organically without cliff edges.
+   * Seamless 4,000m Horizon Transitional Skirt (-2000..2000) properly trimmed per biome:
+   * - South Redrock Desert skirt (z: 1200..2000)
+   * - West Mountain/Hills green skirt (x: -2000..-1200, z: -2000..280)
+   * - West Redrock Desert skirt (x: -2000..-1200, z: 280..1200)
+   * - North Mountain skirt strictly trimmed to x: -1200..-300 (plus flat lawn x: -300..54)
+   *   so Biscayne Bay horizon (x: 54..2000) remains open water!
    */
   _buildTransitional4000mSkirt() {
     const skirtMatDesert = new THREE.MeshStandardMaterial({
@@ -716,6 +768,9 @@ export class RegionManager {
       color: '#304b36',
       roughness: 0.94,
     });
+    const bayHorizonMat = this.oceanSystem?.createWaterMaterial
+      ? this.oceanSystem.createWaterMaterial({ isRiver: false })
+      : new THREE.MeshPhysicalMaterial({ color: '#0c5e8a', roughness: 0.14, metalness: 0.12, transparent: true, opacity: 0.94 });
 
     const addSkirt = (cx, cz, w, d, mat, baseH = 0) => {
       const geo = new THREE.PlaneGeometry(w, d, 24, 16);
@@ -738,11 +793,23 @@ export class RegionManager {
 
     // South Redrock 4000m horizon (z: 1200..2000, x: -2000..2000)
     addSkirt(0, 1600, 4000, 800, skirtMatDesert, 18);
-    // West Mountain & Hill 4000m horizon (x: -2000..-1200, z: -2000..1200)
-    addSkirt(-1600, -400, 800, 3200, skirtMatMtn, 54);
-    // North Mountain 4000m horizon (z: -2000..-1200, x: -1200..1200)
-    addSkirt(0, -1600, 2400, 800, skirtMatMtn, 46);
-    this._disposables.push(skirtMatDesert, skirtMatMtn);
+    // West Mountain & Hill green horizon (x: -2000..-1200, z: -2000..280)
+    addSkirt(-1600, -860, 800, 2280, skirtMatMtn, 54);
+    // West Redrock Desert horizon (x: -2000..-1200, z: 280..1200)
+    addSkirt(-1600, 740, 800, 920, skirtMatDesert, 18);
+    // North Mountain horizon strictly over Mount Leonida (x: -1200..-300, z: -2000..-1200)
+    addSkirt(-750, -1600, 900, 800, skirtMatMtn, 46);
+    // Flat coastal transition strip (x: -300..+54, z: -2000..-1200)
+    addSkirt(-123, -1600, 354, 800, skirtMatMtn, 1.8);
+
+    // Open Biscayne Bay ocean horizon skirt north of z = -1200 (x: +54..+2000, z: -2000..-1200)
+    const northSeaGeo = new THREE.PlaneGeometry(1946, 800, 16, 8);
+    northSeaGeo.rotateX(-Math.PI / 2);
+    const northSea = new THREE.Mesh(northSeaGeo, bayHorizonMat);
+    northSea.position.set(1027, -0.24, -1600);
+    this.group.add(northSea);
+
+    this._disposables.push(skirtMatDesert, skirtMatMtn, northSeaGeo);
   }
 
   _createTerrainTile({ name, minX, maxX, minZ, maxZ, segX, segZ, physStep, forceNz = null, texture, colorFn }) {
@@ -806,11 +873,6 @@ export class RegionManager {
     this._addBody(hfBody);
   }
 
-  /**
-   * Computes unblocked sub-intervals [t0, t1] along a highway guardrail side
-   * so all 8 highway intersections, MacArthur Causeway, Route 66 Outpost,
-   * Desert Airstrip, Starlight Hills, and Mount Leonida trail exits are completely open.
-   */
   _computeOpenGuardrailRanges(seg, side, openings) {
     const dx = seg.bx - seg.ax;
     const dz = seg.bz - seg.az;
@@ -898,20 +960,19 @@ export class RegionManager {
     const lampHeadMatrices = [];
     const dummy = new THREE.Object3D();
 
-    // All 8 Highway Exits / Intersections + Route 66 Outpost + Airstrip + Mountain + Starlight + Causeway openings
     const highwayOpenings = [
       { x: -820, z: -480, halfGap: 18, bothSides: true },
       { x: -145, z: -480, halfGap: 18, bothSides: true },
-      { x: -520, z: -480, halfGap: 16, bothSides: true }, // Mount Leonida trail entry
-      { x: -820, z: 55, halfGap: 16, bothSides: true },   // Starlight Hills entry
+      { x: -520, z: -480, halfGap: 16, bothSides: true },
+      { x: -820, z: 55, halfGap: 16, bothSides: true },
       { x: -820, z: 640, halfGap: 18, bothSides: true },
-      { x: -460, z: 640, halfGap: 18, bothSides: true },  // Desert Airstrip entry
+      { x: -460, z: 640, halfGap: 18, bothSides: true },
       { x: -145, z: 640, halfGap: 18, bothSides: true },
-      { x: 80, z: 640, halfGap: 24, bothSides: true },    // Route 66 Outpost entry
+      { x: 80, z: 640, halfGap: 24, bothSides: true },
       { x: 560, z: 640, halfGap: 18, bothSides: true },
       { x: 560, z: 320, halfGap: 18, bothSides: true },
       { x: 0, z: 320, halfGap: 18, bothSides: true },
-      { x: -145, z: -310, halfGap: 18, bothSides: true }, // MacArthur Causeway entry
+      { x: -145, z: -310, halfGap: 18, bothSides: true },
       { x: -145, z: -270, halfGap: 16, bothSides: true },
       { x: -145, z: 270, halfGap: 16, bothSides: true },
       { x: 0, z: 125, halfGap: 16, bothSides: true },
@@ -1388,13 +1449,24 @@ export class RegionManager {
     islandRoad.receiveShadow = true;
     causewayGrp.add(islandRoad);
 
+    // Park benches around MacArthur Island plaza
+    const dummy = new THREE.Object3D();
+    for (const ang of [0.8, 2.4, -0.8, -2.4]) {
+      const bx = 408 + Math.cos(ang) * 11;
+      const bz = bridgeZ + Math.sin(ang) * 11;
+      dummy.position.set(bx, 0.28, bz);
+      dummy.rotation.set(0, -ang + Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._benchTransforms.push(dummy.matrix.clone());
+    }
+
     const islandBody = new CANNON.Body({ mass: 0 });
     islandBody.addShape(new CANNON.Cylinder(42, 44, 1.2, 20));
     islandBody.position.set(408, -0.32, bridgeZ);
     this._addBody(islandBody);
 
     this.group.add(causewayGrp);
-    // Bounding-box culling across full span [-145..452] x [-354..-266] so Causeway never pops out early
     this._registerCullable(causewayGrp, 140, bridgeZ, {
       minX: -145,
       maxX: 452,
@@ -1484,13 +1556,13 @@ export class RegionManager {
       { x: -455, z: 205, y: 11.0, scale: 0.94, isSafehouse: false, yaw: 0.15 },
     ];
 
+    const dummy = new THREE.Object3D();
     for (const m of mansions) {
       const grp = new THREE.Group();
       grp.position.set(m.x, m.y, m.z);
       grp.rotation.y = m.yaw;
       const s = m.scale;
 
-      // Split terrace deck around a real recessed infinity pool cavity (pool area: lx [4.5..13.9]*s, lz [-7.8..-1.8]*s)
       const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(18.5 * s, 1.4, 24 * s), marbleMat);
       mainDeck.position.set(-4.75 * s, 0.2, 0);
       mainDeck.receiveShadow = true;
@@ -1507,13 +1579,11 @@ export class RegionManager {
       poolNorthDeck.receiveShadow = true;
       grp.add(poolNorthDeck);
 
-      // Real recessed swimmable infinity pool basin (floor at m.y - 0.95, water surface at m.y + 0.72)
       const poolBasinFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4 * s, 0.25, 6.0 * s), poolTileMat);
       poolBasinFloor.position.set(9.2 * s, -0.95, -4.8 * s);
       poolBasinFloor.receiveShadow = true;
       grp.add(poolBasinFloor);
 
-      // Infinity spill wall on outer east edge + side walls
       const spillWall = new THREE.Mesh(new THREE.BoxGeometry(0.35 * s, 1.65, 6.0 * s), marbleMat);
       spillWall.position.set(13.95 * s, -0.1, -4.8 * s);
       grp.add(spillWall);
@@ -1591,6 +1661,13 @@ export class RegionManager {
         const sLight = new THREE.PointLight('#3cf2ff', 22, 42, 1.5);
         sLight.position.set(8 * s, 5.5, -4 * s);
         grp.add(sLight);
+
+        // Overlook bench slots for GLB hydration
+        dummy.position.set(m.x + 12, m.y + 0.9, m.z + 6);
+        dummy.rotation.set(0, m.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        this._benchTransforms.push(dummy.matrix.clone());
       }
 
       this.group.add(grp);
@@ -1609,7 +1686,6 @@ export class RegionManager {
         this._addBody(b);
       };
 
-      // Physics slabs matching recessed pool opening so players can swim into the pool
       addRotatedBox(-4.75 * s, 0.2, 0, 9.25 * s, 0.7, 12 * s);
       addRotatedBox(9.25 * s, 0.2, 6.9 * s, 4.75 * s, 0.7, 5.1 * s);
       addRotatedBox(9.25 * s, 0.2, -9.9 * s, 4.75 * s, 0.7, 2.1 * s);
@@ -1814,7 +1890,6 @@ export class RegionManager {
     riverMesh.position.set(0, -0.45, -840);
     riverMesh.receiveShadow = true;
     this.group.add(riverMesh);
-    // Bounding-box distance culling across entire canyon river span
     this._registerCullable(riverMesh, -725, -840, {
       minX: -782,
       maxX: -668,
@@ -1822,7 +1897,21 @@ export class RegionManager {
       maxZ: -525,
     });
 
-    // Multi-Tier Cascading Mountain Waterfall flowing into Canyon River + Animated Mist Plume
+    // Riverbank bald-cypress positions for GLB hydration
+    const dummy = new THREE.Object3D();
+    for (let z = -1060; z <= -580; z += 48) {
+      for (const side of [-1, 1]) {
+        const cx = -725 + Math.sin(z * 0.012) * 26 + side * 30;
+        const cy = this.getTerrainHeight(cx, z);
+        if (cy < -0.6 || cy > 8.5) continue;
+        dummy.position.set(cx, cy, z);
+        dummy.rotation.set(0, z * 0.3 + side, 0);
+        dummy.scale.setScalar(1.0 + (Math.abs(z) % 3) * 0.14);
+        dummy.updateMatrix();
+        this._cypressTransforms.push(dummy.matrix.clone());
+      }
+    }
+
     this._buildMountainWaterfall(-665, -885);
 
     const bridgeCenterX = -725;
@@ -1848,7 +1937,6 @@ export class RegionManager {
     const plankCount = 46;
     const plankGeo = new THREE.BoxGeometry(1.55, 0.28, 7.6);
     const plankMatrices = [];
-    const dummy = new THREE.Object3D();
     for (let i = 0; i < plankCount; i++) {
       const px = bridgeCenterX - bridgeSpan * 0.5 + (i + 0.5) * (bridgeSpan / plankCount);
       dummy.position.set(px, bridgeY - 0.14, bridgeZ);
@@ -1865,7 +1953,6 @@ export class RegionManager {
     deckBody.position.set(bridgeCenterX, bridgeY - 0.25, bridgeZ);
     this._addBody(deckBody);
 
-    // Ground both West & East canyon suspension bridge piers all the way into the canyon floor
     for (const towerX of [bridgeCenterX - 28, bridgeCenterX + 28]) {
       for (const sideZ of [-3.6, 3.6]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.65, 11.5, 0.65), timberMat);
@@ -1929,7 +2016,6 @@ export class RegionManager {
       maxZ: bridgeZ + 10,
     });
 
-    // Enterable Summit Fire Lookout Tower at (-885, 54, -945) with climbable staircase, catwalk & open cabin
     this._buildEnterableFireLookout(timberMat, stoneFootMat);
 
     const rand = mulberry32(7171);
@@ -1977,6 +2063,14 @@ export class RegionManager {
       dummy.position.set(px, py + 9.4 * sc, pz);
       dummy.updateMatrix();
       ch.b3.push(dummy.matrix.clone());
+
+      if (i % 10 === 0 && py < 32) {
+        dummy.position.set(px + 1.5, py, pz + 1.5);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.setScalar(0.9 + rand() * 0.6);
+        dummy.updateMatrix();
+        this._fernTransforms.push(dummy.matrix.clone());
+      }
     }
 
     for (let i = 0; i < 160; i++) {
@@ -2041,7 +2135,6 @@ export class RegionManager {
       opacity: 0.62,
     });
 
-    // Three cascading cliff shelves dropping from x = -665 (y=24) down into canyon river at x = -715 (y=-0.4)
     const tiers = [
       { ax: wx + 12, ay: 22.5, bx: wx - 2, by: 13.5, w: 9.0 },
       { ax: wx - 2, ay: 13.5, bx: wx - 18, by: 5.5, w: 11.5 },
@@ -2056,20 +2149,14 @@ export class RegionManager {
       const slope = Math.atan2(dy, Math.abs(dx));
 
       const chute = new THREE.Mesh(new THREE.PlaneGeometry(len, t.w, 6, 4), this.waterfallMat);
-      chute.position.set((t.ax + t.bx) * 0.5, (t.ay + t.by) * 0.5, wz);
       chute.rotation.order = 'YXZ';
       chute.rotation.x = -Math.PI / 2;
-      chute.rotation.y = 0;
-      chute.rotation.z = 0;
-      // Rotate chute around Z to pitch down toward -X
       const holder = new THREE.Group();
       holder.position.set((t.ax + t.bx) * 0.5, (t.ay + t.by) * 0.5, wz);
       holder.rotation.z = -slope;
-      chute.position.set(0, 0, 0);
       holder.add(chute);
       wfGroup.add(holder);
 
-      // Ledge rocks & frothy plunge pool
       const ledge = new THREE.Mesh(new THREE.CylinderGeometry(t.w * 0.55, t.w * 0.7, 2.8, 9), rockMat);
       ledge.position.set(t.bx, t.by - 1.2, wz);
       ledge.castShadow = true;
@@ -2082,7 +2169,6 @@ export class RegionManager {
       wfGroup.add(poolFoam);
     }
 
-    // Animated rising mist sprites at plunge base
     for (let m = 0; m < 10; m++) {
       const spMat = new THREE.SpriteMaterial({
         map: this.mistTex,
@@ -2128,13 +2214,11 @@ export class RegionManager {
       clearcoat: 0.9,
     });
 
-    // Concrete foundation pad
     const pad = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.6, 9.6), stoneFootMat);
     pad.position.y = 0.2;
     pad.receiveShadow = true;
     tower.add(pad);
 
-    // 4 Corner Support Legs (leaving interior stairs and cabin completely open)
     for (const lx of [-3.2, 3.2]) {
       for (const lz of [-3.2, 3.2]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 12.2, 0.45), timberMat);
@@ -2149,7 +2233,6 @@ export class RegionManager {
       }
     }
 
-    // Climbable Wooden Exterior Staircase along East side (lx = +4.4, rising from lz = +5.2 up to lz = -4.2, y = 0 -> 12.0)
     const stairRise = deckY - ty;
     const stairRun = 9.4;
     const stairSteps = 22;
@@ -2169,7 +2252,6 @@ export class RegionManager {
     stairBody.quaternion.setFromEuler(stairPitch, 0, 0);
     this._addBody(stairBody);
 
-    // Observation Deck & Catwalk (y = 12.0)
     const obsDeck = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.42, 10.6), floorMat);
     obsDeck.position.y = 12.0 - 0.21;
     obsDeck.castShadow = true;
@@ -2181,7 +2263,6 @@ export class RegionManager {
     deckBody.position.set(tx, deckY - 0.21, tz);
     this._addBody(deckBody);
 
-    // Catwalk Safety Railings (with open entry gap at East stair top lx = 4.4, lz = -4.2..-2.4)
     const addDeckRail = (lx, lz, w, d) => {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(w, 1.05, d), timberMat);
       rail.position.set(lx, 12.52, lz);
@@ -2193,7 +2274,6 @@ export class RegionManager {
     addDeckRail(0, -5.1, 8.2, 0.14);
     addDeckRail(5.1, 1.4, 0.14, 7.2);
 
-    // Enterable Observation Cabin (walls with open doorway on East side lz = [-1.1..1.1] + wrap-around windows)
     const cabH = 3.2;
     const addCabWall = (lx, lz, w, d, h = cabH, mat = timberMat) => {
       const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -2201,19 +2281,15 @@ export class RegionManager {
       wall.castShadow = true;
       tower.add(wall);
     };
-    // Lower waist walls
     addCabWall(0, -2.8, 5.6, 0.22, 1.15);
     addCabWall(0, 2.8, 5.6, 0.22, 1.15);
     addCabWall(-2.8, 0, 0.22, 5.6, 1.15);
-    // East wall split around doorway
     addCabWall(2.8, -1.9, 0.22, 1.8, cabH);
     addCabWall(2.8, 1.9, 0.22, 1.8, cabH);
-    // Panorama observation glass windows
     addCabWall(0, -2.8, 5.2, 0.08, 1.8, glassMat);
     addCabWall(0, 2.8, 5.2, 0.08, 1.8, glassMat);
     addCabWall(-2.8, 0, 0.08, 5.2, 1.8, glassMat);
 
-    // Interior Fire-Spotter Map Table & Radio Desk
     const mapTable = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.9, 1.5), timberMat);
     mapTable.position.set(-0.3, 12.45, 0);
     tower.add(mapTable);
@@ -2296,7 +2372,6 @@ export class RegionManager {
       this._registerCullable(grp, ch.cx, ch.cz);
     }
 
-    // Sculpted Sandstone Rock Arches & Stepped Hoodoo Strata
     const archMat = new THREE.MeshStandardMaterial({
       map: this.canyonRockTex.map,
       normalMap: this.canyonRockTex.normalMap,
@@ -2338,11 +2413,8 @@ export class RegionManager {
       this._registerCullable(archGrp, as.x, as.z);
     }
 
-    // Desert Stunt Ramps (with chevron stripes, Cannon-es collision, & ground sampling)
     this._buildDesertStuntRamp(-280, 725, 0.25);
     this._buildDesertStuntRamp(215, 760, -0.4);
-
-    // Swirling Dust Devils & Rolling Tumbleweeds
     this._buildDustDevilsAndTumbleweeds();
 
     this._buildRoute66Outpost(80, 674);
@@ -2595,6 +2667,14 @@ export class RegionManager {
     outLight.position.set(-4, 4.4, -5);
     outpost.add(outLight);
 
+    // Route 66 Diner patio bench slot for GLB hydration
+    const dummy = new THREE.Object3D();
+    dummy.position.set(ox - 12, 0.12, oz + 2.2);
+    dummy.rotation.set(0, Math.PI, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    this._benchTransforms.push(dummy.matrix.clone());
+
     this.group.add(outpost);
     this._registerCullable(outpost, ox, oz);
   }
@@ -2688,7 +2768,6 @@ export class RegionManager {
     const tireMat = new THREE.MeshStandardMaterial({ color: '#181a1e', roughness: 0.85 });
     const propMat = new THREE.MeshStandardMaterial({ color: '#2b303a', roughness: 0.3, metalness: 0.82 });
 
-    // Fuselage & nose cowling
     const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 6.8, 12), fuseMat);
     fuselage.rotation.x = Math.PI / 2;
     fuselage.position.set(0, 1.45, 0);
@@ -2705,7 +2784,6 @@ export class RegionManager {
     canopy.position.set(0, 1.98, 1.1);
     plane.add(canopy);
 
-    // High-mount swept bush wings + struts
     const wing = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.16, 1.85), fuseMat);
     wing.position.set(0, 2.38, 0.75);
     wing.castShadow = true;
@@ -2724,7 +2802,6 @@ export class RegionManager {
       plane.add(strut);
     }
 
-    // Tail fin & horizontal stabilizer
     const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.65, 1.25), stripeMat);
     vFin.position.set(0, 2.25, -3.1);
     vFin.castShadow = true;
@@ -2732,14 +2809,12 @@ export class RegionManager {
     hStab.position.set(0, 1.58, -3.15);
     plane.add(vFin, hStab);
 
-    // Propeller blades
     const propA = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.16, 0.05), propMat);
     propA.position.set(0, 1.45, 4.95);
     const propB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.3, 0.05), propMat);
     propB.position.set(0, 1.45, 4.95);
     plane.add(propA, propB);
 
-    // Tricycle landing gear
     const gearCoords = [
       [0, 0.35, 3.0],
       [-1.15, 0.35, -0.35],
@@ -2820,7 +2895,6 @@ export class RegionManager {
       hangar.add(wallL, wallR, roof);
       airstrip.add(hangar);
 
-      // Parked aircraft inside each hangar (facing south toward runway)
       const parkedPlane = this._buildParkedAircraft(
         hx,
         0.16,
@@ -2846,7 +2920,32 @@ export class RegionManager {
       }
     }
 
-    // Additional bush plane parked on tarmac apron
+    // Airstrip apron barricade fences (hydrated via barricade-fence.glb)
+    const barWoodMat = new THREE.MeshStandardMaterial({ color: '#e67e22', roughness: 0.7 });
+    const barLegMat = new THREE.MeshStandardMaterial({ color: '#2c333d', roughness: 0.45, metalness: 0.7 });
+    for (const bx of [-42, -3, 32, 68]) {
+      const grp = new THREE.Group();
+      grp.position.set(bx, 0.16, -18);
+      grp.rotation.y = Math.PI / 2;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 2.5), barWoodMat);
+      rail.position.y = 0.88;
+      rail.castShadow = true;
+      grp.add(rail);
+      for (const lz of [-0.95, 0.95]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.95, 0.08), barLegMat);
+        leg.position.set(0, 0.475, lz);
+        grp.add(leg);
+      }
+      airstrip.add(grp);
+      this._proceduralBarricadeGroups.push(grp);
+
+      dummy.position.set(ax + bx, 0.56, az - 18);
+      dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      this._barricadeTransforms.push(dummy.matrix.clone());
+    }
+
     const apronPlane = this._buildParkedAircraft(24, 0.16, -24, Math.PI * 0.35, '#f2d98d', '#b83232');
     airstrip.add(apronPlane);
     this._registerBoxCollider(ax + 24, az - 24, 4.8, 4.8);
@@ -2879,13 +2978,14 @@ export class RegionManager {
     this._addBody(sockBody);
     this.obstacles.push({ x: ax + 58, z: az - 24, radius: 0.28 });
 
+    // Parent windsock inside airstrip group so it culls cleanly along with airstrip!
     this.windsock = new THREE.Mesh(
       new THREE.ConeGeometry(0.45, 2.2, 10, 1, true),
       new THREE.MeshStandardMaterial({ color: '#ff6d2e', side: THREE.DoubleSide, roughness: 0.7 })
     );
     this.windsock.rotation.z = -Math.PI / 2;
-    this.windsock.position.set(ax + 59.1, 0.4 + 7.2, az - 24);
-    this.group.add(this.windsock);
+    this.windsock.position.set(59.1, 7.2, -24);
+    airstrip.add(this.windsock);
 
     this.group.add(airstrip);
     this._registerCullable(airstrip, ax, az);
@@ -2976,38 +3076,63 @@ export class RegionManager {
   }
 
   /**
-   * Hydrates cranes, broadleaf trees, fern clusters, and benches across the 5 regions
-   * from /models/asset-manifest.json reading `file` and `role` with leading `/`.
+   * Hydrates cranes, apple-tree, plane-tree, bald-cypress, male-fern, tree-fern,
+   * benches, and barricade-fence across the 5 regions from /models/asset-manifest.json
+   * via the global shared window.__glbAssetCache with zero regex shadowing.
    */
   async _hydrateFromRuntimeManifest() {
     if (typeof fetch !== 'function') return;
     try {
-      const res = await fetch('/models/asset-manifest.json');
-      if (!res.ok) return;
-      const manifest = await res.json();
-      const entries = parseManifestEntries(manifest);
+      const entries = await fetchSharedManifestEntries();
       if (!entries.length || this._disposed) return;
 
-      const loader = new GLTFLoader();
-      const findEntry = (regex) => entries.find((e) => regex.test(e.role) || regex.test(e.url.toLowerCase()));
-      const loadOnce = async (entry) => {
-        if (!entry) return null;
-        try {
-          const gltf = await loader.loadAsync(entry.url);
-          if (this._disposed || !gltf?.scene) return null;
-          return gltf.scene;
-        } catch {
-          return null;
-        }
-      };
+      const pickFirst = (regex, excludeRegex = null) =>
+        entries.find((e) => regex.test(e.searchText) && (!excludeRegex || !excludeRegex.test(e.searchText)));
+      const pickAll = (regex, excludeRegex = null) =>
+        entries.filter((e) => regex.test(e.searchText) && (!excludeRegex || !excludeRegex.test(e.searchText)));
 
-      const [craneScene, broadleafScene, fernScene] = await Promise.all([
-        loadOnce(findEntry(/crane|tower-crane/)),
-        loadOnce(findEntry(/broadleaf|oak/)),
-        loadOnce(findEntry(/fern|undergrowth/)),
+      const craneEntry = pickFirst(/crane|tower[-_ ]?crane/);
+      const benchEntry = pickFirst(/bench/);
+      const barricadeEntry = pickFirst(/barricade|fence|barrier/);
+
+      const appleTreeEntry = pickFirst(/apple[-_ ]?tree/);
+      const planeTreeEntry = pickFirst(/plane[-_ ]?tree|sycamore/);
+      const cypressEntry = pickFirst(/bald[-_ ]?cypress|cypress/);
+      const treeFallbacks = pickAll(/broadleaf|oak/, /apple[-_ ]?tree|plane[-_ ]?tree|cypress/);
+
+      const maleFernEntry = pickFirst(/male[-_ ]?fern/);
+      const treeFernEntry = pickFirst(/tree[-_ ]?fern/);
+      const fernFallbacks = pickAll(/fern|undergrowth/, /male[-_ ]?fern|tree[-_ ]?fern/);
+
+      const loadEntry = async (entry) => (entry ? (await loadSharedGlb(entry.url))?.scene || null : null);
+
+      const [
+        craneScene,
+        benchScene,
+        barricadeScene,
+        appleScene,
+        planeScene,
+        cypressScene,
+        maleFernScene,
+        treeFernScene,
+        ...extraScenes
+      ] = await Promise.all([
+        loadEntry(craneEntry),
+        loadEntry(benchEntry),
+        loadEntry(barricadeEntry),
+        loadEntry(appleTreeEntry),
+        loadEntry(planeTreeEntry),
+        loadEntry(cypressEntry),
+        loadEntry(maleFernEntry),
+        loadEntry(treeFernEntry),
+        ...treeFallbacks.map(loadEntry),
+        ...fernFallbacks.map(loadEntry),
       ]);
 
       if (this._disposed) return;
+
+      const extraBroadleaf = extraScenes.slice(0, treeFallbacks.length).filter(Boolean);
+      const extraFerns = extraScenes.slice(treeFallbacks.length).filter(Boolean);
 
       if (craneScene && this._craneHydrationSlots.length) {
         const box = new THREE.Box3().setFromObject(craneScene);
@@ -3030,9 +3155,18 @@ export class RegionManager {
             if (c.isMesh) {
               c.castShadow = true;
               c.receiveShadow = true;
-              if (c.geometry) this._hydratedDisposables.push(c.geometry);
+              if (c.geometry) {
+                c.geometry = c.geometry.clone();
+                this._hydratedDisposables.push(c.geometry);
+              }
               const mats = Array.isArray(c.material) ? c.material : [c.material];
-              mats.forEach((m) => m && this._hydratedDisposables.push(m));
+              const clonedMats = mats.map((m) => {
+                if (!m) return m;
+                const cm = m.clone();
+                this._hydratedDisposables.push(cm);
+                return cm;
+              });
+              c.material = Array.isArray(c.material) ? clonedMats : clonedMats[0];
             }
           });
           slot.proceduralVisual.visible = false;
@@ -3040,14 +3174,54 @@ export class RegionManager {
         }
       }
 
-      if (broadleafScene && this._broadleafTransforms.length) {
-        const parts = extractGltfParts(broadleafScene, new THREE.Vector3(6.8, 8.8, 6.8), true);
-        this._spawnInstancedGltf(parts, this._broadleafTransforms, { castShadow: true, receiveShadow: true });
+      if (benchScene && this._benchTransforms.length) {
+        const parts = extractGltfParts(benchScene, new THREE.Vector3(2.2, 0.95, 0.72), true);
+        for (const g of this._proceduralBenchGroups) g.visible = false;
+        this._spawnInstancedGltf(parts, this._benchTransforms, { castShadow: true, receiveShadow: true });
       }
 
-      if (fernScene && this._fernTransforms.length) {
-        const parts = extractGltfParts(fernScene, new THREE.Vector3(1.6, 1.0, 1.6), true);
-        this._spawnInstancedGltf(parts, this._fernTransforms, { castShadow: false, receiveShadow: true });
+      if (barricadeScene && this._barricadeTransforms.length) {
+        const parts = extractGltfParts(barricadeScene, new THREE.Vector3(0.8, 1.15, 2.6), true);
+        for (const g of this._proceduralBarricadeGroups) g.visible = false;
+        this._spawnInstancedGltf(parts, this._barricadeTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      const hillsideTrees = [
+        appleScene ? { scene: appleScene, size: new THREE.Vector3(6.8, 8.8, 6.8) } : null,
+        planeScene ? { scene: planeScene, size: new THREE.Vector3(7.4, 9.6, 7.4) } : null,
+        ...extraBroadleaf.map((s) => ({ scene: s, size: new THREE.Vector3(6.8, 8.8, 6.8) })),
+      ].filter(Boolean);
+
+      if (hillsideTrees.length && this._broadleafTransforms.length) {
+        const buckets = hillsideTrees.map(() => []);
+        this._broadleafTransforms.forEach((mat, idx) => buckets[idx % hillsideTrees.length].push(mat));
+        hillsideTrees.forEach((def, bIdx) => {
+          if (!buckets[bIdx].length) return;
+          const parts = extractGltfParts(def.scene, def.size, true);
+          this._spawnInstancedGltf(parts, buckets[bIdx], { castShadow: true, receiveShadow: true });
+        });
+      }
+
+      const cypressTargetScene = cypressScene || appleScene || planeScene || extraBroadleaf[0];
+      if (cypressTargetScene && this._cypressTransforms.length) {
+        const parts = extractGltfParts(cypressTargetScene, new THREE.Vector3(6.8, 10.6, 6.8), true);
+        this._spawnInstancedGltf(parts, this._cypressTransforms, { castShadow: true, receiveShadow: true });
+      }
+
+      const fernVariants = [
+        maleFernScene ? { scene: maleFernScene, size: new THREE.Vector3(1.6, 1.0, 1.6) } : null,
+        treeFernScene ? { scene: treeFernScene, size: new THREE.Vector3(2.3, 2.6, 2.3) } : null,
+        ...extraFerns.map((s) => ({ scene: s, size: new THREE.Vector3(1.6, 1.0, 1.6) })),
+      ].filter(Boolean);
+
+      if (fernVariants.length && this._fernTransforms.length) {
+        const buckets = fernVariants.map(() => []);
+        this._fernTransforms.forEach((mat, idx) => buckets[idx % fernVariants.length].push(mat));
+        fernVariants.forEach((def, bIdx) => {
+          if (!buckets[bIdx].length) return;
+          const parts = extractGltfParts(def.scene, def.size, true);
+          this._spawnInstancedGltf(parts, buckets[bIdx], { castShadow: false, receiveShadow: true });
+        });
       }
     } catch {
       // Optional runtime manifest absent or empty; detailed procedural assets remain active
@@ -3055,7 +3229,6 @@ export class RegionManager {
   }
 
   sampleGroundHeight(x, z, currentY = 0.5) {
-    // Fire Lookout Tower staircase, catwalk & enterable cabin floor
     const fl = this._fireLookout;
     if (x >= fl.x - 5.4 && x <= fl.x + 5.4 && z >= fl.z - 5.4 && z <= fl.z + 5.4) {
       const lx = x - fl.x;
@@ -3070,7 +3243,6 @@ export class RegionManager {
       return fl.baseY + 0.5;
     }
 
-    // Starlight Hills Recessed Swimmable Infinity Pools
     for (const pool of this._mansionPools) {
       const cosY = Math.cos(-pool.yaw);
       const sinY = Math.sin(-pool.yaw);
@@ -3086,7 +3258,7 @@ export class RegionManager {
       }
     }
 
-    // Desert Stunt Ramps
+    // Desert Stunt Ramps: deck.rotation.x = +pitch -> low entry at lz = +halfL, high launch at lz = -halfL
     for (const ramp of this._desertRamps) {
       const cosY = Math.cos(-ramp.rotY);
       const sinY = Math.sin(-ramp.rotY);
@@ -3095,7 +3267,7 @@ export class RegionManager {
       const lx = dx * cosY + dz * sinY;
       const lz = -dx * sinY + dz * cosY;
       if (Math.abs(lx) <= ramp.halfW && Math.abs(lz) <= ramp.halfL) {
-        const t = THREE.MathUtils.clamp((lz + ramp.halfL) / (ramp.halfL * 2), 0, 1);
+        const t = THREE.MathUtils.clamp((ramp.halfL - lz) / (ramp.halfL * 2), 0, 1);
         return ramp.y + t * ramp.rise;
       }
     }

@@ -153,6 +153,7 @@ function createBrushedAlloyMaterial(name, mesh) {
  * - Exits at actual car world position & ground height across all 5 regions
  * - Cleanly disposes swapped meshes/materials on hijackVehicleModel()
  * - Fixes hijack wheel pivots via root.worldToLocal(wCenter) & !/steering/i,
+ *   applies accurate forward wheel spin sign + live Cannon-es suspension travel,
  *   separates front/rear wheel pivots for visual front steering, updates seat/lamps
  * - Enforces a 0.35s enter/exit debounce so [F] never races
  * - Runs unified fixed-timestep (60Hz) drive integration so acceleration is identical at any FPS
@@ -189,6 +190,9 @@ export class VehiclePhysics {
     this._enterExitCooldown = 0;
     this._flippedTimer = 0;
     this._controlAccum = 0;
+    this._chassisPitch = 0;
+    this._chassisRoll = 0;
+    this._baseModelY = CAR_MODEL_Y_OFFSET;
 
     this.seatLocalPos = new THREE.Vector3(-0.37, -0.92, 0.16);
     this.steeringCenterLocal = new THREE.Vector3(-0.37, 0.22, -0.35);
@@ -279,7 +283,8 @@ export class VehiclePhysics {
 
     const symmetricCoords = this._symmetrizeWheelCoords(rawCoords);
 
-    this.carModel.position.y = CAR_MODEL_Y_OFFSET;
+    this._baseModelY = CAR_MODEL_Y_OFFSET;
+    this.carModel.position.y = this._baseModelY;
     this.root.add(this.carModel);
     this.root.updateMatrixWorld(true);
 
@@ -491,6 +496,8 @@ export class VehiclePhysics {
     this.chassisBody.quaternion.setFromEuler(0, bodyYaw, 0);
     this.chassisBody.velocity.set(0, 0, 0);
     this.chassisBody.angularVelocity.set(0, 0, 0);
+    this._chassisPitch = 0;
+    this._chassisRoll = 0;
     this.syncVisuals();
 
     if (this.currentModelUrl !== url) {
@@ -518,6 +525,7 @@ export class VehiclePhysics {
       nextModel.position.x -= center.x;
       nextModel.position.y -= normBox.min.y + 0.48;
       nextModel.position.z -= center.z;
+      this._baseModelY = nextModel.position.y;
 
       this._setupVisualModel(nextModel);
       this.root.add(nextModel);
@@ -571,12 +579,20 @@ export class VehiclePhysics {
         wBox.setFromObject(w);
         if (wBox.isEmpty()) continue;
         wBox.getCenter(wCenter);
+        const wSize = wBox.getSize(new THREE.Vector3());
         const localCenter = this.root.worldToLocal(wCenter.clone());
+
+        const isFront = localCenter.z < 0;
+        const isRight = localCenter.x >= 0;
+        const wheelIndex = (isFront ? 0 : 2) + (isRight ? 1 : 0);
 
         const steerGroup = new THREE.Group();
         steerGroup.name = `HijackWheelSteer_${w.name}`;
         steerGroup.position.copy(localCenter);
-        steerGroup.userData.isFront = localCenter.z < 0;
+        steerGroup.userData.isFront = isFront;
+        steerGroup.userData.wheelIndex = wheelIndex;
+        steerGroup.userData.baseLocalPos = localCenter.clone();
+        steerGroup.userData.wheelRadius = Math.max(0.26, wSize.y * 0.5);
         this.root.add(steerGroup);
 
         const spinPivot = new THREE.Group();
@@ -922,15 +938,17 @@ export class VehiclePhysics {
 
   _updateProceduralWheelVisuals(forwardSpeed, dt) {
     if (this._proceduralWheelPivots.length === 0) return;
-    const spin = (forwardSpeed * dt) / 0.35;
     for (let i = 0; i < this._proceduralWheelPivots.length; i++) {
       const steerGroup = this._proceduralWheelPivots[i];
       if (steerGroup.userData.isFront) {
         steerGroup.rotation.y = this.currentSteer;
       }
+      const radius = steerGroup.userData.wheelRadius || 0.35;
+      const spin = (forwardSpeed * dt) / radius;
       const spinPivot = steerGroup.children[0];
       if (spinPivot) {
-        spinPivot.rotation.x += spin;
+        // VehiclePhysics local forward is -Z; positive forwardSpeed requires negative rotation.x
+        spinPivot.rotation.x -= spin;
       }
     }
   }
@@ -1039,6 +1057,14 @@ export class VehiclePhysics {
     this.vehicle.setBrake(handbrake ? 110 : brakeForce, 3);
 
     this._updateProceduralWheelVisuals(forwardSpeed, fixedDt);
+
+    // Subtle chassis squat/dive/body-roll suspension feel
+    const targetPitch = this.isBraking
+      ? -0.022
+      : (forward > 0 && forwardSpeed < topSpeedMs * 0.9 ? 0.016 : 0);
+    const targetRoll = -this.currentSteer * Math.min(1, Math.abs(forwardSpeed) / 18) * 0.045;
+    this._chassisPitch = THREE.MathUtils.lerp(this._chassisPitch, targetPitch, 1 - Math.exp(-8 * fixedDt));
+    this._chassisRoll = THREE.MathUtils.lerp(this._chassisRoll, targetRoll, 1 - Math.exp(-8 * fixedDt));
 
     if (Math.abs(forwardSpeed) > 12) {
       this._downforceVec.set(0, -Math.min(4500, Math.abs(forwardSpeed) * 95), 0);
@@ -1151,6 +1177,8 @@ export class VehiclePhysics {
       this.vehicle.applyEngineForce(0, i);
       this.vehicle.setBrake(26, i);
     }
+    this._chassisPitch = THREE.MathUtils.lerp(this._chassisPitch, 0, 0.12);
+    this._chassisRoll = THREE.MathUtils.lerp(this._chassisRoll, 0, 0.12);
     const vel = this.chassisBody.velocity;
     this.speedKmh = Math.round(Math.hypot(vel.x, vel.z) * 3.6);
     if (this.taillightLensMat) {
@@ -1176,6 +1204,11 @@ export class VehiclePhysics {
       this.chassisBody.quaternion.w
     );
 
+    if (this.carModel) {
+      this.carModel.rotation.x = this._chassisPitch;
+      this.carModel.rotation.z = this._chassisRoll;
+    }
+
     for (let i = 0; i < this.vehicle.wheelInfos.length; i++) {
       this.vehicle.updateWheelTransform(i);
       const t = this.vehicle.wheelInfos[i].worldTransform;
@@ -1184,6 +1217,20 @@ export class VehiclePhysics {
       wp.position.set(t.position.x, t.position.y, t.position.z);
       this._tmpQuat.set(t.quaternion.x, t.quaternion.y, t.quaternion.z, t.quaternion.w);
       wp.quaternion.copy(this._tmpQuat);
+    }
+
+    // Apply live Cannon-es suspension travel to hijacked vehicle wheel pivots
+    for (let i = 0; i < this._proceduralWheelPivots.length; i++) {
+      const steerGroup = this._proceduralWheelPivots[i];
+      const basePos = steerGroup.userData.baseLocalPos;
+      const wiIdx = steerGroup.userData.wheelIndex;
+      const wi = this.vehicle.wheelInfos[wiIdx];
+      if (basePos && wi) {
+        const restLen = wi.suspensionRestLength || SUSPENSION_REST_LENGTH;
+        const curLen = wi.raycastResult?.hasHit ? wi.suspensionLength : restLen;
+        const travel = THREE.MathUtils.clamp((restLen - curLen) * 0.55, -0.09, 0.09);
+        steerGroup.position.y = basePos.y + travel;
+      }
     }
 
     this.syncDriverPose();

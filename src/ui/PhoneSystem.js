@@ -98,7 +98,7 @@ const FAST_TRAVEL_LANDMARKS = [
   { id: 'downtown', name: 'Downtown Bank Plaza', x: -172, z: 0, color: '#5ad1e8' },
   { id: 'harbor', name: 'Vice Harbor Pier 2', x: 46, z: -195, color: '#68d391' },
   { id: 'leonida', name: 'Mount Leonida Crest', x: -520, z: -480, color: '#86d98a' },
-  { id: 'starlight', name: 'Starlight Hills Villa', x: -668, z: -120, color: '#e288b4' },
+  { id: 'starlight', name: 'Starlight Hills Villa', x: -680, z: -120, color: '#e288b4' },
   { id: 'redrock', name: 'Redrock Outpost', x: -560, z: 540, color: '#f6ad55' },
 ];
 
@@ -126,6 +126,7 @@ export class PhoneSystem {
     this.input = options.input || null;
     this.player = options.player || null;
     this.vehicle = options.vehicle || null;
+    this.aircraftWatercraft = options.aircraftWatercraft || null;
     this.dialogue = options.dialogue || null;
     this.wanted = options.wanted || null;
     this.missions = options.missions || null;
@@ -155,6 +156,7 @@ export class PhoneSystem {
     this._ringInterval = null;
     this._ringSubTimeout = null;
     this._audioCtx = null;
+    this._ownsAudioCtx = false;
     this._clockText = '18:10';
     this._regionText = 'OCEAN DRIVE';
 
@@ -169,6 +171,9 @@ export class PhoneSystem {
       holdings: { VICE: 0, APEX: 0, LEON: 0, STAR: 0 },
       txLog: ['Initial Vault Sync · +$2,500'],
     });
+    if (!Array.isArray(this.bankState.txLog)) {
+      this.bankState.txLog = ['Initial Vault Sync · +$2,500'];
+    }
     this.socialFeed = this._loadJson(SOCIAL_STORAGE_KEY, [
       { author: '@Lucia_C', time: '18:02', text: 'Ocean Drive sunset hitting different tonight. Supercar tuned and waiting.', tag: '#OceanDrive' },
       { author: '@ViceCityNews', time: '17:48', text: 'VCPD ramping up patrols near Downtown National Bank. Stay sharp out there.', tag: '#VCPD' },
@@ -204,32 +209,53 @@ export class PhoneSystem {
     }
   }
 
-  _getAudioCtx() {
+  _getAudioContextAndDest(preferRadioBus = false) {
+    const mgr = typeof window !== 'undefined' ? window.__audioManager : null;
+    if (mgr) {
+      const ctx = mgr._ensureContext?.() || mgr.ctx;
+      if (ctx) {
+        const dest = preferRadioBus
+          ? mgr.buses?.radio || mgr.buses?.sfx || ctx.destination
+          : mgr.buses?.sfx || ctx.destination;
+        return { ctx, dest };
+      }
+    }
     if (!this._audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) this._audioCtx = new Ctx();
+      if (Ctx) {
+        this._audioCtx = new Ctx();
+        this._ownsAudioCtx = !window.__vcAudioShimInstalled;
+      }
     }
     if (this._audioCtx && this._audioCtx.state === 'suspended') {
       this._audioCtx.resume().catch(() => {});
     }
-    return this._audioCtx;
+    return this._audioCtx ? { ctx: this._audioCtx, dest: this._audioCtx.destination } : null;
   }
 
-  _playTone(freqA, freqB = 0, duration = 0.08, volume = 0.03, type = 'sine') {
+  _playTone(freqA, freqB = 0, duration = 0.08, volume = 0.03, type = 'sine', preferRadioBus = false) {
     try {
-      const ctx = this._getAudioCtx();
-      if (!ctx) return;
+      const audio = this._getAudioContextAndDest(preferRadioBus);
+      if (!audio) return;
+      const { ctx, dest } = audio;
       const now = ctx.currentTime;
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0008, now);
       gain.gain.linearRampToValueAtTime(volume, now + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0004, now + duration);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
 
       const osc1 = ctx.createOscillator();
       osc1.type = type;
       osc1.frequency.setValueAtTime(freqA, now);
       osc1.connect(gain);
+      osc1.onended = () => {
+        osc1.onended = null;
+        try { osc1.disconnect(); } catch {}
+        if (freqB <= 0) {
+          try { gain.disconnect(); } catch {}
+        }
+      };
       osc1.start(now);
       osc1.stop(now + duration + 0.01);
 
@@ -238,6 +264,11 @@ export class PhoneSystem {
         osc2.type = type;
         osc2.frequency.setValueAtTime(freqB, now);
         osc2.connect(gain);
+        osc2.onended = () => {
+          osc2.onended = null;
+          try { osc2.disconnect(); } catch {}
+          try { gain.disconnect(); } catch {}
+        };
         osc2.start(now);
         osc2.stop(now + duration + 0.01);
       }
@@ -318,7 +349,7 @@ export class PhoneSystem {
         const mult = pattern[this._radioStep % pattern.length];
         const isBeat = this._radioStep % 2 === 0;
         const vol = 0.014 * this._radioGain;
-        this._playTone(st.root * mult, isBeat ? st.root * 0.5 : 0, 0.14, vol, st.id === 'vrock' ? 'sawtooth' : 'triangle');
+        this._playTone(st.root * mult, isBeat ? st.root * 0.5 : 0, 0.14, vol, st.id === 'vrock' ? 'sawtooth' : 'triangle', true);
         this._radioStep++;
       }, stepMs);
     }
@@ -396,7 +427,7 @@ export class PhoneSystem {
     this.shell.id = 'vice-phone-shell';
     Object.assign(this.shell.style, {
       position: 'fixed',
-      right: '20px',
+      right: '24px',
       bottom: '54px',
       width: '306px',
       height: '504px',
@@ -408,7 +439,7 @@ export class PhoneSystem {
       WebkitBackdropFilter: 'blur(18px)',
       color: '#eef0f4',
       fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
-      zIndex: '72',
+      zIndex: '74',
       display: 'none',
       flexDirection: 'column',
       overflow: 'hidden',
@@ -764,14 +795,34 @@ export class PhoneSystem {
     }
   }
 
+  _disembarkBeforeTeleport() {
+    if (this.aircraftWatercraft?.isPiloting) {
+      const craftRes = this.aircraftWatercraft.exit?.();
+      if (craftRes?.driver) {
+        craftRes.driver.pivot.visible = true;
+        craftRes.driver.inVehicle = false;
+        craftRes.driver.vel?.set?.(0, 0, 0);
+      }
+    }
+    if (this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering') {
+      const res = this.vehicle.exit?.();
+      if (res?.driver) {
+        res.driver.pivot.visible = true;
+        res.driver.inVehicle = false;
+        res.driver.vel?.set?.(0, 0, 0);
+      }
+    }
+  }
+
   _fastTravelTo(x, z, label) {
+    this._disembarkBeforeTeleport();
     if (typeof this.onFastTravel === 'function') {
       this.onFastTravel(x, z, label);
     } else {
       const active = this.player?.getActive?.();
       if (active) {
         const gy = this.districts?.sampleGroundHeight?.(x, z, 25) ?? 0;
-        active.pivot.position.set(x, gy + 0.12, z);
+        active.pivot.position.set(x, gy + 0.14, z);
         active.vel?.set?.(0, 0, 0);
         this.player?.snapCameraToActive?.();
       }
@@ -1129,25 +1180,83 @@ export class PhoneSystem {
     ctx.lineTo(rd3.x, rd3.y);
     ctx.stroke();
 
+    // Non-overlapping district circles and label offsets
     const regions = [
-      { name: 'OCEAN DR', x: 22, z: 18, color: 'rgba(212,178,106,0.34)', r: mapCanvas.width * 0.055 },
-      { name: 'DOWNTOWN', x: -175, z: 0, color: 'rgba(90,209,232,0.30)', r: mapCanvas.width * 0.068 },
-      { name: 'VICE HARBOR', x: 18, z: -240, color: 'rgba(104,211,145,0.30)', r: mapCanvas.width * 0.055 },
-      { name: 'MT LEONIDA', x: -680, z: -640, color: 'rgba(134,217,138,0.28)', r: mapCanvas.width * 0.082 },
-      { name: 'STARLIGHT', x: -680, z: -10, color: 'rgba(226,136,180,0.28)', r: mapCanvas.width * 0.078 },
-      { name: 'REDROCK', x: -680, z: 620, color: 'rgba(246,173,85,0.28)', r: mapCanvas.width * 0.082 },
+      {
+        name: 'OCEAN DR',
+        x: 34,
+        z: 140,
+        lx: 310,
+        lz: 210,
+        color: 'rgba(212,178,106,0.34)',
+        r: mapCanvas.width * 0.044,
+      },
+      {
+        name: 'DOWNTOWN',
+        x: -215,
+        z: -10,
+        lx: -230,
+        lz: 30,
+        color: 'rgba(90,209,232,0.30)',
+        r: mapCanvas.width * 0.056,
+      },
+      {
+        name: 'VICE HARBOR',
+        x: 36,
+        z: -240,
+        lx: 330,
+        lz: -280,
+        color: 'rgba(104,211,145,0.30)',
+        r: mapCanvas.width * 0.050,
+      },
+      {
+        name: 'MT LEONIDA',
+        x: -740,
+        z: -640,
+        lx: -740,
+        lz: -640,
+        color: 'rgba(134,217,138,0.28)',
+        r: mapCanvas.width * 0.078,
+      },
+      {
+        name: 'STARLIGHT',
+        x: -760,
+        z: -10,
+        lx: -760,
+        lz: -10,
+        color: 'rgba(226,136,180,0.28)',
+        r: mapCanvas.width * 0.074,
+      },
+      {
+        name: 'REDROCK',
+        x: -740,
+        z: 620,
+        lx: -740,
+        lz: 620,
+        color: 'rgba(246,173,85,0.28)',
+        r: mapCanvas.width * 0.078,
+      },
     ];
-    const fontPx = Math.max(8, Math.round(mapCanvas.width * 0.03));
+    const fontPx = Math.max(8, Math.round(mapCanvas.width * 0.029));
     ctx.font = `600 ${fontPx}px Inter, sans-serif`;
     ctx.textAlign = 'center';
     for (const r of regions) {
       const p = toPx(r.x, r.z);
+      const lp = toPx(r.lx, r.lz);
       ctx.fillStyle = r.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, r.r, 0, Math.PI * 2);
       ctx.fill();
+      if (lp.x !== p.x || lp.y !== p.y) {
+        ctx.strokeStyle = 'rgba(238,240,244,0.25)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(lp.x, lp.y);
+        ctx.stroke();
+      }
       ctx.fillStyle = '#eef0f4';
-      ctx.fillText(r.name, p.x, p.y + fontPx * 0.35);
+      ctx.fillText(r.name, lp.x, lp.y + fontPx * 0.35);
     }
 
     const wp = this.missions?.getActiveWaypoint?.();
@@ -1497,6 +1606,30 @@ export class PhoneSystem {
       this._renderApp();
     });
     this.screen.appendChild(transferBtn);
+
+    // Render Bank Transaction Ledger (txLog)
+    const txHdr = document.createElement('div');
+    txHdr.style.cssText = 'font-size:9.5px;font-weight:600;letter-spacing:0.12em;color:rgba(238,240,244,0.68);text-transform:uppercase;margin-top:4px;';
+    txHdr.textContent = 'Recent Ledger Activity';
+    this.screen.appendChild(txHdr);
+
+    const txBox = document.createElement('div');
+    Object.assign(txBox.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '4px',
+      padding: '7px 9px',
+      borderRadius: '7px',
+      background: 'rgba(0,0,0,0.34)',
+      border: '1px solid rgba(255,255,255,0.08)',
+    });
+    for (const entry of this.bankState.txLog.slice(0, 6)) {
+      const line = document.createElement('div');
+      line.style.cssText = 'font-size:9.5px;color:rgba(238,240,244,0.8);border-bottom:1px solid rgba(255,255,255,0.04);padding-bottom:3px;';
+      line.textContent = String(entry);
+      txBox.appendChild(line);
+    }
+    this.screen.appendChild(txBox);
   }
 
   _renderCamera() {
@@ -1774,8 +1907,9 @@ export class PhoneSystem {
     window.removeEventListener('vice:job-completed', this._onJobDone);
     window.removeEventListener('vice:robbery-completed', this._onRobberyDone);
     this.shell?.remove();
-    if (this._audioCtx) {
+    if (this._ownsAudioCtx && this._audioCtx) {
       this._audioCtx.close().catch(() => {});
     }
+    this._audioCtx = null;
   }
 }

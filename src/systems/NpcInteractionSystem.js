@@ -1,5 +1,16 @@
+
 import * as THREE from 'three';
 import { WORLD } from '../world/WorldLayout.js';
+import {
+  preloadRocketboxCast,
+  getRocketboxRoleRig,
+  cloneCharacterRig,
+  CharacterAnimator,
+  getCachedMaleDonorRig,
+  getCachedFemaleDonorRig,
+  isMannequinRig,
+} from '../characters/AutoRigLoader.js';
+import { sampleGroundHeight } from '../characters/PlayerController.js';
 
 const LANDMARK_TIPS = [
   {
@@ -177,28 +188,100 @@ const SHOOTING_RANGE_BOOTH = {
 };
 
 const BEAT_OFFICER_ROUTES = [
-  { id: 'cop_ocean', name: 'Ofc. Miller', x0: -13.5, z0: -28, x1: -13.5, z1: 48, y: WORLD.curbHeight },
-  { id: 'cop_plaza', name: 'Ofc. Reyes', x0: -162, z0: -18, x1: -162, z1: 18, y: 0.16 },
-  { id: 'cop_midtown', name: 'Ofc. Vance', x0: -70, z0: -20, x1: -70, z1: 30, y: 0.08 },
-  { id: 'cop_harbor', name: 'Ofc. Cruz', x0: 34, z0: -155, x1: 34, z1: -195, y: 0.28 },
+  { id: 'cop_ocean', name: 'Ofc. Miller', roleKey: 'police_male', x0: -13.5, z0: -28, x1: -13.5, z1: 48, y: WORLD.curbHeight },
+  { id: 'cop_plaza', name: 'Ofc. Reyes', roleKey: 'police_female', x0: -162, z0: -18, x1: -162, z1: 18, y: 0.16 },
+  { id: 'cop_midtown', name: 'Ofc. Vance', roleKey: 'police_male', x0: -70, z0: -20, x1: -70, z1: 30, y: 0.08 },
+  { id: 'cop_harbor', name: 'Ofc. Cruz', roleKey: 'police_female', x0: 34, z0: -155, x1: 34, z1: -195, y: 0.28 },
 ];
 
 const WORKER_SCHEDULES = [
-  { role: 'construction', label: 'Construction Crew', x: -135, y: 0.1, z: -40, shirt: '#ff9f1c', pants: '#2d3748', hat: '#ffd86b', prop: 'hammer' },
-  { role: 'construction', label: 'Construction Crew', x: -132, y: 0.1, z: -36, shirt: '#ff9f1c', pants: '#2d3748', hat: '#ffd86b', prop: 'hammer' },
-  { role: 'dockworker', label: 'Harbor Dockworker', x: 40, y: 0.28, z: -168, shirt: '#e05b2c', pants: '#1f2937', hat: '#f5f5f5', prop: 'crate' },
-  { role: 'dockworker', label: 'Harbor Dockworker', x: 44, y: 0.28, z: -184, shirt: '#e05b2c', pants: '#1f2937', hat: '#f5f5f5', prop: 'crate' },
-  { role: 'paramedic', label: 'VCPD Paramedic', x: -160, y: 0.16, z: -26, shirt: '#f4f7fb', pants: '#1e3a5f', hat: '#1e3a5f', prop: 'medkit' },
-  { role: 'vendor', label: 'Boardwalk Street Vendor', x: 19, y: WORLD.curbHeight, z: 12, shirt: '#ff5e96', pants: '#222630', hat: '#ffffff', prop: 'cart' },
-  { role: 'vendor', label: 'Boardwalk Street Vendor', x: 19, y: WORLD.curbHeight, z: -56, shirt: '#3cf2ff', pants: '#222630', hat: '#ffffff', prop: 'cart' },
+  {
+    role: 'construction',
+    roleKey: 'construction',
+    label: 'Construction Crew',
+    x: -135,
+    y: 0.1,
+    z: -40,
+    yaw: 0.4,
+    palette: { skin: '#c98a63', jacket: '#f59e0b', shirt: '#f4f0ea', pants: '#2d3748', shoe: '#22242a', hair: '#1d1410', cap: '#ffd86b', stubbleAmount: 0.45 },
+    prop: null,
+  },
+  {
+    role: 'construction',
+    roleKey: 'construction',
+    label: 'Construction Crew',
+    x: -132,
+    y: 0.1,
+    z: -36,
+    yaw: -1.1,
+    palette: { skin: '#9d6242', jacket: '#ea580c', shirt: '#f4f0ea', pants: '#2d3748', shoe: '#22242a', hair: '#141110', cap: '#ffd86b', stubbleAmount: 0.5 },
+    prop: null,
+  },
+  {
+    role: 'dockworker',
+    roleKey: 'construction',
+    label: 'Harbor Dockworker',
+    x: 40,
+    y: 0.28,
+    z: -168,
+    yaw: 0,
+    palette: { skin: '#b87652', jacket: '#e05b2c', shirt: '#ece6dc', pants: '#1f2937', shoe: '#1a1d24', hair: '#1b1411', cap: '#f5f5f5', stubbleAmount: 0.4 },
+    prop: null,
+  },
+  {
+    role: 'dockworker',
+    roleKey: 'construction',
+    label: 'Harbor Dockworker',
+    x: 44,
+    y: 0.28,
+    z: -184,
+    yaw: Math.PI,
+    palette: { skin: '#d89d76', jacket: '#d97706', shirt: '#ece6dc', pants: '#1f2937', shoe: '#1a1d24', hair: '#2c1e16', cap: '#f5f5f5', stubbleAmount: 0.35 },
+    prop: null,
+  },
+  {
+    role: 'paramedic',
+    roleKey: 'companion_male',
+    label: 'VCPD Paramedic',
+    x: -160,
+    y: 0.16,
+    z: -26,
+    yaw: 1.57,
+    palette: { skin: '#d49572', jacket: '#1e3a5f', shirt: '#f4f7fb', pants: '#182b45', shoe: '#14161c', hair: '#1c1410', cap: '#1e3a5f', stubbleAmount: 0.2 },
+    prop: null,
+  },
+  {
+    role: 'vendor',
+    roleKey: 'companion_female',
+    label: 'Boardwalk Street Vendor',
+    x: 19,
+    y: WORLD.curbHeight,
+    z: 12,
+    yaw: -1.57,
+    palette: { skin: '#e0ad89', jacket: '#ff5e96', shirt: '#ffffff', pants: '#222630', shoe: '#e8e2da', hair: '#2a1a12', cap: '#ffffff', stubbleAmount: 0.0 },
+    prop: 'cart',
+  },
+  {
+    role: 'vendor',
+    roleKey: 'formal_female',
+    label: 'Boardwalk Street Vendor',
+    x: 19,
+    y: WORLD.curbHeight,
+    z: -56,
+    yaw: -1.57,
+    palette: { skin: '#a96844', jacket: '#23a6b8', shirt: '#ffffff', pants: '#222630', shoe: '#e8e2da', hair: '#141110', cap: '#ffffff', stubbleAmount: 0.0 },
+    prop: 'cart',
+  },
 ];
 
 /**
  * Sidewalk, Economy & Living World Interaction System:
- * - [H] Ask Help · [T] Street Task within 2.8m of any pedestrian
+ * - 100% real Rocketbox Police (`police_officer_male.glb`, `police_officer_female.glb`) & Worker
+ *   (`construction_worker_male.glb`, etc.) rigs with active AnimationMixer patrol/idle updates (ZERO voxel BoxGeometry cops!)
+ * - [H] Ask Help · [T] Street Task within 2.8m of any living pedestrian (guarded against `npc.dead` & `inVehicle`)
  * - [K] Playable Bank & Store Robberies + Ammu-Nation 3D Shooting Range Challenge
- * - Interactable VCPD Beat Officers patrolling routes ([E] Bribe $200, Report Crime +$150, Standoff +2★)
- * - Scheduled Living Workers & Playable [J] Freelance Jobs
+ * - Interactable VCPD Beat Officers ([E] Bribe $200 with live credits check, Report Crime +$150, Standoff +2★)
+ * - Playable [J] Freelance Jobs (guarded against `inVehicle`)
  */
 export class NpcInteractionSystem {
   constructor(scene, crowdManager, { onCreditsChange = null } = {}) {
@@ -221,9 +304,11 @@ export class NpcInteractionSystem {
     this._nearestCop = null;
     this._nearestRobbery = null;
     this._nearRange = false;
+    this._inVehicle = false;
     this._playerPos = null;
     this._tipCursor = 0;
     this._taskCursor = 0;
+    this._disposed = false;
 
     this._activeWaypoint = null;
     this._activeJob = null;
@@ -254,8 +339,7 @@ export class NpcInteractionSystem {
 
     this._buildBeaconVisuals();
     this._buildActivityPads();
-    this._spawnBeatOfficers();
-    this._spawnScheduledWorkers();
+    this._spawnBeatOfficersAndWorkers();
     this._buildHUD();
 
     this._onKeyDown = (e) => {
@@ -267,7 +351,9 @@ export class NpcInteractionSystem {
         }
         return;
       }
-      if (typeof window !== 'undefined' && window.__viceMenuLocked) return;
+      if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen)) return;
+      if (this._inVehicle) return;
+
       if (e.code === 'KeyH') {
         this._handleAskHelp();
       } else if (e.code === 'KeyT') {
@@ -333,106 +419,48 @@ export class NpcInteractionSystem {
     this.group.add(rangePad);
   }
 
-  _buildCharacterActor({ shirt, pants, hat, skin = '#d49a74', prop = null, isCop = false }) {
-    const root = new THREE.Group();
-    const skinMat = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.7 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: shirt, roughness: 0.65 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: pants, roughness: 0.78 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.55 });
+  _pickRigForRole(roleKey) {
+    const exact = getRocketboxRoleRig(roleKey);
+    if (exact && exact.hasSkeleton && !isMannequinRig(exact)) return exact;
 
-    const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
-    leftLeg.position.set(-0.11, 0.42, 0);
-    const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.78, 0.18), pantsMat);
-    rightLeg.position.set(0.11, 0.42, 0);
-
-    const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
-    shoeL.position.set(0, -0.38, 0.03);
-    leftLeg.add(shoeL);
-    const shoeR = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.24), shoeMat);
-    shoeR.position.set(0, -0.38, 0.03);
-    rightLeg.add(shoeR);
-
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.58, 0.25), shirtMat);
-    torso.position.set(0, 1.08, 0);
-
-    if (isCop) {
-      const badge = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.09, 0.03),
-        new THREE.MeshStandardMaterial({ color: '#ffd86b', metalness: 0.85, roughness: 0.2 })
-      );
-      badge.position.set(0.11, 0.12, 0.13);
-      const belt = new THREE.Mesh(
-        new THREE.BoxGeometry(0.47, 0.08, 0.27),
-        new THREE.MeshStandardMaterial({ color: '#14161c', roughness: 0.4 })
-      );
-      belt.position.set(0, -0.25, 0);
-      torso.add(badge, belt);
+    const wantFemale = /female/i.test(roleKey);
+    const fallbackDonor = wantFemale
+      ? (getCachedFemaleDonorRig() || getCachedMaleDonorRig())
+      : (getCachedMaleDonorRig() || getCachedFemaleDonorRig());
+    if (fallbackDonor && fallbackDonor.hasSkeleton && !isMannequinRig(fallbackDonor)) {
+      return fallbackDonor;
     }
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), skinMat);
-    head.position.set(0, 1.54, 0);
-
-    if (hat) {
-      const cap = new THREE.Mesh(
-        new THREE.BoxGeometry(0.29, 0.11, 0.31),
-        new THREE.MeshStandardMaterial({ color: hat, roughness: 0.55 })
-      );
-      cap.position.set(0, 0.14, 0.02);
-      head.add(cap);
-    }
-
-    const leftArmPivot = new THREE.Group();
-    leftArmPivot.position.set(-0.3, 1.32, 0);
-    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
-    leftArm.position.set(0, -0.24, 0);
-    leftArmPivot.add(leftArm);
-
-    const rightArmPivot = new THREE.Group();
-    rightArmPivot.position.set(0.3, 1.32, 0);
-    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), shirtMat);
-    rightArm.position.set(0, -0.24, 0);
-    rightArmPivot.add(rightArm);
-
-    if (prop === 'hammer') {
-      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.36), new THREE.MeshStandardMaterial({ color: '#6e472b' }));
-      handle.position.set(0, -0.5, 0.18);
-      const headTool = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.08), new THREE.MeshStandardMaterial({ color: '#9ba6b4', metalness: 0.85 }));
-      headTool.position.set(0, -0.5, 0.36);
-      rightArmPivot.add(handle, headTool);
-    } else if (prop === 'crate') {
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.35), new THREE.MeshStandardMaterial({ color: '#9c6e44', roughness: 0.8 }));
-      crate.position.set(0, 0.98, 0.34);
-      root.add(crate);
-    } else if (prop === 'medkit') {
-      const kit = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.1), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4 }));
-      kit.position.set(0, -0.52, 0.05);
-      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.11), new THREE.MeshBasicMaterial({ color: '#e62e3d' }));
-      cross.position.copy(kit.position);
-      rightArmPivot.add(kit, cross);
-    }
-
-    root.add(leftLeg, rightLeg, torso, head, leftArmPivot, rightArmPivot);
-    root.traverse((o) => {
-      if (o.isMesh) o.castShadow = true;
-    });
-    return { root, leftLeg, rightLeg, leftArmPivot, rightArmPivot, head };
+    const crowdRigs = (this.crowdManager?.baseRigs || []).filter((r) => r && r.hasSkeleton && !isMannequinRig(r));
+    return crowdRigs[0] || null;
   }
 
-  _spawnBeatOfficers() {
+  _spawnRocketboxBeatOfficers() {
+    if (this._disposed || this._beatOfficers.length > 0) return;
+
     for (const r of BEAT_OFFICER_ROUTES) {
-      const actor = this._buildCharacterActor({
-        shirt: '#1e3254',
-        pants: '#151c29',
-        hat: '#182742',
-        isCop: true,
+      const rig = this._pickRigForRole(r.roleKey);
+      if (!rig) continue;
+
+      const clone = cloneCharacterRig(rig, {
+        roleKey: r.roleKey,
+        attachAccessories: false,
       });
-      actor.root.position.set(r.x0, r.y, r.z0);
-      actor.root.name = `BeatOfficer_${r.id}`;
-      this.group.add(actor.root);
+      const gy = sampleGroundHeight(r.x0, r.z0);
+      clone.pivot.position.set(r.x0, gy, r.z0);
+      clone.pivot.name = `BeatOfficer_${r.id}`;
+      this.group.add(clone.pivot);
+
+      const animator = new CharacterAnimator(clone.pivot, clone.clips);
+      animator.play('walk', { fadeDuration: 0, timeScale: 0.95 });
+      animator.randomizePhase();
+      animator.update(0.016);
 
       this._beatOfficers.push({
         ...r,
-        actor,
+        clone,
+        root: clone.pivot,
+        animator,
         t: Math.random(),
         dir: 1,
         paused: 0,
@@ -440,37 +468,72 @@ export class NpcInteractionSystem {
     }
   }
 
-  _spawnScheduledWorkers() {
+  _spawnRocketboxWorkers() {
+    if (this._disposed || this._scheduledWorkers.length > 0) return;
+
     for (const [idx, w] of WORKER_SCHEDULES.entries()) {
-      const actor = this._buildCharacterActor({
-        shirt: w.shirt,
-        pants: w.pants,
-        hat: w.hat,
-        prop: w.prop,
+      const rig = this._pickRigForRole(w.roleKey);
+      if (!rig) continue;
+
+      const clone = cloneCharacterRig(rig, {
+        roleKey: `worker_${w.role}`,
+        customPalette: w.palette,
+        attachAccessories: false,
       });
-      actor.root.position.set(w.x, w.y, w.z);
-      actor.root.name = `ScheduledWorker_${w.role}_${idx}`;
-      this.group.add(actor.root);
+      const gy = sampleGroundHeight(w.x, w.z);
+      clone.pivot.position.set(w.x, gy, w.z);
+      clone.pivot.rotation.y = w.yaw || 0;
+      clone.pivot.name = `ScheduledWorker_${w.role}_${idx}`;
+      this.group.add(clone.pivot);
+
+      const animator = new CharacterAnimator(clone.pivot, clone.clips);
+      const startState = w.role === 'dockworker'
+        ? 'walk'
+        : (animator.actions.agree ? 'agree' : 'idle');
+      animator.play(startState, { fadeDuration: 0, timeScale: 1 });
+      animator.randomizePhase();
+      animator.update(0.016);
 
       if (w.prop === 'cart') {
         const cart = new THREE.Mesh(
           new THREE.BoxGeometry(1.4, 1.0, 0.9),
           new THREE.MeshStandardMaterial({ color: '#e8eef5', roughness: 0.35 })
         );
-        cart.position.set(w.x - 1.1, w.y + 0.5, w.z);
+        cart.position.set(w.x - 1.1, gy + 0.5, w.z);
+        cart.castShadow = true;
+        cart.receiveShadow = true;
         const canopy = new THREE.Mesh(
           new THREE.BoxGeometry(1.6, 0.14, 1.1),
-          new THREE.MeshStandardMaterial({ color: w.shirt, roughness: 0.5 })
+          new THREE.MeshStandardMaterial({ color: w.palette.jacket, roughness: 0.5 })
         );
-        canopy.position.set(w.x - 1.1, w.y + 1.9, w.z);
+        canopy.position.set(w.x - 1.1, gy + 1.9, w.z);
+        canopy.castShadow = true;
         this.group.add(cart, canopy);
       }
 
       this._scheduledWorkers.push({
         ...w,
-        actor,
+        baseY: gy,
+        clone,
+        root: clone.pivot,
+        animator,
         phase: idx * 1.3,
       });
+    }
+  }
+
+  _spawnBeatOfficersAndWorkers() {
+    this._spawnRocketboxBeatOfficers();
+    this._spawnRocketboxWorkers();
+
+    if (this._beatOfficers.length === 0 || this._scheduledWorkers.length === 0) {
+      preloadRocketboxCast()
+        .then(() => {
+          if (this._disposed) return;
+          this._spawnRocketboxBeatOfficers();
+          this._spawnRocketboxWorkers();
+        })
+        .catch(() => {});
     }
   }
 
@@ -499,23 +562,20 @@ export class NpcInteractionSystem {
     this._beaconBeam = new THREE.Mesh(beamGeo, this._beaconBeamMat);
     this._beaconBeam.visible = false;
 
+    // Sleek holographic tactical marker for Street Bounty (zero blocky voxel bodies)
     const bountyGroup = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.9, 0.26),
-      new THREE.MeshStandardMaterial({ color: '#d82b3f', roughness: 0.55 })
-    );
-    body.position.y = 0.95;
-    const head = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.28, 0.28),
-      new THREE.MeshStandardMaterial({ color: '#c48d68', roughness: 0.65 })
-    );
-    head.position.y = 1.62;
-    const halo = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.25, 0),
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.52, 0.04, 8, 24),
       new THREE.MeshBasicMaterial({ color: '#ff3b4e' })
     );
-    halo.position.y = 2.25;
-    bountyGroup.add(body, head, halo);
+    outerRing.rotation.x = Math.PI * 0.5;
+    outerRing.position.y = 0.25;
+    const halo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshBasicMaterial({ color: '#ff3b4e', wireframe: true })
+    );
+    halo.position.y = 2.05;
+    bountyGroup.add(outerRing, halo);
     bountyGroup.visible = false;
     this._bountyTargetMesh = bountyGroup;
 
@@ -774,6 +834,12 @@ export class NpcInteractionSystem {
 
   _openOfficerModal(cop) {
     cop.paused = 6.0;
+    if (this._playerPos && cop.root) {
+      const dx = this._playerPos.x - cop.root.position.x;
+      const dz = this._playerPos.z - cop.root.position.z;
+      cop.root.rotation.y = Math.atan2(dx, dz);
+    }
+
     this._openModal(
       `VCPD PATROL — ${cop.name.toUpperCase()}`,
       'Vice City Police Department · Street Beat Interaction',
@@ -806,10 +872,6 @@ export class NpcInteractionSystem {
           return row;
         };
 
-        const currentCredits = typeof window !== 'undefined' && typeof window.__viceCredits === 'number'
-          ? window.__viceCredits
-          : this.credits;
-
         grid.append(
           makeAction(
             'Bribe Officer ($200)',
@@ -817,12 +879,16 @@ export class NpcInteractionSystem {
             'PAY $200',
             'rgba(116,255,186,0.6)',
             () => {
-              if (currentCredits < 200) {
+              // Read live credits at click time (avoids stale closure)
+              const liveCredits = typeof window !== 'undefined' && typeof window.__viceCredits === 'number'
+                ? window.__viceCredits
+                : this.credits;
+              if (liveCredits < 200) {
                 this._showDialogue(`${cop.name.toUpperCase()}: "Nice try, pal. Come back with $200."`, 'rgba(255,95,95,0.85)');
                 return;
               }
               this._awardCredits(-200, 'VCPD Officer Bribe');
-              window.dispatchEvent(new CustomEvent('vice:wanted-cooldown', { detail: { stars: 5 } }));
+              window.dispatchEvent(new CustomEvent('vice:wanted-cooldown', { detail: { stars: 5, clear: true } }));
               this._showDialogue(`${cop.name.toUpperCase()}: "Pleasure doing business. Dispatch cleared."`, 'rgba(116,255,186,0.85)');
               this._playChime(true);
             }
@@ -859,6 +925,7 @@ export class NpcInteractionSystem {
   }
 
   _openJobsModal() {
+    if (this._inVehicle) return;
     this._openModal(
       'VICE CITY FREELANCE, ROBBERIES & RANGE [J]',
       'Accept Freelance Jobs, Mark Bank/Store Robberies, or Visit Ammu-Nation Range',
@@ -1035,7 +1102,7 @@ export class NpcInteractionSystem {
   }
 
   _turnNpcTowardPlayer(npc) {
-    if (!npc || !this._playerPos) return;
+    if (!npc || npc.dead || !this._playerPos) return;
     const dx = this._playerPos.x - npc.pivot.position.x;
     const dz = this._playerPos.z - npc.pivot.position.z;
     npc.yaw = Math.atan2(dx, dz);
@@ -1051,7 +1118,7 @@ export class NpcInteractionSystem {
   }
 
   _handleAskHelp() {
-    if (!this._nearestNpc) return;
+    if (this._inVehicle || !this._nearestNpc || this._nearestNpc.dead) return;
     this._turnNpcTowardPlayer(this._nearestNpc);
 
     let chosen = null;
@@ -1084,7 +1151,7 @@ export class NpcInteractionSystem {
   }
 
   _handleStartTask() {
-    if (!this._nearestNpc) return;
+    if (this._inVehicle || !this._nearestNpc || this._nearestNpc.dead) return;
     this._turnNpcTowardPlayer(this._nearestNpc);
 
     const tmpl = SIDE_TASK_TEMPLATES[this._taskCursor % SIDE_TASK_TEMPLATES.length];
@@ -1152,14 +1219,18 @@ export class NpcInteractionSystem {
     const safeDt = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     const safeElapsed = Number.isFinite(elapsed) ? elapsed : 0;
     this._playerPos = playerPos;
+    this._inVehicle = Boolean(inVehicle);
 
-    // Tick robbery cooldowns
+    if (this._beatOfficers.length === 0 || this._scheduledWorkers.length === 0) {
+      this._spawnRocketboxBeatOfficers();
+      this._spawnRocketboxWorkers();
+    }
+
     for (const [k, v] of this._robberyCooldowns.entries()) {
       if (v - safeDt <= 0) this._robberyCooldowns.delete(k);
       else this._robberyCooldowns.set(k, v - safeDt);
     }
 
-    // Active Robbery Loop
     if (this._activeRobbery && playerPos) {
       const { site } = this._activeRobbery;
       const dist = Math.hypot(playerPos.x - site.x, playerPos.z - site.z);
@@ -1187,7 +1258,6 @@ export class NpcInteractionSystem {
       }
     }
 
-    // Active Shooting Range Session
     if (this._rangeSession) {
       this._rangeSession.timeLeft -= safeDt;
       for (const t of this._rangeTargets) {
@@ -1210,10 +1280,9 @@ export class NpcInteractionSystem {
       }
     }
 
-    // Detect near robbery / shooting range pads
     let nearRobbery = null;
     let nearRange = false;
-    if (playerPos && !inVehicle) {
+    if (playerPos && !this._inVehicle) {
       for (const site of ROBBERY_SITES) {
         const d = Math.hypot(playerPos.x - site.x, playerPos.z - site.z);
         if (d < 4.2 && Math.abs(playerPos.y - site.y) < 3.0) {
@@ -1229,35 +1298,30 @@ export class NpcInteractionSystem {
     this._nearestRobbery = nearRobbery;
     this._nearRange = nearRange;
 
-    // 1. Animate VCPD Beat Officers patrolling routes
+    // 1. Animate Real Rocketbox VCPD Beat Officers patrolling routes
     let nearestCop = null;
     let bestCopDist = 3.0;
     for (const cop of this._beatOfficers) {
       if (cop.paused > 0) {
         cop.paused -= safeDt;
-        cop.actor.leftLeg.rotation.x *= 0.85;
-        cop.actor.rightLeg.rotation.x *= 0.85;
-        cop.actor.leftArmPivot.rotation.x *= 0.85;
-        cop.actor.rightArmPivot.rotation.x *= 0.85;
+        cop.animator.play('idle', { fadeDuration: 0.22, timeScale: 1 });
       } else {
         cop.t += cop.dir * safeDt * 0.08;
         if (cop.t >= 1) { cop.t = 1; cop.dir = -1; }
         if (cop.t <= 0) { cop.t = 0; cop.dir = 1; }
         const cx = THREE.MathUtils.lerp(cop.x0, cop.x1, cop.t);
         const cz = THREE.MathUtils.lerp(cop.z0, cop.z1, cop.t);
+        const cy = sampleGroundHeight(cx, cz);
         const yaw = Math.atan2((cop.x1 - cop.x0) * cop.dir, (cop.z1 - cop.z0) * cop.dir);
-        cop.actor.root.position.set(cx, cop.y, cz);
-        cop.actor.root.rotation.y = yaw;
-        const swing = Math.sin(safeElapsed * 5.2) * 0.42;
-        cop.actor.leftLeg.rotation.x = swing;
-        cop.actor.rightLeg.rotation.x = -swing;
-        cop.actor.leftArmPivot.rotation.x = -swing * 0.7;
-        cop.actor.rightArmPivot.rotation.x = swing * 0.7;
+        cop.root.position.set(cx, cy, cz);
+        cop.root.rotation.y = yaw;
+        cop.animator.play('walk', { fadeDuration: 0.22, timeScale: 0.95 });
       }
+      cop.animator.update(safeDt);
 
-      if (playerPos && !inVehicle) {
-        const d = Math.hypot(cop.actor.root.position.x - playerPos.x, cop.actor.root.position.z - playerPos.z);
-        if (d < bestCopDist && Math.abs(cop.actor.root.position.y - playerPos.y) < 2.2) {
+      if (playerPos && !this._inVehicle) {
+        const d = Math.hypot(cop.root.position.x - playerPos.x, cop.root.position.z - playerPos.z);
+        if (d < bestCopDist && Math.abs(cop.root.position.y - playerPos.y) < 2.2) {
           bestCopDist = d;
           nearestCop = cop;
         }
@@ -1265,33 +1329,33 @@ export class NpcInteractionSystem {
     }
     this._nearestCop = nearestCop;
 
-    // 2. Animate Scheduled Living Workers
+    // 2. Animate Real Rocketbox Scheduled Living Workers
     for (const w of this._scheduledWorkers) {
       const t = safeElapsed + w.phase;
-      if (w.role === 'construction') {
-        w.actor.rightArmPivot.rotation.x = -0.9 + Math.sin(t * 7.5) * 0.55;
-      } else if (w.role === 'dockworker') {
-        w.actor.root.position.z = w.z + Math.sin(t * 0.9) * 3.2;
-        w.actor.root.rotation.y = Math.cos(t * 0.9) >= 0 ? 0 : Math.PI;
-        const leg = Math.sin(t * 5.0) * 0.38;
-        w.actor.leftLeg.rotation.x = leg;
-        w.actor.rightLeg.rotation.x = -leg;
-      } else if (w.role === 'paramedic') {
-        w.actor.head.rotation.y = Math.sin(t * 1.1) * 0.4;
-      } else if (w.role === 'vendor') {
-        w.actor.leftArmPivot.rotation.x = -0.5 + Math.sin(t * 2.5) * 0.25;
-        w.actor.rightArmPivot.rotation.x = -0.5 - Math.sin(t * 2.5) * 0.25;
+      if (w.role === 'dockworker') {
+        const nz = w.z + Math.sin(t * 0.45) * 3.2;
+        const ny = sampleGroundHeight(w.x, nz);
+        w.root.position.set(w.x, ny, nz);
+        w.root.rotation.y = Math.cos(t * 0.45) >= 0 ? 0 : Math.PI;
+        w.animator.play('walk', { fadeDuration: 0.25, timeScale: 0.9 });
+      } else {
+        const state = (w.role === 'vendor' || w.role === 'construction') && w.animator.actions.agree
+          ? (Math.sin(t * 0.7) > 0.1 ? 'agree' : 'idle')
+          : 'idle';
+        w.animator.play(state, { fadeDuration: 0.28, timeScale: 1 });
       }
+      w.animator.update(safeDt);
     }
 
-    // 3. Nearest Sidewalk Pedestrian for [H]/[T]
+    // 3. Nearest living Sidewalk Pedestrian for [H]/[T]/[J]
     const npcs = this.crowdManager?.npcs || [];
     let nearest = null;
     let bestDist = 2.8;
 
-    if (playerPos && !inVehicle) {
+    if (playerPos && !this._inVehicle) {
       for (let i = 0; i < npcs.length; i++) {
         const npc = npcs[i];
+        if (!npc?.pivot || !npc.pivot.visible || npc.dead) continue;
         const dx = npc.pivot.position.x - playerPos.x;
         const dz = npc.pivot.position.z - playerPos.z;
         const dy = Math.abs(npc.pivot.position.y - playerPos.y);
@@ -1324,8 +1388,8 @@ export class NpcInteractionSystem {
 
       if (this._bountyTargetMesh.visible) {
         this._bountyTargetMesh.rotation.y = safeElapsed * 1.4;
-        const halo = this._bountyTargetMesh.children[2];
-        if (halo) halo.position.y = 2.25 + Math.sin(safeElapsed * 4.0) * 0.14;
+        const halo = this._bountyTargetMesh.children[1];
+        if (halo) halo.position.y = 2.05 + Math.sin(safeElapsed * 4.0) * 0.16;
       }
 
       if (this._trackerEl) {
@@ -1369,6 +1433,7 @@ export class NpcInteractionSystem {
   }
 
   getPrompt() {
+    if (this._inVehicle) return null;
     if (this._nearRange && !this._rangeSession) {
       return { key: 'K', text: `SHOOTING RANGE (BEST ${this._rangeHighScore}) · [J] JOBS` };
     }
@@ -1378,13 +1443,14 @@ export class NpcInteractionSystem {
     if (this._nearestCop) {
       return { key: 'E', text: `${this._nearestCop.name.toUpperCase()} · [J] JOBS` };
     }
-    if (this._nearestNpc) {
+    if (this._nearestNpc && !this._nearestNpc.dead) {
       return { key: 'H/T/J', text: 'HELP · TASK · JOBS' };
     }
     return null;
   }
 
   dispose() {
+    this._disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('mousedown', this._onMouseDownRange);
@@ -1392,9 +1458,20 @@ export class NpcInteractionSystem {
     }
     this._clearRangeTargets();
     this._closeModal();
+    for (const cop of this._beatOfficers) {
+      cop.animator?.dispose?.();
+      cop.clone?.dispose?.();
+    }
+    this._beatOfficers = [];
+    for (const w of this._scheduledWorkers) {
+      w.animator?.dispose?.();
+      w.clone?.dispose?.();
+    }
+    this._scheduledWorkers = [];
     if (this._audioCtx && this._audioCtx.state !== 'closed') {
       this._audioCtx.close().catch(() => {});
-    }    this._dialogueEl?.remove();
+    }
+    this._dialogueEl?.remove();
     this._trackerEl?.remove();
     this.group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();

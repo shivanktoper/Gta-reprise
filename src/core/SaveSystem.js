@@ -18,6 +18,21 @@ export const DEFAULT_SETTINGS = {
   cameraSensitivity: 1.0,
 };
 
+function normalizeSlotId(slotId) {
+  if (slotId === 0 || slotId === '0') return 'slot1';
+  if (slotId === 1 || slotId === '1') return 'slot2';
+  if (slotId === 2 || slotId === '2') return 'slot3';
+  if (typeof slotId === 'string' && SAVE_SLOTS.includes(slotId)) return slotId;
+  return null;
+}
+
+function normalizeVolumeValue(v, fallback = 0.8) {
+  let num = Number(v);
+  if (!Number.isFinite(num)) return fallback;
+  if (num > 1) num = num / 100;
+  return THREE.MathUtils.clamp(num, 0, 1);
+}
+
 function safeReadStorage(key) {
   try {
     const raw = window.localStorage.getItem(key);
@@ -58,18 +73,52 @@ function serializeMapOrObj(src) {
   return {};
 }
 
+function extractUnlockedWeapons(combat) {
+  if (!combat) return [];
+  if (combat.unlocked instanceof Set) {
+    return Array.from(combat.unlocked);
+  }
+  if (Array.isArray(combat.unlocked)) {
+    return [...combat.unlocked];
+  }
+  if (combat.unlocked && typeof combat.unlocked === 'object') {
+    return Object.keys(combat.unlocked)
+      .filter((k) => Boolean(combat.unlocked[k]))
+      .map((k) => {
+        const n = Number(k);
+        return Number.isFinite(n) && String(n) === k ? n : k;
+      });
+  }
+  if (combat.unlockedWeapons instanceof Set) {
+    return Array.from(combat.unlockedWeapons);
+  }
+  if (Array.isArray(combat.unlockedWeapons)) {
+    return [...combat.unlockedWeapons];
+  }
+  if (combat.weapons && typeof combat.weapons === 'object') {
+    return Object.keys(combat.weapons).filter((w) => combat.weapons[w]?.unlocked);
+  }
+  return [];
+}
+
 /**
  * 3-Slot Manual Save/Load + Autosave & Persistent Settings Manager:
- * Persists wallet, owned properties, customized vehicles, wardrobe, 50-mission progress,
- * medals, moral choices, world time/weather, protagonist positions, and user audio/GFX/camera settings.
+ * - Supports both 0..2 numeric/string indices and 'autosave' | 'slot1' | 'slot2' | 'slot3'
+ * - Persists wallet, owned properties, customized vehicles, wardrobe, unlocked weapons,
+ *   50-mission progress, medals, moral choices, world time/weather, and protagonist positions.
  */
 export class SaveSystem {
   constructor() {
     this._autosaveCooldown = 90;
   }
 
+  normalizeSlotId(slotId) {
+    return normalizeSlotId(slotId);
+  }
+
   getSlotKey(slotId) {
-    return `${SAVE_KEY_PREFIX}${slotId}`;
+    const canonical = normalizeSlotId(slotId);
+    return canonical ? `${SAVE_KEY_PREFIX}${canonical}` : null;
   }
 
   loadSettings() {
@@ -80,32 +129,28 @@ export class SaveSystem {
         volumes: { ...DEFAULT_SETTINGS.volumes },
       };
     }
+    const cleanVols = {};
+    for (const [k, defVal] of Object.entries(DEFAULT_SETTINGS.volumes)) {
+      cleanVols[k] = normalizeVolumeValue(stored.volumes?.[k], defVal);
+    }
+    const rawSens = stored.cameraSensitivity ?? stored.cameraSens ?? 1.0;
     return {
-      volumes: {
-        ...DEFAULT_SETTINGS.volumes,
-        ...(stored.volumes || {}),
-      },
+      volumes: cleanVols,
       quality: ['high', 'medium', 'low'].includes(stored.quality) ? stored.quality : 'high',
-      cameraSensitivity: THREE.MathUtils.clamp(
-        Number(stored.cameraSensitivity) || 1.0,
-        0.3,
-        2.5
-      ),
+      cameraSensitivity: THREE.MathUtils.clamp(Number(rawSens) || 1.0, 0.3, 2.5),
     };
   }
 
   saveSettings(settings) {
+    const cleanVols = {};
+    for (const [k, defVal] of Object.entries(DEFAULT_SETTINGS.volumes)) {
+      cleanVols[k] = normalizeVolumeValue(settings?.volumes?.[k], defVal);
+    }
+    const rawSens = settings?.cameraSensitivity ?? settings?.cameraSens ?? 1.0;
     const clean = {
-      volumes: {
-        ...DEFAULT_SETTINGS.volumes,
-        ...(settings?.volumes || {}),
-      },
+      volumes: cleanVols,
       quality: ['high', 'medium', 'low'].includes(settings?.quality) ? settings.quality : 'high',
-      cameraSensitivity: THREE.MathUtils.clamp(
-        Number(settings?.cameraSensitivity) || 1.0,
-        0.3,
-        2.5
-      ),
+      cameraSensitivity: THREE.MathUtils.clamp(Number(rawSens) || 1.0, 0.3, 2.5),
     };
     safeWriteStorage(SETTINGS_KEY, clean);
     return clean;
@@ -113,6 +158,7 @@ export class SaveSystem {
 
   gatherGameState(game, slotId = 'slot1') {
     if (!game) return null;
+    const canonicalSlot = normalizeSlotId(slotId) || 'slot1';
     const active = game.player?.getActive?.();
     const allChars = game.player?.getAll?.() || [];
     const positions = {};
@@ -134,7 +180,10 @@ export class SaveSystem {
     const completedIds = completedSet ? Array.from(completedSet) : [];
     const medals = serializeMapOrObj(game.missions?.medals || game.missions?.missionMedals);
     const moralChoices = serializeMapOrObj(
-      game.missions?.moralChoices || game.missions?.choices || game.cutscene?.choices
+      game.cutscene?.exportChoices?.() ||
+        game.missions?.moralChoices ||
+        game.missions?.choices ||
+        game.cutscene?.choices
     );
 
     const activePos = active?.pivot?.position || carPos;
@@ -142,10 +191,12 @@ export class SaveSystem {
       ? game._getRegionAt(activePos.x, activePos.z)
       : 'OCEAN DRIVE';
 
+    const ownershipExport = game.ownership?.exportState?.() || null;
+
     const now = new Date();
     return {
       version: SAVE_VERSION,
-      slotId,
+      slotId: canonicalSlot,
       timestamp: now.getTime(),
       formattedDate: now.toLocaleString(undefined, {
         month: 'short',
@@ -167,11 +218,7 @@ export class SaveSystem {
         armor: Math.round(game.combat?.armor ?? 50),
         stamina: Math.round(game.combat?.stamina ?? 100),
         currentWeapon: game.combat?.currentSlot || 'FISTS',
-        unlockedWeapons: game.combat?.unlockedWeapons
-          ? Array.from(game.combat.unlockedWeapons)
-          : game.combat?.weapons
-            ? Object.keys(game.combat.weapons).filter((w) => game.combat.weapons[w]?.unlocked)
-            : [],
+        unlockedWeapons: extractUnlockedWeapons(game.combat),
       },
       vehicle: {
         pos: { x: +carPos.x.toFixed(3), y: +carPos.y.toFixed(3), z: +carPos.z.toFixed(3) },
@@ -186,7 +233,8 @@ export class SaveSystem {
         ownedVehicles: Array.isArray(game.ownership?.state?.ownedVehicles)
           ? [...game.ownership.state.ownedVehicles]
           : [],
-        equippedOutfit: game.ownership?.state?.equippedOutfit || 'default',
+        equippedOutfit: game.ownership?.state?.equippedOutfit || 'streetwear',
+        fullState: ownershipExport,
       },
       missions: {
         activeMissionId: game.missions?.activeMission?.id || null,
@@ -203,17 +251,31 @@ export class SaveSystem {
   }
 
   saveSlot(slotId, game) {
-    if (!SAVE_SLOTS.includes(slotId)) return null;
-    const payload = this.gatherGameState(game, slotId);
+    const canonical = normalizeSlotId(slotId);
+    if (!canonical) return null;
+    const payload = this.gatherGameState(game, canonical);
     if (!payload) return null;
-    const ok = safeWriteStorage(this.getSlotKey(slotId), payload);
+    const ok = safeWriteStorage(this.getSlotKey(canonical), payload);
     return ok ? payload : null;
   }
 
+  writeSlot(slotId, payload) {
+    const canonical = normalizeSlotId(slotId);
+    if (!canonical || !payload || typeof payload !== 'object') return false;
+    const wrapped = {
+      version: SAVE_VERSION,
+      slotId: canonical,
+      timestamp: payload.timestamp || payload.savedAt || Date.now(),
+      ...payload,
+    };
+    return safeWriteStorage(this.getSlotKey(canonical), wrapped);
+  }
+
   readSlot(slotId) {
-    if (!SAVE_SLOTS.includes(slotId)) return null;
-    const data = safeReadStorage(this.getSlotKey(slotId));
-    if (!data || data.version !== SAVE_VERSION) return null;
+    const canonical = normalizeSlotId(slotId);
+    if (!canonical) return null;
+    const data = safeReadStorage(this.getSlotKey(canonical));
+    if (!data || (data.version !== undefined && data.version !== SAVE_VERSION)) return null;
     return data;
   }
 
@@ -226,14 +288,22 @@ export class SaveSystem {
   }
 
   deleteSlot(slotId) {
-    if (!SAVE_SLOTS.includes(slotId)) return false;
-    return safeRemoveStorage(this.getSlotKey(slotId));
+    const canonical = normalizeSlotId(slotId);
+    if (!canonical) return false;
+    return safeRemoveStorage(this.getSlotKey(canonical));
   }
 
   applyGameState(game, data) {
     if (!game || !data) return false;
 
-    // 1. Disembark vehicle cleanly before restoring world positions
+    // 1. Disembark vehicle or craft cleanly before restoring world positions
+    if (game.aircraftWatercraft?.isPiloting) {
+      const craftRes = game.aircraftWatercraft.exit?.();
+      if (craftRes?.driver) {
+        craftRes.driver.pivot.visible = true;
+        craftRes.driver.inVehicle = false;
+      }
+    }
     if (game.vehicle?.state === 'driving' || game.vehicle?.state === 'entering') {
       const res = game.vehicle.exit();
       if (res?.driver) {
@@ -243,8 +313,9 @@ export class SaveSystem {
     }
 
     // 2. Restore wallet
-    if (typeof data.wallet?.credits === 'number') {
-      game.credits = Math.max(0, Math.round(data.wallet.credits));
+    const savedCredits = data.wallet?.credits ?? data.credits;
+    if (typeof savedCredits === 'number') {
+      game.credits = Math.max(0, Math.round(savedCredits));
       window.__viceCredits = game.credits;
       window.dispatchEvent(
         new CustomEvent('vice:credits-changed', { detail: { total: game.credits, delta: 0 } })
@@ -269,21 +340,45 @@ export class SaveSystem {
       }
       game._updateCharacterBadge?.(game.player.getActive?.());
       game.player.snapCameraToActive?.();
+    } else if (data.pos && game.player?.getActive) {
+      const active = game.player.getActive();
+      if (active && data.characterKey && active.key !== data.characterKey) {
+        game.player.switchCharacter?.();
+      }
+      const ch = game.player.getActive();
+      if (ch) {
+        ch.pivot.position.set(data.pos.x, data.pos.y, data.pos.z);
+        ch.yaw = data.pos.yaw || 0;
+        ch.vel?.set?.(0, 0, 0);
+        game._updateCharacterBadge?.(ch);
+        game.player.snapCameraToActive?.();
+      }
     }
 
-    // 4. Restore vitals & weapons
+    // 4. Restore vitals & weapons (handling combat.unlocked properly)
     if (game.combat) {
-      if (typeof data.player?.health === 'number') game.combat.health = data.player.health;
-      if (typeof data.player?.armor === 'number') game.combat.armor = data.player.armor;
-      if (typeof data.player?.stamina === 'number') game.combat.stamina = data.player.stamina;
+      const hp = data.player?.health ?? data.health;
+      const ap = data.player?.armor ?? data.armor;
+      const stm = data.player?.stamina ?? data.stamina;
+      if (typeof hp === 'number') game.combat.health = hp;
+      if (typeof ap === 'number') game.combat.armor = ap;
+      if (typeof stm === 'number') game.combat.stamina = stm;
+
       if (Array.isArray(data.player?.unlockedWeapons)) {
         for (const w of data.player.unlockedWeapons) {
-          game.combat.unlockWeapon?.(w);
+          game.combat.unlockWeapon?.(w, 60);
+          if (game.combat.unlocked instanceof Set) {
+            game.combat.unlocked.add(w);
+          } else if (game.combat.unlocked && typeof game.combat.unlocked === 'object' && !Array.isArray(game.combat.unlocked)) {
+            game.combat.unlocked[w] = true;
+          }
         }
       }
-      if (data.player?.currentWeapon && game.combat.selectWeapon) {
+      if (data.player?.currentWeapon !== undefined && game.combat.selectWeapon) {
         game.combat.selectWeapon(data.player.currentWeapon);
       }
+      game.combat._emitSurvival?.();
+      game.combat._refreshHUD?.();
     }
 
     // 5. Restore customized supercar
@@ -314,16 +409,20 @@ export class SaveSystem {
     }
 
     // 6. Restore ownership & wardrobe
-    if (data.ownership && game.ownership?.state) {
+    if (data.ownership?.fullState && game.ownership?.importState) {
+      game.ownership.importState(data.ownership.fullState);
+    } else if (data.ownership && game.ownership?.state) {
       game.ownership.state.ownedProperties = Array.isArray(data.ownership.ownedProperties)
         ? [...data.ownership.ownedProperties]
         : [];
       game.ownership.state.ownedVehicles = Array.isArray(data.ownership.ownedVehicles)
         ? [...data.ownership.ownedVehicles]
         : [];
-      game.ownership.state.equippedOutfit = data.ownership.equippedOutfit || 'default';
+      game.ownership.state.equippedOutfit = data.ownership.equippedOutfit || 'streetwear';
       game.ownership.applyEquippedOutfit?.(game.ownership.state.equippedOutfit);
       game.ownership.refreshOwnershipMarkers?.();
+    } else if (data.ownershipState && game.ownership?.importState) {
+      game.ownership.importState(data.ownershipState);
     }
 
     // 7. Restore 50-mission progress, medals & moral choices
@@ -331,7 +430,7 @@ export class SaveSystem {
       if (game.missions.completed instanceof Set) {
         game.missions.completed.clear();
         for (const id of data.missions.completedIds || []) {
-          game.missions.completed.add(id);
+          game.missions.completed.add(Number(id) || id);
         }
       }
       if (data.missions.medals) {
@@ -345,6 +444,7 @@ export class SaveSystem {
         }
       }
       if (data.missions.moralChoices) {
+        game.cutscene?.importChoices?.(data.missions.moralChoices);
         if (game.missions.moralChoices instanceof Map) {
           game.missions.moralChoices.clear();
           for (const [k, v] of Object.entries(data.missions.moralChoices)) {
@@ -354,26 +454,32 @@ export class SaveSystem {
           game.missions.moralChoices = { ...data.missions.moralChoices };
         }
       }
-      if (data.missions.activeMissionId && !game.missions.activeMission) {
-        game.missions.startMission?.(data.missions.activeMissionId, { silent: true });
+      if (data.missions.activeMissionId) {
+        game.missions.startMission?.(data.missions.activeMissionId, { silentIntro: true, silent: true });
       }
+    } else if (data.missionProgress) {
+      game.missions?.importProgress?.(data.missionProgress);
+      if (data.choices) game.cutscene?.importChoices?.(data.choices);
     }
 
     // 8. Restore world clock, weather & wetness
-    if (data.world) {
-      if (typeof data.world.clockHours === 'number') {
-        game.clockHours = data.world.clockHours;
-        game.weatherTime?.setTime?.(game.clockHours);
+    const savedClock = data.world?.clockHours ?? data.clockHours;
+    if (typeof savedClock === 'number') {
+      game.clockHours = savedClock;
+      if (typeof game.weatherTime?.setTime === 'function') {
+        game.weatherTime.setTime(game.clockHours);
+      } else {
+        game.weatherTime?.setTimeOfDay?.(game.clockHours);
       }
-      if (data.world.weather) {
-        game.weatherTime?.setWeather?.(data.world.weather, true);
-        game.weatherLabel = String(data.world.weather).toUpperCase();
-      }
-      if (typeof data.world.wetness === 'number' && game.weatherTime) {
-        game.weatherTime.wetness = data.world.wetness;
-        if (game.weatherTime.sharedUniforms?.uWetness) {
-          game.weatherTime.sharedUniforms.uWetness.value = data.world.wetness;
-        }
+    }
+    if (data.world?.weather) {
+      game.weatherTime?.setWeather?.(data.world.weather, true);
+      game.weatherLabel = String(data.world.weather).toUpperCase();
+    }
+    if (typeof data.world?.wetness === 'number' && game.weatherTime) {
+      game.weatherTime.wetness = data.world.wetness;
+      if (game.weatherTime.sharedUniforms?.uWetness) {
+        game.weatherTime.sharedUniforms.uWetness.value = data.world.wetness;
       }
     }
 
@@ -392,7 +498,8 @@ export class SaveSystem {
   }
 
   tickAutosave(dt, game) {
-    this._autosaveCooldown -= dt;
+    if (!game || game.pauseOpen) return;
+    this._autosaveCooldown -= Math.min(dt || 0, 0.2);
     if (this._autosaveCooldown <= 0) {
       this._autosaveCooldown = 90;
       this.saveSlot('autosave', game);

@@ -1,3 +1,4 @@
+
 import * as THREE from 'three';
 import {
   buildSemanticBoneMap,
@@ -46,6 +47,7 @@ function isNpcAliveAndVisible(npc) {
 
 /**
  * Controls the B-key Radial Emote Wheel (1-6) with zero-lag GPU-composited toggling,
+ * strict guards blocking the wheel while driving, flying, swimming, or inside modals,
  * hidden/none display when closed so CombatSystem never blocks shooting,
  * pre-allocated DOM nodes & smartphone prop materials (with complete GPU cleanup on dispose),
  * rig-agnostic forward bone aiming, reactive NPC Vice Wave responses within 10m,
@@ -85,6 +87,36 @@ export class EmoteController {
     this._mLook = new THREE.Matrix4();
 
     this._buildUI();
+  }
+
+  _isBlocked(ch = this.activeCharacter) {
+    if (ch && (ch.inVehicle || ch.swimming || ch.dead)) return true;
+    if (typeof window !== 'undefined') {
+      if (window.__viceMenuLocked || window.__viceModalOpen || window.__vicePaused || window.__playerSwimming) {
+        return true;
+      }
+      const vp = window.__vehiclePhysics;
+      if (vp && (vp.state === 'driving' || vp.state === 'entering')) return true;
+      const ac = window.__aircraftSystem;
+      if (ac && ac.activeCraft) return true;
+      if (typeof window.__isMissionMenuOpen === 'function' && window.__isMissionMenuOpen()) return true;
+    }
+    if (typeof document !== 'undefined') {
+      const modal = document.querySelector(
+        '#mission-menu, #mission-modal, #missions-modal, #mission-overlay, .mission-modal, [data-mission-modal]'
+      );
+      if (modal && !modal.classList.contains('hidden')) {
+        const st = window.getComputedStyle(modal);
+        if (st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0) {
+          return true;
+        }
+      }
+      const weaponWheel = document.getElementById('weapon-radial-overlay');
+      if (weaponWheel && window.getComputedStyle(weaponWheel).display !== 'none') return true;
+      const cmdMenu = document.getElementById('companion-cmd-overlay');
+      if (cmdMenu && window.getComputedStyle(cmdMenu).display !== 'none') return true;
+    }
+    return false;
   }
 
   _createPhoneProp() {
@@ -217,12 +249,17 @@ export class EmoteController {
   }
 
   toggleWheel() {
+    if (!this.wheelOpen && this._isBlocked()) {
+      this.setWheelOpen(false);
+      return false;
+    }
     this.setWheelOpen(!this.wheelOpen);
     return this.wheelOpen;
   }
 
   setWheelOpen(open) {
-    this.wheelOpen = Boolean(open);
+    const allowed = Boolean(open) && !this._isBlocked();
+    this.wheelOpen = allowed;
     if (this.wheelOpen) {
       this.overlay.style.display = 'flex';
       this.overlay.style.visibility = 'visible';
@@ -354,7 +391,7 @@ export class EmoteController {
 
   handleNumberInput(input, activeChar) {
     this.activeCharacter = activeChar;
-    if (!this.wheelOpen) return false;
+    if (!this.wheelOpen || this._isBlocked(activeChar)) return false;
     for (let i = 0; i < EMOTE_LIST.length; i++) {
       if (input.consumePress(`Digit${i + 1}`)) {
         this.triggerEmote(EMOTE_LIST[i].id, activeChar);
@@ -366,7 +403,7 @@ export class EmoteController {
   }
 
   triggerEmote(emoteId, ch) {
-    if (!ch || ch.inVehicle) return;
+    if (!ch || this._isBlocked(ch)) return;
     const def = EMOTE_LIST.find((e) => e.id === emoteId);
     if (!def) return;
 
@@ -413,6 +450,10 @@ export class EmoteController {
     this._prevCharacter = activeChar;
     this.activeCharacter = activeChar;
 
+    if (this.wheelOpen && this._isBlocked(activeChar)) {
+      this.setWheelOpen(false);
+    }
+
     if (this.crowd?.npcs && activeChar) {
       applyPlayerNpcSeparation(this.crowd.npcs, activeChar, dt, 0.75);
     }
@@ -421,7 +462,7 @@ export class EmoteController {
       this.handleNumberInput(input, activeChar);
     }
 
-    if (this.activeEmote && (!activeChar || activeChar.isMoving || activeChar.inVehicle)) {
+    if (this.activeEmote && (!activeChar || activeChar.isMoving || this._isBlocked(activeChar))) {
       this.cancel(activeChar);
     }
 

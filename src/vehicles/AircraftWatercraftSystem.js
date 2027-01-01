@@ -19,16 +19,16 @@ const BOAT_SPAWNS = [
 ];
 
 const BEACH_SHORELINE_X = Number.isFinite(WORLD?.beachShoreline) ? WORLD.beachShoreline : 85.0;
-const BOAT_WATER_MIN_X = BEACH_SHORELINE_X + 2.0;
+const BOAT_WATER_MIN_X = Math.max(88.5, BEACH_SHORELINE_X + 3.5);
 
 /**
  * Flyable Helicopters & Drivable Speedboats for Vice City.
  * - Single-source input via main.js (KeyL toggles searchlight cleanly)
  * - ArrowLeft/ArrowRight strafe & bank orientation aligned with camera view
  * - Helicopter rotor downwash dust/water spray when flying low (< 12m)
- * - Speedboat bow spray & dynamic wake foam pool + marine horn ([H])
- * - Poses pilot skeleton bones onto seated flight / helm controls
- * - Speedboats spawn in deep harbor water (x >= 92) and clamp strictly to x >= 87.0
+ * - Speedboat bow spray & dynamic wake foam pool + deduplicated marine horn ([H])
+ * - Poses pilot skeleton bones (including neck/head look-at aim) onto seated flight / helm controls
+ * - Speedboats spawn in deep harbor water (x >= 92) and clamp strictly to BOAT_WATER_MIN_X = 88.5
  * - [F] exit places players cleanly onto Pier 2 / Marina Dock / dry beach shore
  */
 export class AircraftWatercraftSystem {
@@ -79,6 +79,7 @@ export class AircraftWatercraftSystem {
     this._engineGain = null;
     this._hornOsc = null;
     this._hornGain = null;
+    this._boatHornActive = false;
 
     this._hudEl = null;
     this._promptEl = null;
@@ -103,7 +104,10 @@ export class AircraftWatercraftSystem {
     this._buildHUD();
 
     this._onKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (typeof window !== 'undefined' && (window.__viceMenuLocked || window.__viceModalOpen)) return;
       if (e.code === 'KeyH' && this.activeCraft?.kind === 'speedboat') {
+        e.__boatHornHandled = true;
         this._setBoatHorn(true);
       }
     };
@@ -112,9 +116,13 @@ export class AircraftWatercraftSystem {
         this._setBoatHorn(false);
       }
     };
+    this._onBlur = () => {
+      this._setBoatHorn(false);
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
+      window.addEventListener('blur', this._onBlur);
       window.__aircraftSystem = this;
     }
   }
@@ -284,7 +292,7 @@ export class AircraftWatercraftSystem {
   _createSpeedboat(cfg) {
     const root = new THREE.Group();
     root.name = `Speedboat_${cfg.id}`;
-    root.position.set(Math.max(92.0, cfg.x), cfg.y + 0.25, cfg.z);
+    root.position.set(Math.max(BOAT_WATER_MIN_X + 3.5, cfg.x), cfg.y + 0.25, cfg.z);
     root.rotation.y = cfg.yaw;
 
     const bodyGroup = new THREE.Group();
@@ -526,10 +534,13 @@ export class AircraftWatercraftSystem {
   }
 
   _setBoatHorn(active) {
+    const next = Boolean(active);
+    if (next === this._boatHornActive && (!next || this._hornGain)) return;
+    this._boatHornActive = next;
     this._ensureAudio();
     const ctx = this._audioCtx;
     if (!ctx) return;
-    if (active && !this._hornOsc) {
+    if (next && !this._hornOsc) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sawtooth';
@@ -544,7 +555,7 @@ export class AircraftWatercraftSystem {
       this._hornGain = g;
     }
     if (this._hornGain) {
-      this._hornGain.gain.setTargetAtTime(active ? 0.08 : 0.0, ctx.currentTime, 0.04);
+      this._hornGain.gain.setTargetAtTime(next ? 0.08 : 0.0, ctx.currentTime, 0.04);
     }
   }
 
@@ -571,7 +582,7 @@ export class AircraftWatercraftSystem {
       return craft;
     }
 
-    const bx = sx >= 92.0 ? sx : 94.0;
+    const bx = Math.max(BOAT_WATER_MIN_X + 5.5, sx);
     const craft = this._createSpeedboat({
       id,
       label: 'Marlin Offshore 38',
@@ -785,6 +796,20 @@ export class AircraftWatercraftSystem {
       bm.spine1 || bm.spine2 || bm.neck,
       this._tmpGoal.copy(this._tmpUp).multiplyScalar(0.95).addScaledVector(this._tmpFwd, -0.15)
     );
+
+    // Pilot neck/head look-at aim aligned with forward flight horizon & bank turn
+    const turnLookBias = craft.kind === 'helicopter' ? -(craft.roll || 0) * 0.45 : 0;
+    const pitchLookBias = craft.kind === 'helicopter' ? -(craft.pitch || 0) * 0.35 : 0;
+    this._aimBoneToward(
+      bm.neck || bm.head,
+      bm.head,
+      this._tmpGoal
+        .copy(this._tmpUp)
+        .multiplyScalar(0.96)
+        .addScaledVector(this._tmpFwd, 0.22 + pitchLookBias)
+        .addScaledVector(this._tmpRight, turnLookBias)
+    );
+
     this._aimBoneToward(
       bm.leftUpperLeg,
       bm.leftLowerLeg,
@@ -1092,6 +1117,7 @@ export class AircraftWatercraftSystem {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
+      window.removeEventListener('blur', this._onBlur);
       if (window.__aircraftSystem === this) window.__aircraftSystem = null;
     }
     this._engineOsc?.stop?.();
