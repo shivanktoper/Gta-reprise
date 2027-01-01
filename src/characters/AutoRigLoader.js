@@ -334,9 +334,6 @@ export function preloadRocketboxCast() {
             // Try next candidate URL
           }
         }
-        if (entries.some(([key]) => !rocketboxRoleRigs.has(key))) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-        }
     }
 
     const maleDonor =
@@ -365,8 +362,6 @@ export function preloadRocketboxCast() {
         if (rig.hasSkeleton && (!rig.clips?.idle || !rig.clips?.walk)) {
           const donor = isFemaleCharacterRig(rig) ? (femaleDonor || fallbackDonor) : (maleDonor || fallbackDonor);
           retargetMissingClips(rig, donor, targetStates);
-          // Retarget one rig, then yield so gameplay and rendering stay responsive.
-          await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
     }
@@ -1695,13 +1690,13 @@ export async function loadCharacterRig(url, {
 
 export async function loadVehicleGLB(url, { onProgress = null } = {}) {
   const loader = getSharedGLTFLoader();
-  return new Promise((resolve, reject) => {
+  return enqueueAssetLoad(() => new Promise((resolve, reject) => {
     loader.load(url, resolve, onProgress, reject);
-  });
+  }));
 }
 
 export async function loadAnimationSet(url) {
-  const gltf = await getSharedGLTFLoader().loadAsync(url);
+  const gltf = await enqueueAssetLoad(() => getSharedGLTFLoader().loadAsync(url));
   if (!Array.isArray(gltf.animations) || gltf.animations.length === 0) {
     throw new Error(`Animation GLB has no clips: ${url}`);
   }

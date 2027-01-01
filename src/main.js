@@ -96,6 +96,22 @@ const QUALITY_MAX_DPR = { high: 1.1, medium: 0.85, low: 0.7 };
 const SETTINGS_STORAGE_KEY = 'ocean_drive_settings_v1';
 const SAVE_SLOT_PREFIX = 'ocean_drive_save_v1_';
 
+function withTimeout(promise, timeoutMs, fallback, label = 'startup task') {
+  let timer = 0;
+  return Promise.race([
+    Promise.resolve(promise).catch((error) => {
+      console.error(`[BOOT] ${label} failed; using fallback.`, error);
+      return fallback;
+    }),
+    new Promise((resolve) => {
+      timer = setTimeout(() => {
+        console.error(`[BOOT] ${label} timed out after ${timeoutMs}ms; using fallback.`);
+        resolve(fallback);
+      }, timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 const ROAD_NODES = [
   { id: 0, x: 0, z: -240 },
   { id: 1, x: 0, z: -148 },
@@ -489,7 +505,17 @@ class OceanDriveGame {
   }
 
   async init() {
+    const bootStartedAt = performance.now();
+    const logBootStep = (step, label) => console.info(`[BOOT STEP ${step}/6] +${Math.round(performance.now() - bootStartedAt)}ms ${label}`);
+    this._bootDeadlineTimer = setTimeout(() => {
+      if (!this.disposed && !loadingOverlay.classList.contains('hidden')) {
+        loadingOverlay.classList.add('hidden');
+        showFatalError('Startup exceeded the 6 second loading limit. Reload after checking local model files.');
+      }
+    }, 6000);
+    logBootStep(1, 'WebGL2 check');
     if (!checkWebGL2()) {
+      clearTimeout(this._bootDeadlineTimer);
       showFatalError('WebGL2 is required to run Ocean Drive, but your browser or GPU does not support it.');
       return;
     }
@@ -506,6 +532,7 @@ class OceanDriveGame {
         powerPreference: 'high-performance',
         preserveDrawingBuffer: true,
       });
+      logBootStep(2, 'renderer initialized');
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       if (this.renderer.shadowMap) {
@@ -528,6 +555,26 @@ class OceanDriveGame {
       window.__physicsWorld = this.physicsWorld;
 
       this.input = new InputManager(canvas);
+
+      // Start the two required assets before the synchronous world build so their
+      // network and decoder work overlaps city construction instead of extending boot.
+      this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
+      const manifestPromise = fetch('/models/asset-manifest.json')
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null);
+      const maleRigPromise = withTimeout(
+        loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' }),
+        5000,
+        null,
+        'Marcus rig'
+      );
+      const heroVehiclePromise = withTimeout(
+        this.vehicle.load('/models/cars/ferrari.glb'),
+        5000,
+        false,
+        'Ferrari model'
+      );
+      logBootStep(3, 'critical asset requests started');
 
       setLoading(20, 'Generating Miami sunset atmosphere & Ocean Drive ±85m shadow frustum…');
       this.atmosphere = new AtmospherePipeline(this.renderer, this.scene, this.camera, {
@@ -574,6 +621,7 @@ class OceanDriveGame {
               maxAnisotropy: maxAniso,
             })
           : null);
+      logBootStep(4, 'world constructed');
       if (this.districts && !this.districts.regionManager && this.regionManager) {
         this.districts.regionManager = this.regionManager;
       }
@@ -587,7 +635,6 @@ class OceanDriveGame {
           boxObstacles: sharedIntBoxObstacles,
           onCreditsChange: (delta) => this._addCredits(delta),
         });
-        this.interiors.buildAll?.();
       }
 
       if (LiveBillboardSystemCtor) {
@@ -600,11 +647,6 @@ class OceanDriveGame {
       }
 
       setLoading(48, 'Loading protagonists, animations & vehicles in parallel…');
-      const manifestPromise = fetch('/models/asset-manifest.json')
-        .then((res) => (res.ok ? res.json() : null))
-        .catch(() => null);
-
-      this.vehicle = new VehiclePhysics(this.scene, this.physicsWorld);
       this.traffic = new TrafficManager(this.scene, this.districts.getTrafficLoops(), {
         obstacles: [...this.city.obstacles, ...this.districts.obstacles],
         boxObstacles: [...(this.city.boxObstacles || []), ...(this.districts.boxObstacles || [])],
@@ -618,11 +660,13 @@ class OceanDriveGame {
         physicsWorld: this.physicsWorld,
       });
 
-      const [manifest, maleRig] = await Promise.all([
-        manifestPromise,
-        loadCharacterRig('/models/chars/marcus.glb', { name: 'marcus' }),
-        this.vehicle.load('/models/cars/ferrari.glb'),
+      const [manifest, maleRig, heroLoaded] = await Promise.all([
+        withTimeout(manifestPromise, 2500, null, 'asset manifest'),
+        maleRigPromise,
+        heroVehiclePromise,
       ]);
+      logBootStep(5, `critical assets settled (hero vehicle ${heroLoaded ? 'ready' : 'fallback'})`);
+      if (!maleRig) throw new Error('Marcus GLB could not be loaded before the startup deadline.');
       const npcRig = maleRig;
       const maleAnimations = null;
       const femaleAnimations = null;
@@ -701,12 +745,14 @@ class OceanDriveGame {
       this._updateCharacterBadge(this.player.getActive());
       this.player.snapCameraToActive();
 
+      logBootStep(5, 'player initialized; populating initial crowd');
       this.crowd = new CrowdManager(this.scene, allObstacles, {
         count: 10,
         enableInteractions: false,
         boxObstacles: allBoxObstacles,
       });
       this.crowd.populate([npcRig]);
+      logBootStep(5, 'initial crowd populated');
 
       this.emoteController = new EmoteController(this.scene, this.crowd);
 
@@ -860,6 +906,7 @@ class OceanDriveGame {
           this._wakeHud(3.5);
         },
       });
+      logBootStep(5, 'game systems initialized');
 
       this._configurePhysicsSleep();
       this._loadSettings();
@@ -885,11 +932,16 @@ class OceanDriveGame {
 
       // Render first frame immediately for <8s cold boot; stagger compileAsync across post-boot idle frames
       const firstFocus = this.player.getActive().pivot.position;
+      logBootStep(6, 'preparing first render');
       // Cull the distant world before the first GPU upload/render, not 250 ms into RAF.
       this._updateRegionChunkCulling(firstFocus);
+      logBootStep(6, 'first render culling complete');
       this.atmosphere.update(0, firstFocus);
+      logBootStep(6, 'atmosphere ready for first render');
       this._tightenShadowFrustum(OCEAN_DRIVE_SHADOW_EXTENT);
+      logBootStep(6, 'shadow setup ready for first render');
       this.atmosphere.render();
+      logBootStep(6, 'first render complete');
       this._scheduleStaggeredShaderWarmup();
 
       window.__GAME__ = {
@@ -987,14 +1039,42 @@ class OceanDriveGame {
       this.lastTime = performance.now();
       this._tick(this.lastTime);
       this._streamSecondaryAssets();
+      clearTimeout(this._bootDeadlineTimer);
+      logBootStep(6, 'playable world ready');
     } catch (err) {
+      clearTimeout(this._bootDeadlineTimer);
+      loadingOverlay.classList.add('hidden');
       console.error('[OceanDrive] Startup failed:', err);
       showFatalError(err?.message || String(err));
     }
   }
 
   _streamSecondaryAssets() {
+    const buildInterior = (method) => () => {
+      this.interiors?.[method]?.();
+      for (const obstacle of this.interiors?.obstacles || []) {
+        if (!this._allObstacles.includes(obstacle)) this._allObstacles.push(obstacle);
+      }
+      for (const obstacle of this.interiors?.boxObstacles || []) {
+        if (!this._allBoxObstacles.includes(obstacle)) this._allBoxObstacles.push(obstacle);
+      }
+      if (this.traffic) {
+        this.traffic.obstacles = this._allObstacles;
+        this.traffic.boxObstacles = this._allBoxObstacles;
+      }
+      if (this.wanted) {
+        this.wanted.obstacles = this._allObstacles;
+        this.wanted.boxObstacles = this._allBoxObstacles;
+      }
+      this._registerWeatherOccluders();
+    };
     const jobs = [
+      buildInterior('buildStarlightSafehouse'),
+      buildInterior('buildViceOceanDiner'),
+      buildInterior('buildSunburstLaundromat'),
+      buildInterior('buildNationalBank'),
+      buildInterior('buildAmmuNation'),
+      buildInterior('buildClubVice'),
       async () => {
         const lucia = await loadCharacterRig('/models/chars/lucia.glb', { name: 'lucia' });
         const old = this.player?.characters?.female;
@@ -1038,7 +1118,11 @@ class OceanDriveGame {
     const runNext = async () => {
       if (this.disposed || next >= jobs.length) return;
       const job = jobs[next++];
-      try { await job(); } catch (error) { console.warn('[Asset stream] Secondary asset skipped:', error); }
+      try {
+        await withTimeout(job(), 6000, undefined, 'secondary asset stream');
+      } catch (error) {
+        console.warn('[Asset stream] Secondary asset skipped:', error);
+      }
       if (!this.disposed && next < jobs.length) {
         this._secondaryStreamTimer = setTimeout(runNext, 250);
       }

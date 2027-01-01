@@ -209,7 +209,7 @@ function startNextPbrImage() {
       pbrQueueRunning = true;
       const finish = () => {
         pbrQueueRunning = false;
-        if (pbrImageQueue.length && !pbrQueueTimer) pbrQueueTimer = setTimeout(startNextPbrImage, 250);
+        if (pbrImageQueue.length && !pbrQueueTimer) pbrQueueTimer = setTimeout(startNextPbrImage, 0);
       };
       void enqueueAssetLoad(() => new Promise((resolve) => localPbrLoader.load(task.url, (loaded) => {
           const tex = task.base;
