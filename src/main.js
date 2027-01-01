@@ -530,7 +530,6 @@ class OceanDriveGame {
         canvas,
         antialias: true,
         powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
       });
       logBootStep(2, 'renderer initialized');
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));

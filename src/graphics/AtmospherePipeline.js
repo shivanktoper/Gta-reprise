@@ -110,7 +110,9 @@ const GodRaysShader = {
 
       for (int i = 1; i <= 10; i++) {
         vec2 sampleUv = clamp(vUv + delta * (float(i) * STEP_SCALE), vec2(0.001), vec2(0.999));
-        vec3 s = max(texture2D(tDiffuse, sampleUv).rgb, vec3(0.0));
+        // Explicit LOD avoids implicit derivative evaluation inside this loop,
+        // which triggers ANGLE X3595 and extremely slow D3D shader compilation.
+        vec3 s = max(textureLod(tDiffuse, sampleUv, 0.0).rgb, vec3(0.0));
         float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
         float warmBias = clamp((s.r - s.b * 0.45) * 0.85, 0.0, 1.0);
         float skyThresh = mix(0.46, 0.2, uNightFactor);

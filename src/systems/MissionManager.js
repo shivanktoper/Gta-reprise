@@ -837,7 +837,9 @@ export class MissionManager {
       const driving = this.vehicle?.state === 'driving' || this.vehicle?.state === 'entering';
       const activeChar = this.player?.getActive?.();
       const playerPos = driving ? this.vehicle?.getPosition?.() : activeChar?.pivot?.position;
-      if (m.waypoint && playerPos) {
+      // The docked HUD has a dedicated distance span updated by main.js.
+      // Keep distance in text only for the fallback bar without that span.
+      if (m.waypoint && playerPos && !this.dockedBar) {
         const d = Math.round(Math.hypot(playerPos.x - m.waypoint.x, playerPos.z - m.waypoint.z));
         extra += ` · ${d}m`;
       }

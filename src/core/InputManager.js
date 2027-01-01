@@ -148,8 +148,15 @@ export class InputManager {
 
   requestPointerLock() {
     try {
-      if (!this.isPointerLocked && this.domElement.requestPointerLock) {
-        this.domElement.requestPointerLock();
+      const el = this.domElement;
+      if (
+        !this.isPointerLocked &&
+        el?.requestPointerLock &&
+        el.isConnected &&
+        typeof document !== 'undefined' &&
+        document.contains(el)
+      ) {
+        Promise.resolve(el.requestPointerLock()).catch(() => {});
       }
     } catch {
       // Safe fallback to drag-orbit when pointer lock is unavailable
