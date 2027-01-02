@@ -17,6 +17,7 @@
     "three-stdlib": "^2.35.14"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "vite": "^6.2.0"
   }
 }
